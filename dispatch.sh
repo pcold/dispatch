@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dispatch.sh <config> run|once|status|cleanup <ticket>
+# dispatch.sh <config> run|once|status|cleanup|hold|release <ticket>
 # Runs queued tickets as headless Claude sessions, one git worktree each. See README.md.
 # Must work under macOS bash 3.2 and with BSD tools.
 set -u
@@ -15,7 +15,8 @@ load_config() { # <file>
   local key
   # Clear the keys first so that only the config file can set them.
   unset LINEAR_TEAM GH_REPO REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE GATES \
-    BASE_BRANCH BRANCH_PREFIX MAX_JOBS MODEL PERMISSION_MODE BUILD_LOCK LOOP_SLEEP
+    BASE_BRANCH BRANCH_PREFIX MAX_JOBS MODEL PERMISSION_MODE BUILD_LOCK LOOP_SLEEP \
+    STALL_TIMEOUT MAX_RESUMES NOTIFY_CMD
   [ -f "$1" ] || die "config file not found: $1"
   CONFIG_DIR="$(cd "$(dirname "$1")" && pwd)"
   # shellcheck source=/dev/null
@@ -26,12 +27,14 @@ load_config() { # <file>
   done
   : "${BASE_BRANCH:=main}" "${BRANCH_PREFIX:=dispatch}" "${MAX_JOBS:=1}" "${MODEL:=opus}"
   : "${PERMISSION_MODE:=bypassPermissions}" "${BUILD_LOCK:=}" "${LOOP_SLEEP:=30}"
-  for key in REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE BUILD_LOCK; do
+  : "${STALL_TIMEOUT:=1800}" "${MAX_RESUMES:=2}" "${NOTIFY_CMD:=}"
+  for key in REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE BUILD_LOCK NOTIFY_CMD; do
     case "${!key}" in /* | '') ;; *) die "config: $key must be an absolute path" ;; esac
   done
-  for key in MAX_JOBS LOOP_SLEEP; do
+  for key in MAX_JOBS LOOP_SLEEP STALL_TIMEOUT; do
     [[ "${!key}" =~ ^[1-9][0-9]*$ ]] || die "config: $key must be a positive integer"
   done
+  [[ "$MAX_RESUMES" =~ ^[0-9]+$ ]] || die "config: MAX_RESUMES must be a number"
   [[ "$LINEAR_TEAM" =~ ^[A-Z][A-Z0-9]*$ ]] || die "config: LINEAR_TEAM must be an uppercase team key"
   [ -r "$PROMPT_FILE" ] || die "config: cannot read PROMPT_FILE $PROMPT_FILE"
   git -C "$REPO_DIR" rev-parse --git-dir > /dev/null 2>&1 || die "config: REPO_DIR is not a git repository"
@@ -61,11 +64,19 @@ mark_stuck() { # <ticket> <reason>
   sset "$1" reason "$2"
   sset "$1" status stuck
   log "$1: stuck: $2"
+  # In the background, so that a slow command cannot stop the loop.
+  if [ -n "$NOTIFY_CMD" ]; then
+    nohup "$NOTIFY_CMD" stuck "$1" "$2" < /dev/null >> "$DISPATCH_HOME/dispatch.log" 2>&1 3<&- &
+  fi
 }
 process_matches() { # <pid> <text>; checks the command line because the OS reuses pids
   [ -n "$1" ] || return 1
   case "$(ps -ww -o command= -p "$1" 2>/dev/null)" in *"$2"*) return 0 ;; esac
   return 1
+}
+find_pids() { # <text> <text>; processes whose command line contains both texts in this order
+  ps -axww -o pid=,command= | FIRST="$1" SECOND="$2" LC_ALL=C awk '
+    (i = index($0, ENVIRON["FIRST"])) && index(substr($0, i), ENVIRON["SECOND"]) { print $1 }'
 }
 loop_pid() {
   local pid
@@ -90,52 +101,109 @@ running_count() {
   for t in $(tickets_with_state); do [ "$(sget "$t" status)" != running ] || n=$((n + 1)); done
   echo "$n"
 }
+blockers() { # <ticket>; prints each item of its "Blocked by:" lines
+  tr -d '*[]\r' 2>/dev/null < "$TICKETS/$1.md" |
+    sed -nE 's/^[-[:space:]]*[Bb]locked by:[[:space:]]*//p' |
+    sed -E -e ':a' -e 's/\([^()]*\)//' -e 'ta' -e 's/[[:space:].,;]+$//' -e 's/;/,/g' | tr ',' '\n'
+}
+is_merged() { # <ticket>; false if GitHub cannot answer
+  gh pr list -R "$GH_REPO" --state merged --search "\"$1\"" --limit 100 --json body,headRefName \
+    < /dev/null 2>> "$DISPATCH_HOME/dispatch.log" |
+    jq -e --arg t "$1" 'any(.[]; (.headRefName | test("(^|/)" + $t + "(-|$)"; "i")) or
+      (.body // "" | test("\\b(close[sd]?|fix(es|ed)?|resolve[sd]?):?\\s+\\[?" + $t + "\\b"; "i")))' > /dev/null 2>&1
+}
+open_blocker() { # <ticket>; prints the first blocker that is neither done nor merged
+  local item b
+  blockers "$1" | while IFS= read -r item || [ -n "$item" ]; do
+    case "$item" in [Nn]one | [Nn]othing | -) continue ;; esac
+    b="$(norm_ticket "$item")"
+    if [ -z "$b" ]; then echo "'$item', which is not a $LINEAR_TEAM ticket"; break; fi
+    if [ "$(sget "$b" status)" != "done" ] && ! is_merged "$b"; then echo "$b"; break; fi
+  done
+}
+start_ticket() { # <ticket>; 0 launched or finished, 1 this ticket must wait, 2 no ticket can start now
+  local t="$1" blocker
+  [ "$(running_count)" -lt "$MAX_JOBS" ] || return 2
+  [ ! -e "$STATE/$t.held" ] || return 1
+  blocker="$(open_blocker "$t")"
+  if [ -n "$blocker" ]; then
+    [ "$(sget "$t" reason)" != "blocked by $blocker" ] || return 1
+    sset "$t" reason "blocked by $blocker"
+    log "$t: blocked by $blocker"
+    return 1
+  fi
+  prepare_worktree "$t"
+  case "$?" in 0) launch "$t" ;; 2) return 2 ;; esac
+  return 0
+}
 fill_slots() {
-  local line t rc
-  while [ "$(running_count)" -lt "$MAX_JOBS" ]; do
-    line="$(queue_lines | head -n 1)"
-    [ -n "$line" ] || return 0
+  local t line
+  for t in $(tickets_with_state); do
+    [ "$(sget "$t" status)" = waiting ] || continue
+    start_ticket "$t"
+    [ "$?" != 2 ] || return 0
+  done
+  while IFS= read -r line <&3; do
+    [ -n "$line" ] || continue
     t="$(norm_ticket "$line")"
     if [ -z "$t" ]; then
       log "queue: ignoring a line that is not a $LINEAR_TEAM ticket"
-    elif [ -n "$(sget "$t" status)" ]; then
-      log "queue: $t is already $(sget "$t" status); not launched again"
     else
-      prepare_worktree "$t"; rc=$?
-      if [ "$rc" = 2 ]; then return 0; fi # temporary failure: stays queued for the next pass
-      if [ "$rc" = 0 ]; then launch "$t"; fi
+      case "$(sget "$t" status)" in
+        running | waiting | "done") log "queue: $t is already $(sget "$t" status); not launched again" ;;
+        *)
+          [ -z "$(sget "$t" resumes)" ] || sset "$t" resumes 0
+          start_ticket "$t"
+          case "$?" in 1) continue ;; 2) return 0 ;; esac
+          ;;
+      esac
     fi
     # Dropped only after the state is saved, so a crash cannot lose the ticket.
     drop_line "$line" || return 1
-  done
+  done 3<<< "$(queue_lines)"
 }
 
 # ---------- jobs ----------
-prepare_worktree() { # <ticket>; 0 ready, 1 marked stuck, 2 temporary failure
-  local t="$1" file="$TICKETS/$1.md" key slug branch wt prs
+prepare_worktree() { # <ticket>; 0 ready, 1 finished without a session, 2 temporary failure
+  local t="$1" file="$TICKETS/$1.md" key slug branch wt pr base
   if [ ! -s "$file" ]; then mark_stuck "$t" "no ticket file"; return 1; fi
   key="$(printf '%s' "$t" | tr '[:upper:]' '[:lower:]')"
-  wt="$WORKTREE_ROOT/$key"
-  if [ "$(sget "$t" worktree)" = "$wt" ] && [ -d "$wt" ]; then return 0; fi
-  if [ -e "$wt" ]; then mark_stuck "$t" "$wt exists but was not created by the dispatcher"; return 1; fi
-  slug="$(awk 'NF { print; exit }' "$file" | LC_ALL=C tr '[:upper:]' '[:lower:]' |
-    LC_ALL=C sed -E 's/[^a-z0-9]+/-/g; s/^-//' | cut -c1-40 | sed 's/-$//')"
-  branch="$BRANCH_PREFIX/$key-${slug:-ticket}"
+  wt="$(sget "$t" worktree)"
+  if [ -z "$wt" ]; then
+    wt="$WORKTREE_ROOT/$key"
+    if [ -e "$wt" ]; then mark_stuck "$t" "$wt exists but was not created by the dispatcher"; return 1; fi
+  fi
+  branch="$(sget "$t" branch)"
+  if [ -z "$branch" ]; then
+    slug="$(awk 'NF { print; exit }' "$file" | LC_ALL=C tr '[:upper:]' '[:lower:]' |
+      LC_ALL=C sed -E 's/[^a-z0-9]+/-/g; s/^-//' | cut -c1-40 | sed 's/-$//')"
+    branch="$BRANCH_PREFIX/$key-${slug:-ticket}"
+  fi
 
-  prs="$(gh pr list -R "$GH_REPO" --head "$branch" --state all --json state 2>> "$DISPATCH_HOME/dispatch.log" |
-    jq '[.[] | select(.state != "CLOSED")] | length')"
-  if [ -z "$prs" ]; then log "$t: could not list pull requests; will retry"; return 2; fi
-  if [ "$prs" != 0 ]; then mark_stuck "$t" "a pull request already exists for $branch"; return 1; fi
+  pr="$(gh pr list -R "$GH_REPO" --head "$branch" --state all --json state 2>> "$DISPATCH_HOME/dispatch.log" |
+    jq -r 'map(.state) | if any(. == "OPEN") then "open" elif any(. == "MERGED") then "merged" else "none" end')"
+  if [ -z "$pr" ]; then log "$t: could not list pull requests; will retry"; return 2; fi
+  if [ "$pr" = merged ]; then
+    sset "$t" reason "the pull request for $branch is merged"
+    sset "$t" status "done"
+    log "$t: done: the pull request for $branch is merged"
+    return 1
+  fi
+  if [ -e "$wt/.git" ]; then return 0; fi
   if ! git -C "$REPO_DIR" fetch -q origin 2>> "$DISPATCH_HOME/dispatch.log"; then
     log "$t: git fetch failed; will retry"; return 2
   fi
 
   sset "$t" worktree "$wt"
   sset "$t" branch "$branch"
+  # If the directory is gone, git still has it registered and would refuse to add it again.
+  git -C "$REPO_DIR" worktree remove "$wt" 2>/dev/null
   if git -C "$REPO_DIR" show-ref --verify -q "refs/heads/$branch"; then
     git -C "$REPO_DIR" worktree add -q "$wt" "$branch"
   else
-    git -C "$REPO_DIR" worktree add -q --no-track -b "$branch" "$wt" "origin/$BASE_BRANCH"
+    base="origin/$BASE_BRANCH"
+    if git -C "$REPO_DIR" show-ref --verify -q "refs/remotes/origin/$branch"; then base="origin/$branch"; fi
+    git -C "$REPO_DIR" worktree add -q --no-track -b "$branch" "$wt" "$base"
   fi 2>> "$DISPATCH_HOME/dispatch.log" || { mark_stuck "$t" "git worktree add failed; see dispatch.log"; return 1; }
 }
 write_prompt() { # <ticket>
@@ -157,60 +225,125 @@ write_prompt() { # <ticket>
   cat "$TICKETS/$1.md"
   cat << 'END'
 
+An earlier session may have started this ticket. Check the worktree, the branch and its pull request first. Keep existing
+commits and uncommitted changes, do not repeat finished work, and never open a second pull request.
+
 This is a headless session: the process exits when your turn ends. End your final message with one line, exactly one of:
 DISPATCH_RESULT: ready <pr-number> <full-head-sha>
 DISPATCH_RESULT: stuck <short reason>
 END
 }
 launch() { # <ticket>
-  local t="$1" n=1 base
+  local t="$1" n=1 base session flag=--resume
   while [ -e "$LOGS/$t-$n.prompt.md" ]; do n=$((n + 1)); done
   base="$LOGS/$t-$n"
   write_prompt "$t" > "$base.prompt.md"
   rm -f "${STATE:?}/${t:?}.exit"
+  session="$(sget "$t" session)"
+  if [ -z "$session" ]; then
+    flag=--session-id
+    session="$(perl -e 'printf "%04x%04x-%04x-4%03x-a%03x-%04x%04x%04x",
+      map { int rand $_ } 65536, 65536, 65536, 4096, 4096, 65536, 65536, 65536')"
+    sset "$t" session "$session"
+  fi
   sset "$t" attempt "$n"
   sset "$t" log "$base.jsonl"
   sset "$t" pid ""
+  sset "$t" progress ""
+  sset "$t" reason ""
   sset "$t" status running
   # nohup and /dev/null: the job outlives the loop and never shares its stdin.
   DISPATCH_ENGINE="$ENGINE" BUILD_LOCK="$BUILD_LOCK" nohup "$BASH" "$ENGINE/job.sh" "$t" \
     "$(sget "$t" worktree)" "$base" "$STATE/$t.exit" "$MODEL" "$PERMISSION_MODE" \
-    < /dev/null >> "$LOGS/job-wrapper.log" 2>&1 &
+    "$flag" "$session" < /dev/null >> "$LOGS/job-wrapper.log" 2>&1 3<&- &
   sset "$t" pid "$!"
-  log "$t: launched attempt $n, pid $!"
+  log "$t: launched attempt $n, pid $!, $flag $session"
 }
-finish_job() { # <ticket>
-  local t="$1" file code result
+finish_job() { # <ticket> [why the engine stopped it]
+  local t="$1" file code result why n
   file="$(sget "$t" log)"
   code="$(cat "$STATE/$t.exit" 2>/dev/null)"
   result="$(jq -rR 'fromjson? | objects | select(.type == "result") | .result // empty' "$file" 2>/dev/null |
     sed -n 's/^[[:space:]]*DISPATCH_RESULT:[[:space:]]*//p' | tail -n 1)"
-  sset "$t" session "$(jq -rR 'fromjson? | objects | .session_id // empty' "$file" 2>/dev/null | head -n 1)"
+  # Claude can resume a session only if it began. Otherwise the next attempt starts a new one.
+  sset "$t" session "$(jq -rR 'fromjson? | objects | select(.subtype == "init") | .session_id // empty' "$file" \
+    2>/dev/null | head -n 1)"
   sset "$t" exit_code "${code:-unknown}"
   sset "$t" result "$result"
-  if [ "$code" = 0 ] && [[ "$result" =~ ^ready\ [0-9]+\ [0-9a-f]{40}$ ]]; then
+  if [ "${code:-0}" = 0 ] && [[ "$result" =~ ^ready\ [0-9]+\ [0-9a-f]{40}$ ]]; then
     sset "$t" status "done"
     log "$t: done: $result"
   elif [ "${result#stuck }" != "$result" ]; then
     mark_stuck "$t" "${result#stuck }"
   else
-    mark_stuck "$t" "exit code ${code:-unknown} without a valid DISPATCH_RESULT"
+    why="${2:-exit code ${code:-unknown} without a valid DISPATCH_RESULT}"
+    n="$(sget "$t" resumes)"
+    if [ "${n:-0}" -ge "$MAX_RESUMES" ]; then
+      mark_stuck "$t" "$why, after ${n:-0} resumes"
+    else
+      sset "$t" resumes "$((${n:-0} + 1))"
+      sset "$t" reason "$why"
+      sset "$t" status waiting
+      log "$t: will resume: $why"
+    fi
   fi
   rm -f "${STATE:?}/${t:?}.exit"
 }
+is_stalled() { # <ticket>; true if its log has not grown for STALL_TIMEOUT seconds
+  local now size last_size last_change
+  # A clock that stops while the machine sleeps, so that waking up does not look like a stall.
+  now="$(perl -MTime::HiRes=clock_gettime -e 'print int(clock_gettime($^O eq "darwin" ? 8 : 1))')"
+  [ -n "$now" ] || return 1
+  size="$(wc -c 2>/dev/null < "$(sget "$1" log)" | tr -d ' ')"
+  size="${size:-0}"
+  read -r last_size last_change <<< "$(sget "$1" progress)"
+  # The clock restarts at zero when the machine does.
+  if [ "$size" != "$last_size" ] || [ "$now" -lt "$last_change" ]; then
+    sset "$1" progress "$size $now"
+    return 1
+  fi
+  [ "$((now - last_change))" -ge "$STALL_TIMEOUT" ]
+}
 reap() {
-  local t
+  local t base why job session
   for t in $(tickets_with_state); do
     [ "$(sget "$t" status)" = running ] || continue
-    if [ ! -f "$STATE/$t.exit" ] && process_matches "$(sget "$t" pid)" "job.sh $t "; then continue; fi
-    finish_job "$t"
+    why=""
+    if [ ! -f "$STATE/$t.exit" ]; then
+      base="$(sget "$t" log)"
+      job="$(find_pids "/job.sh $t " " ${base%.jsonl} ")"
+      if [ -n "$job" ]; then
+        is_stalled "$t" || continue
+        why="no progress for $STALL_TIMEOUT seconds"
+        log "$t: stopping the session: $why"
+      fi
+      # The session can outlive job.sh. It must not run next to the one that replaces it.
+      session="$(sget "$t" session)"
+      [ -z "$session" ] || session="$(find_pids " -p --" " $session ")"
+      # shellcheck disable=SC2086
+      "$ENGINE/kill-tree.sh" $job $session || { log "$t: could not stop the session; will retry"; continue; }
+    fi
+    finish_job "$t" "$why"
+  done
+}
+retry_incomplete() { # a restart gives every unfinished ticket its full number of resumes again
+  local t
+  for t in $(tickets_with_state); do
+    case "$(sget "$t" status)" in
+      running | waiting) sset "$t" resumes 0 ;;
+      stuck)
+        sset "$t" resumes 0
+        sset "$t" status waiting
+        log "$t: retrying after a restart; it was stuck: $(sget "$t" reason)"
+        ;;
+    esac
   done
 }
 
 # ---------- commands ----------
 run() { # <run|once>
   local tool pid stop=""
-  for tool in claude gh git jq; do command -v "$tool" > /dev/null || die "$tool is not on PATH"; done
+  for tool in claude gh git jq perl; do command -v "$tool" > /dev/null || die "$tool is not on PATH"; done
   mkdir -p "$TICKETS" "$STATE" "$LOGS" "$WORKTREE_ROOT" || die "could not create the state directories"
   pid="$(loop_pid)"
   [ -z "$pid" ] || die "already running as pid $pid"
@@ -221,6 +354,7 @@ run() { # <run|once>
   trap 'stop=1' TERM INT
   exec < /dev/null
   log "$1: start, pid $$, max $MAX_JOBS jobs, dispatch.sh cksum $(cksum < "$ENGINE/dispatch.sh")"
+  [ "$1" = once ] || retry_incomplete
   while [ -z "$stop" ]; do
     reap
     fill_slots
@@ -236,8 +370,9 @@ status() {
   echo "loop: ${pid:-not running}"
   echo "running: $(running_count) of $MAX_JOBS"
   echo "queued: $(queue_lines | tr '\n' ' ')"
+  echo "held: $(for t in "$STATE"/*.held; do [ ! -e "$t" ] || basename "$t" .held; done | tr '\n' ' ')"
   for t in $(tickets_with_state); do
-    printf '%s %s attempt=%s pid=%s branch=%s %s\n' "$t" "$(sget "$t" status)" "$(sget "$t" attempt)" \
+    printf '%s %s attempt=%s pid=%s branch=%s %s\n' "$t" "$(sget "$t" status | grep . || echo queued)" "$(sget "$t" attempt)" \
       "$(sget "$t" pid)" "$(sget "$t" branch)" "$(sget "$t" reason)"
   done
 }
@@ -262,13 +397,27 @@ cleanup() { # <ticket>; removes the worktree and forgets the ticket, never disca
   log "$t: cleaned up"
 }
 
-usage="usage: dispatch.sh <config> run|once|status|cleanup <ticket>"
+set_hold() { # <hold|release> <ticket>
+  local t
+  t="$(norm_ticket "$2")"
+  [ -n "$t" ] || die "not a $LINEAR_TEAM ticket: '$2'"
+  # A file of its own, because the running loop rewrites the ticket's state file.
+  if [ "$1" = hold ]; then
+    mkdir -p "$STATE" && : > "$STATE/$t.held"
+  else
+    rm -f "${STATE:?}/$t.held"
+  fi || die "$t: could not $1"
+  log "$t: $1"
+}
+
+usage="usage: dispatch.sh <config> run|once|status|cleanup|hold|release <ticket>"
 [ "$#" -ge 2 ] || die "$usage"
 load_config "$1"
 case "$2" in
   run | once) run "$2" ;;
   status) status ;;
   cleanup) cleanup "${3:-}" ;;
+  hold | release) set_hold "$2" "${3:-}" ;;
   *) die "$usage" ;;
 esac
 exit
