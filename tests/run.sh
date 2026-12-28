@@ -364,16 +364,22 @@ test_blocked_ticket_waits_for_every_blocker() {
 test_blocker_is_merged_by_branch_name() {
   queue 1
   echo "BLOCKED BY: abc-10" >> "$T/d/tickets/ABC-1.md"
-  echo '[{"headRefName":"dispatch/abc-101-y","body":""}]' > "$STUB/merged.json"; dispatch once
+  echo '[{"headRefName":"dispatch/abc-101-y","body":""},{"headRefName":"spike/abc-10-y","body":"About ABC-10"}]' \
+    > "$STUB/merged.json"
+  dispatch once
   eq "$(state 1 reason)" "blocked by ABC-10"
   echo '[{"headRefName":"dispatch/abc-10-y","body":""}]' > "$STUB/merged.json"
+  touch "$STUB/search-down"; dispatch once
+  eq "$(state 1 status) $(cat "$T/d/queue.txt")" " 1"
+  rm "${STUB:?}/search-down"
   dispatch once; eventually started 1
 }
 test_unreadable_blocker_blocks() {
   local line n=0
+  export LC_ALL=en_US.UTF-8
   config MAX_JOBS=5
   for line in "Blocked by:" "Blocked by: the API work" "Blocked by: ABC-9 and ABC-8" "> __Blocked By__ : XYZ-1"; do
-    n=$((n + 1)); queue "$n"; echo "$line" >> "$T/d/tickets/ABC-$n.md"
+    n=$((n + 1)); queue "$n"; printf 'bad byte \377\n%s\n' "$line" >> "$T/d/tickets/ABC-$n.md"
   done
   queue 5; echo "This was Blocked by: ABC-1" >> "$T/d/tickets/ABC-5.md"
   dispatch once; eventually started 1

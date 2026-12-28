@@ -101,19 +101,22 @@ running_count() {
   for t in $(tickets_with_state); do [ "$(sget "$t" status)" != running ] || n=$((n + 1)); done
   echo "$n"
 }
-blockers() { # <ticket>; prints each item of its "Blocked by:" lines in lower case
-  tr -d '*_[]\r' 2>/dev/null < "$TICKETS/$1.md" | LC_ALL=C tr '[:upper:]' '[:lower:]' |
+blockers() ( # <ticket>; prints each item of its "Blocked by:" lines in lower case
+  # In a UTF-8 locale an invalid byte would end the output early and could hide a blocker.
+  export LC_ALL=C
+  tr -d '*_[]\r' 2>/dev/null < "$TICKETS/$1.md" | tr '[:upper:]' '[:lower:]' |
     sed -nE 's/^[-+>#[:space:]]*blocked by[[:space:]]*:[[:space:]]*//p' |
     sed -E -e ':a' -e 's/\([^()]*\)//' -e 'ta' -e 's/[[:space:].,;]+$//' -e 's/;/,/g' | tr ',' '\n'
-}
+)
 is_merged() { # <ticket>; false if GitHub cannot answer
-  local key
-  key="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  local branch prs
+  branch="$BRANCH_PREFIX/$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')-"
   # GitHub's text search does not cover branch names. "head:" finds branches that start with the text.
-  gh pr list -R "$GH_REPO" --state merged --search "\"$1\" OR head:$BRANCH_PREFIX/$key-" --limit 100 --json body,headRefName \
-    < /dev/null 2>> "$DISPATCH_HOME/dispatch.log" |
-    jq -e --arg t "$1" 'any(.[]; (.headRefName | test("(^|/)" + $t + "(-|$)"; "i")) or
-      (.body // "" | test("\\b(close[sd]?|fix(es|ed)?|resolve[sd]?):?\\s+\\[?" + $t + "\\b"; "i")))' > /dev/null 2>&1
+  prs="$(gh pr list -R "$GH_REPO" --state merged --search "\"$1\" OR head:$branch" --limit 100 \
+    --json body,headRefName < /dev/null 2>> "$DISPATCH_HOME/dispatch.log")" || return 1
+  # Not "jq -e": version 1.6 succeeds on empty input.
+  [ "$(printf '%s' "$prs" | jq --arg t "$1" --arg b "$branch" 'any(.[]; (.headRefName | startswith($b)) or
+    (.body // "" | test("\\b(close[sd]?|fix(es|ed)?|resolve[sd]?):?\\s+\\[?" + $t + "\\b"; "i")))' 2>/dev/null)" = true ]
 }
 open_blocker() { # <ticket>; prints the first blocker that is neither done nor merged
   local item b
