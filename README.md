@@ -50,6 +50,8 @@ or on `origin`, the ticket continues from it.
 | `done` | The session reported a ready pull request, or the pull request is already merged. The engine does not check the session's claim yet. |
 | `stuck` | The ticket could not start, the session reported a problem, or it has no resumes left. `status` shows the reason. |
 
+[docs/workflow.md](docs/workflow.md) has a diagram of every status change, and of the planned ones.
+
 `hold` works in every status. A running session continues, but the engine does not start or resume the ticket
 until `release`.
 

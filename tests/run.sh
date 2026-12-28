@@ -66,7 +66,112 @@ release() { # <number> [exit code] [final message]
 DISPATCH_RESULT: ready 7 $SHA}" > "$T/release.tmp"
   mv -f "$T/release.tmp" "$STUB/release/ABC-$1"
 }
+only_declared_transitions() {
+  ! grep -F "undeclared transition" "$T/d/dispatch.log" 2>/dev/null || fail "add it to TRANSITIONS in dispatch.sh"
+}
 finish() { release "$@"; eventually test -f "$T/d/state/ABC-$1.exit"; }
+
+workflow_problems() { # <dispatch.sh> <workflow.md>; prints each difference between TRANSITIONS and the diagram
+  LC_ALL=C awk '
+    FNR == 1 { file++; on = 0 }
+    file == 1 && $0 == "TRANSITIONS=\"" { on = 1; next }
+    file == 1 && $0 == "\"" { on = 0 }
+    file == 1 { if (on) { code[$1 " " $2]; code[$1]; code[$2] } next }
+    /^```/ { on = ($0 == "```mermaid"); next }
+    !on || /^ *($|%%|flowchart |classDef )/ { next }
+    {
+      named = /planned SCA-[0-9]+/
+      if (/^ *[a-z_]+ (-->|-\.->)\|[^|]+\| [a-z_]+$/) {
+        id = $1 " " $NF; planned = ($2 ~ /^-\.->/); used[$1]; used[$NF]
+      } else if (/^ *[a-z_]+[[({].*[])}](:::planned)?$/) {
+        id = $0; sub(/^ */, "", id); sub(/[^a-z_].*/, "", id); planned = /:::planned$/; node[id]
+      } else { print "cannot read: " $0; next }
+      if (planned && !named) print "planned without a ticket: " id
+      if (!planned && named) print "names a ticket but is not drawn as planned: " id
+      if (planned) plan[id]; else drawn[id]
+    }
+    END {
+      for (id in code) { found = 1; if (!(id in drawn)) print "not drawn as implemented: " id }
+      for (id in code) if (id in plan) print "still marked as planned: " id
+      for (id in drawn) if (!(id in code)) print "not in the code: " id
+      for (id in used) if (!(id in node)) print "has no node: " id
+      if (!found) print "found no TRANSITIONS"
+    }' "$1" "$2"
+}
+
+test_workflow_doc_matches_the_code() {
+  local engine="$ROOT/dispatch.sh" doc="$ROOT/docs/workflow.md"
+  eq "$(workflow_problems "$engine" "$doc")" ""
+  # The table is only complete if set_status is the one place that writes a status.
+  eq "$(grep -cE 'sset [^ ]+ status ' "$engine")" 1
+  eq "$(sed -nE 's/^.*(set_status|check_transition) "[^ ]+" "?([a-z_]+)"?([^a-z_].*)?$/\2/p' "$engine" | sort -u)" \
+    "$(sed -n '/^TRANSITIONS="$/,/^"$/p' "$engine" | awk 'NF == 2 && $2 != "queued" { print $2 }' | sort -u)"
+}
+test_workflow_check_finds_differences() {
+  local engine="$ROOT/dispatch.sh" doc="$ROOT/docs/workflow.md"
+  problem() { # <expected> <sed script for the engine> <sed script for the doc>
+    sed -E "$2" "$engine" > "$T/engine"; sed -E "$3" "$doc" > "$T/doc"
+    workflow_problems "$T/engine" "$T/doc" > "$T/out"
+    has "$T/out" "$1"
+  }
+  problem "not drawn as implemented: running parked" 's/^running stuck$/running parked/' ''
+  problem "still marked as planned: parked" 's/^running stuck$/running parked/' ''
+  problem "not in the code: running stuck" '/^running stuck$/d' ''
+  problem "not in the code: parked" '' 's/^( *parked.*):::planned$/\1/'
+  problem "names a ticket but is not drawn as planned: parked" '' 's/^( *parked.*):::planned$/\1/'
+  problem "not drawn as implemented: waiting" '' '/^ *waiting\[/d'
+  problem "not drawn as implemented: running waiting" '' '/^ *running -->.* waiting$/d'
+  problem "planned without a ticket: parked" '' '/^ *parked/s/planned SCA-[0-9]+/planned/'
+  problem "has no node: parked" '' '/^ *parked[^ ]/d'
+  problem "cannot read" '' 's/^( *running) -->/\1 ==>/'
+  problem "found no TRANSITIONS" '/^TRANSITIONS=/d' ''
+}
+test_undeclared_transition_is_logged() {
+  mkdir "$T/engine"
+  cp "$ROOT"/*.sh "$T/engine/"
+  sed '/^queued stuck$/d' "$ROOT/dispatch.sh" > "$T/engine/dispatch.sh"
+  echo 1 >> "$T/d/queue.txt"
+  "$BASH" "$T/engine/dispatch.sh" "$T/config.sh" once
+  eq "$(state 1 status)" stuck
+  has "$T/d/dispatch.log" "ABC-1: undeclared transition: queued stuck"
+  rm "$T/d/dispatch.log" # the runner fails a test that leaves this message
+}
+
+test_waiting_ticket_can_end_without_a_session() {
+  config MAX_JOBS=2
+  queue 1 2
+  dispatch once; eventually started 2
+  dispatch hold 1; dispatch hold 2
+  finish 1 0 ""; finish 2 0 ""; dispatch once
+  eq "$(state 1 status) $(state 2 status)" "waiting waiting"
+  rm "$T/d/tickets/ABC-1.md"
+  dispatch release 1; dispatch once
+  eq "$(state 1 status)" stuck
+  dispatch cleanup 2
+  [ ! -e "$T/d/state/ABC-2.state" ] || fail "kept the state of a waiting ticket"
+  queue 1
+  echo '[{"state":"MERGED"}]' > "$STUB/prs.json"
+  dispatch once
+  eq "$(state 1 status)" "done"
+}
+test_waiting_ticket_is_done_when_merged() {
+  queue 1
+  dispatch once; eventually started 1
+  dispatch hold 1
+  finish 1 0 ""; dispatch once
+  eq "$(state 1 status)" waiting
+  echo '[{"state":"MERGED"}]' > "$STUB/prs.json"
+  dispatch release 1; dispatch once
+  eq "$(state 1 status)" "done"
+}
+test_cleanup_of_a_blocked_ticket() {
+  queue 1
+  echo "Blocked by: ABC-2" >> "$T/d/tickets/ABC-1.md"
+  dispatch once
+  eq "$(state 1 reason)" "blocked by ABC-2"
+  dispatch cleanup 1
+  [ ! -e "$T/d/state/ABC-1.state" ] || fail "kept the state of a queued ticket"
+}
 
 test_queue_order() {
   local n i=0
@@ -615,7 +720,7 @@ echo "bash $BASH_VERSION"
 failed=0
 for name in $(declare -F | awk '{ print $3 }' | grep '^test_' | grep -e "${1:-.}"); do
   T="$(cd "$(mktemp -d)" && pwd -P)"
-  if (setup && "$name"); then echo "ok   $name"; else echo "FAIL $name"; failed=1; fi
+  if (setup && "$name" && only_declared_transitions); then echo "ok   $name"; else echo "FAIL $name"; failed=1; fi
   # Let every remaining stub session exit before its directory is removed.
   for n in 1 2 3 4 5; do printf '0\n\n' > "$T/stub/release/ABC-$n"; done
   sleep 0.5
