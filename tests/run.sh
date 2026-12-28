@@ -291,7 +291,9 @@ test_build_lock_never_outlives_its_job() {
   DISPATCH_JOB_PID="$waiter" BUILD_LOCK="$T/d/build.lock" "$BASH" "$ROOT/build-lock.sh" touch "$T/late" 2>/dev/null &
   kill "$waiter"
   wait "$!"; eq "$?" 1
-  kill -9 "$(state 1 pid)"
+  kill -9 "$(state 1 pid)"; eventually gone "$(state 1 pid)"
+  DISPATCH_JOB_PID="$waiter" BUILD_LOCK="$T/free.lock" "$BASH" "$ROOT/build-lock.sh" touch "$T/late" 2>/dev/null
+  eq "$?" 1
   BUILD_LOCK="$T/d/build.lock" "$BASH" "$ROOT/build-lock.sh" touch "$T/next"
   gone "$build" || fail "the build outlived its job"
   gone "$child" || fail "a child of the build outlived its job"
@@ -401,11 +403,26 @@ test_held_ticket_is_skipped() {
   finish 2 0 "no result"; dispatch once
   eq "$(state 2 status) $(cat "$T/d/queue.txt")" "waiting 1"
   dispatch release 2
+  ! dispatch cleanup 2 2>/dev/null || fail "cleaned up a ticket that the loop can resume"
   dispatch once; eventually started 2
   dispatch release 1
   finish 2; dispatch once; eventually started 3
   eq "$(tr '\n' ' ' < "$STUB/order")" "ABC-2 ABC-2 ABC-1 "
   ! dispatch hold nonsense 2>/dev/null || fail "held an invalid ticket"
+}
+test_hold_and_cleanup_during_a_slow_launch() {
+  queue 1
+  dispatch once; eventually started 1
+  finish 1 0 ""
+  # Holds the ticket while the engine asks GitHub about it.
+  printf '#!/bin/sh\ntouch "%s"\necho "[]"\n' "$T/d/state/ABC-1.held" > "$T/gh"
+  chmod +x "$T/gh"
+  mkdir "$T/bin"; mv "$T/gh" "$T/bin/gh"
+  PATH="$T/bin:$PATH" dispatch once
+  eq "$(state 1 status)" waiting
+  dispatch cleanup 1 || fail "could not clean up a held ticket"
+  started 1 || fail "launched a held ticket"
+  [ ! -e "$T/wt/abc-1" ] || fail "worktree still exists"
 }
 test_crash_mid_session_is_resumed() {
   local loop session

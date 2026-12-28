@@ -66,9 +66,10 @@ until `release`.
 - When a ticket becomes `stuck`, the engine runs `NOTIFY_CMD stuck <ticket> <reason>`. The reason can contain
   text from the session, so treat it as untrusted.
 
-A ticket that is `running`, `waiting` or `done` is not launched again from the queue. `cleanup` removes its worktree and its state, so you can queue
-it again. It refuses to remove a running ticket or a worktree with uncommitted files, and it keeps a local
-branch that has unpushed commits.
+A ticket that is `running`, `waiting` or `done` is not launched again from the queue. `cleanup` removes its
+worktree and its state, so you can queue it again. It refuses to remove a `running` ticket, a `waiting` ticket
+that is not held, or a worktree with uncommitted files, and it keeps a local branch that has unpushed commits.
+A hold stays after `cleanup`, so `release` the ticket before you queue it again.
 
 ## Config
 

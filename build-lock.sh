@@ -23,6 +23,7 @@ exec perl -e '
     quit("did not run the command") if job_ended();
     pause();
   }
+  quit("did not run the command") if job_ended();
   my $pid = fork;
   defined($pid) or die "build-lock: cannot fork: $!\n";
   if (!$pid) {

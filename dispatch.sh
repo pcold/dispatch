@@ -140,8 +140,10 @@ start_ticket() { # <ticket>; 0 launched or finished, 1 this ticket must wait, 2 
     return 1
   fi
   prepare_worktree "$t"
-  case "$?" in 0) launch "$t" ;; 2) return 2 ;; esac
-  return 0
+  case "$?" in 1) return 0 ;; 2) return 2 ;; esac
+  # Checked again because GitHub and git can take long, and a held ticket may be cleaned up.
+  [ ! -e "$STATE/$t.held" ] || return 1
+  launch "$t"
 }
 fill_slots() {
   local t line
@@ -394,7 +396,10 @@ cleanup() { # <ticket>; removes the worktree and forgets the ticket, never disca
   local t wt branch
   t="$(norm_ticket "$1")"
   if [ -z "$t" ] || [ ! -f "$STATE/$t.state" ]; then die "no state for ticket '$1'"; fi
-  [ "$(sget "$t" status)" != running ] || die "$t is still running"
+  case "$(sget "$t" status)" in
+    running) die "$t is still running" ;;
+    waiting) [ -e "$STATE/$t.held" ] || die "$t can resume at any time; hold it first" ;;
+  esac
   wt="$(sget "$t" worktree)"
   branch="$(sget "$t" branch)"
   if [ -n "$wt" ] && [ -d "$wt" ]; then
