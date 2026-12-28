@@ -586,6 +586,30 @@ test_pushed_branch_is_continued() {
   dispatch once; eventually started 2
   eq "$(git -C "$T/wt/abc-1" log -1 --format=%s)" pushed
 }
+test_branch_deleted_on_origin_is_not_continued() {
+  queue 1
+  dispatch once; eventually started 1
+  git -C "$T/wt/abc-1" commit -q --allow-empty -m abandoned
+  git -C "$T/wt/abc-1" push -q origin HEAD
+  finish 1 0 "DISPATCH_RESULT: stuck x"; dispatch once
+  git -C "$T/origin.git" update-ref -d refs/heads/dispatch/abc-1-fix-the-thing-1
+  dispatch cleanup 1
+  echo 1 >> "$T/d/queue.txt"
+  dispatch once; eventually started 2
+  eq "$(git -C "$T/wt/abc-1" log -1 --format=%s)" base
+}
+test_requeue_gives_all_resumes_again() {
+  config MAX_RESUMES=1
+  queue 1
+  dispatch once; eventually started 1
+  finish 1 0 ""; dispatch once; eventually started 2
+  finish 1 0 ""; dispatch once
+  eq "$(state 1 status)" stuck
+  echo 1 >> "$T/d/queue.txt"
+  dispatch once; eventually started 3
+  finish 1 0 ""; dispatch once; eventually started 4
+  eq "$(state 1 status) $(state 1 resumes)" "running 1"
+}
 
 echo "bash $BASH_VERSION"
 failed=0

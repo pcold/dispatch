@@ -176,7 +176,7 @@ fill_slots() {
 
 # ---------- jobs ----------
 prepare_worktree() { # <ticket>; 0 ready, 1 finished without a session, 2 temporary failure
-  local t="$1" file="$TICKETS/$1.md" key slug branch wt pr base
+  local t="$1" file="$TICKETS/$1.md" key slug branch wt pr base pushed
   if [ ! -s "$file" ]; then mark_stuck "$t" "no ticket file"; return 1; fi
   key="$(printf '%s' "$t" | tr '[:upper:]' '[:lower:]')"
   wt="$(sget "$t" worktree)"
@@ -201,7 +201,9 @@ prepare_worktree() { # <ticket>; 0 ready, 1 finished without a session, 2 tempor
     return 1
   fi
   if [ -e "$wt/.git" ]; then return 0; fi
-  if ! git -C "$REPO_DIR" fetch -q origin 2>> "$DISPATCH_HOME/dispatch.log"; then
+  # Asks origin, because fetch keeps the refs of branches that were deleted there.
+  if ! pushed="$(git -C "$REPO_DIR" ls-remote origin "refs/heads/$branch" 2>> "$DISPATCH_HOME/dispatch.log")" ||
+    ! git -C "$REPO_DIR" fetch -q origin 2>> "$DISPATCH_HOME/dispatch.log"; then
     log "$t: git fetch failed; will retry"; return 2
   fi
 
@@ -213,7 +215,7 @@ prepare_worktree() { # <ticket>; 0 ready, 1 finished without a session, 2 tempor
     git -C "$REPO_DIR" worktree add -q "$wt" "$branch"
   else
     base="origin/$BASE_BRANCH"
-    if git -C "$REPO_DIR" show-ref --verify -q "refs/remotes/origin/$branch"; then base="origin/$branch"; fi
+    if [ -n "$pushed" ]; then base="origin/$branch"; fi
     git -C "$REPO_DIR" worktree add -q --no-track -b "$branch" "$wt" "$base"
   fi 2>> "$DISPATCH_HOME/dispatch.log" || { mark_stuck "$t" "git worktree add failed; see dispatch.log"; return 1; }
 }
