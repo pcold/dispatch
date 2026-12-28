@@ -8,7 +8,7 @@ file=prs.json filter=.
 case "$*" in
   *--search*)
     file=merged.json
-    filter='($q | capture("\"(?<t>[^\"]+)\"").t) as $t | ($q | capture("head:(?<h>[^ ]+)").h) as $h |
+    filter='($q | capture("\"(?<t>[^\"]+)\"").t) as $t | ($q | capture("head:(?<h>[^ )]+)").h) as $h |
       map(select((.body | contains($t)) or (.headRefName | startswith($h))))'
     ;;
 esac

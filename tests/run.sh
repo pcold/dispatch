@@ -377,13 +377,18 @@ test_blocker_is_merged_by_branch_name() {
 test_unreadable_blocker_blocks() {
   local line n=0
   export LC_ALL=en_US.UTF-8
-  config MAX_JOBS=5
-  for line in "Blocked by:" "Blocked by: the API work" "Blocked by: ABC-9 and ABC-8" "> __Blocked By__ : XYZ-1"; do
-    n=$((n + 1)); queue "$n"; printf 'bad byte \377\n%s\n' "$line" >> "$T/d/tickets/ABC-$n.md"
+  config MAX_JOBS=9
+  # A ticket that must not be read out of "ABC-1 2", "1_2" or "1(x)2".
+  mkdir -p "$T/d/state"; echo "status=done" > "$T/d/state/ABC-12.state"
+  for line in "Blocked by:" "Blocked by: the API work" "Blocked by: ABC-9 and ABC-8" "> __Blocked By__ : XYZ-1" \
+    "Blocked by: ABC-1 2" "Blocked  by: (to be decided)" "Blocked by: 1_2" "Blocked by: 1(x)2"; do
+    n=$((n + 1)); queue "$n"; printf 'bad byte \377\n%s' "$line" >> "$T/d/tickets/ABC-$n.md"
   done
-  queue 5; echo "This was Blocked by: ABC-1" >> "$T/d/tickets/ABC-5.md"
+  queue 9; echo "This was Blocked by: ABC-1" >> "$T/d/tickets/ABC-9.md"
+  echo "1 2" >> "$T/d/queue.txt"
   dispatch once; eventually started 1
-  eq "$(cat "$STUB/order")" ABC-5
+  eq "$(cat "$STUB/order")" ABC-9
+  eq "$(tr '\n' ' ' < "$T/d/queue.txt")" "1 2 3 4 5 6 7 8 "
   has "$T/d/dispatch.log" "ABC-2: blocked by 'the api work', which is not a ABC ticket"
 }
 test_held_ticket_is_skipped() {

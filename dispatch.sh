@@ -87,7 +87,7 @@ loop_pid() {
 # ---------- queue ----------
 norm_ticket() { # "ABC-12", "abc-12" or "12" -> ABC-12; prints nothing if invalid
   local t
-  t="$(printf '%s' "$1" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
+  t="$(printf '%s\n' "$1" | LC_ALL=C sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | tr '[:lower:]' '[:upper:]')"
   t="${t#"$LINEAR_TEAM"-}"
   if [[ "$t" =~ ^[1-9][0-9]*$ ]]; then echo "$LINEAR_TEAM-$t"; fi
 }
@@ -104,15 +104,16 @@ running_count() {
 blockers() ( # <ticket>; prints each item of its "Blocked by:" lines in lower case
   # In a UTF-8 locale an invalid byte would end the output early and could hide a blocker.
   export LC_ALL=C
-  tr -d '*_[]\r' 2>/dev/null < "$TICKETS/$1.md" | tr '[:upper:]' '[:lower:]' |
-    sed -nE 's/^[-+>#[:space:]]*blocked by[[:space:]]*:[[:space:]]*//p' |
-    sed -E -e ':a' -e 's/\([^()]*\)//' -e 'ta' -e 's/[[:space:].,;]+$//' -e 's/;/,/g' | tr ',' '\n'
+  # GNU sed drops the newline of a last line that has none, and with it an empty item.
+  { cat "$TICKETS/$1.md" 2>/dev/null; echo; } | tr '*_[]\r' ' ' | tr '[:upper:]' '[:lower:]' |
+    sed -nE 's/^[-+>#[:space:]]*blocked[[:space:]]+by[[:space:]]*:[[:space:]]*//p' |
+    sed -E -e ':a' -e 's/\([^()]*\)/ /' -e 'ta' -e 's/[[:space:].,;]+$//' -e 's/;/,/g' | tr ',' '\n'
 )
 is_merged() { # <ticket>; false if GitHub cannot answer
   local branch prs
   branch="$BRANCH_PREFIX/$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')-"
   # GitHub's text search does not cover branch names. "head:" finds branches that start with the text.
-  prs="$(gh pr list -R "$GH_REPO" --state merged --search "\"$1\" OR head:$branch" --limit 100 \
+  prs="$(gh pr list -R "$GH_REPO" --state merged --search "(\"$1\" OR head:$branch)" --limit 100 \
     --json body,headRefName < /dev/null 2>> "$DISPATCH_HOME/dispatch.log")" || return 1
   # Not "jq -e": version 1.6 succeeds on empty input.
   [ "$(printf '%s' "$prs" | jq --arg t "$1" --arg b "$branch" 'any(.[]; (.headRefName | startswith($b)) or
@@ -120,7 +121,7 @@ is_merged() { # <ticket>; false if GitHub cannot answer
 }
 open_blocker() { # <ticket>; prints the first blocker that is neither done nor merged
   local item b
-  blockers "$1" | while IFS= read -r item || [ -n "$item" ]; do
+  blockers "$1" | while IFS= read -r item; do
     case "$item" in none | nothing | -) continue ;; esac
     b="$(norm_ticket "$item")"
     if [ -z "$b" ]; then echo "'$item', which is not a $LINEAR_TEAM ticket"; break; fi
