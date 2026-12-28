@@ -67,7 +67,9 @@ DISPATCH_RESULT: ready 7 $SHA}" > "$T/release.tmp"
   mv -f "$T/release.tmp" "$STUB/release/ABC-$1"
 }
 only_declared_transitions() {
-  ! grep -F "undeclared transition" "$T/d/dispatch.log" 2>/dev/null || fail "add it to TRANSITIONS in dispatch.sh"
+  local found
+  found="$(find "$T" -name dispatch.log -exec grep -F "undeclared transition" {} +)"
+  [ -z "$found" ] || fail "add it to TRANSITIONS in dispatch.sh: $found"
 }
 finish() { release "$@"; eventually test -f "$T/d/state/ABC-$1.exit"; }
 
@@ -83,17 +85,22 @@ workflow_problems() { # <dispatch.sh> <workflow.md>; prints each difference betw
       named = /planned SCA-[0-9]+/
       if (/^ *[a-z_]+ (-->|-\.->)\|[^|]+\| [a-z_]+$/) {
         id = $1 " " $NF; planned = ($2 ~ /^-\.->/); used[$1]; used[$NF]
-      } else if (/^ *[a-z_]+[[({].*[])}](:::planned)?$/) {
+      } else if (/^ *[a-z_]+[[({].*[])}](:::(planned|step))?$/) {
         id = $0; sub(/^ */, "", id); sub(/[^a-z_].*/, "", id); planned = /:::planned$/; node[id]
       } else { print "cannot read: " $0; next }
       if (planned && !named) print "planned without a ticket: " id
       if (!planned && named) print "names a ticket but is not drawn as planned: " id
-      if (planned) plan[id]; else drawn[id]
+      if (planned) plan[id]; else if (/:::step$/) step[id]; else drawn[id]
     }
     END {
       for (id in code) { found = 1; if (!(id in drawn)) print "not drawn as implemented: " id }
       for (id in code) if (id in plan) print "still marked as planned: " id
-      for (id in drawn) if (!(id in code)) print "not in the code: " id
+      for (id in drawn) {
+        split(id, ends, " ") # a box has one end, a line has two
+        if (ends[1] in step || ends[2] in step) {
+          if (ends[1] in plan || ends[2] in plan) print "solid line to a planned box: " id
+        } else if (!(id in code)) print "not in the code: " id
+      }
       for (id in used) if (!(id in node)) print "has no node: " id
       if (!found) print "found no TRANSITIONS"
     }' "$1" "$2"
@@ -109,6 +116,12 @@ test_workflow_doc_matches_the_code() {
 }
 test_workflow_check_finds_differences() {
   local engine="$ROOT/dispatch.sh" doc="$ROOT/docs/workflow.md"
+  # What the pull request that adds cost tracking will do. It is a step, not a status.
+  local costs_done='/^ *costs\[/{s/<br\/>planned SCA-[0-9]+//;s/:::planned$/:::step/;}
+    s/^( *running) -\.->\|planned SCA-[0-9]+: (.*\| costs)$/\1 -->|\2/'
+  sed -E "$costs_done" "$doc" > "$T/doc"
+  has "$T/doc" 'running -->|model usage| costs'
+  eq "$(workflow_problems "$engine" "$T/doc")" ""
   problem() { # <expected> <sed script for the engine> <sed script for the doc>
     sed -E "$2" "$engine" > "$T/engine"; sed -E "$3" "$doc" > "$T/doc"
     workflow_problems "$T/engine" "$T/doc" > "$T/out"
@@ -123,6 +136,8 @@ test_workflow_check_finds_differences() {
   problem "not drawn as implemented: running waiting" '' '/^ *running -->.* waiting$/d'
   problem "planned without a ticket: parked" '' '/^ *parked/s/planned SCA-[0-9]+/planned/'
   problem "has no node: parked" '' '/^ *parked[^ ]/d'
+  problem "not drawn as implemented: waiting" '' '/^ *waiting\[/s/$/:::step/'
+  problem "solid line to a planned box: costs parked" '' "$costs_done; s/^( *costs) -.*(\\| parked)$/\\1 -->|over the threshold\\2/"
   problem "cannot read" '' 's/^( *running) -->/\1 ==>/'
   problem "found no TRANSITIONS" '/^TRANSITIONS=/d' ''
 }

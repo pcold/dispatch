@@ -7,6 +7,7 @@ names the ticket that will add it.
 flowchart TD
   %% One node or edge per line. tests/run.sh reads this block and compares it with TRANSITIONS in dispatch.sh.
   classDef planned stroke-dasharray: 5 5
+  classDef step stroke-width: 3px
 
   linear["Linear ticket is ready<br/>planned SCA-295"]:::planned
   queued["queued<br/>waits for a free slot, its blockers and the end of a hold"]
@@ -68,8 +69,8 @@ flowchart TD
 
 - **Stall watchdog.** It stops a session whose output has not grown for `STALL_TIMEOUT` seconds. The ticket then
   resumes, up to `MAX_RESUMES` times, and after that it is `stuck`.
-- **Hold and blockers.** Neither is a status. They keep a ticket where it is until `release` or until the blocker is
-  `done` or merged.
+- **Hold and blockers.** Neither is a status. They only stop the engine from starting or resuming a ticket, until
+  `release` or until the blocker is `done` or merged. A running session continues.
 - **Local gate.** The engine puts `GATES` in the prompt, and the session runs it. The engine does not check it.
 
 ## Keep it in sync
@@ -82,3 +83,7 @@ flowchart TD
 
 When a planned change lands, add its rows to `TRANSITIONS`, draw them solid (`-->`, without `:::planned`) and
 remove the `planned SCA-n` text.
+
+Some boxes are steps of the engine and not a ticket status, for example cost tracking. When such a step lands, give
+its box the class `:::step` instead. The box and its solid lines then need no rows in `TRANSITIONS`. The check cannot
+tell that a step is in the code, so remove its planned mark in the pull request that adds it.
