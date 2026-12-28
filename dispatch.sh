@@ -107,7 +107,7 @@ blockers() ( # <ticket>; prints each item of its "Blocked by:" lines in lower ca
   export LC_ALL=C
   # GNU sed drops the newline of a last line that has none, and with it an empty item.
   { cat "$TICKETS/$1.md" 2>/dev/null; echo; } | tr '*_[]\r' ' ' | tr '[:upper:]' '[:lower:]' |
-    sed -nE 's/^[-+>#[:space:]]*blocked[[:space:]]+by[[:space:]]*:[[:space:]]*//p' |
+    sed -nE 's/^([-+>#[:space:]]|[0-9]+[.)])*blocked[[:space:]]+by[[:space:]]*:[[:space:]]*//p' |
     sed -E -e ':a' -e 's/\([^()]*\)/ /' -e 'ta' -e 's/[[:space:].,;]+$//' -e 's/;/,/g' | tr ',' '\n'
 )
 is_merged() { # <ticket>; false if GitHub cannot answer
@@ -322,20 +322,20 @@ is_stalled() { # <ticket>; true if its log has not grown for STALL_TIMEOUT secon
   [ "$((now - last_change))" -ge "$STALL_TIMEOUT" ]
 }
 reap() {
-  local t base why job session
+  local t why job session
   for t in $(tickets_with_state); do
     [ "$(sget "$t" status)" = running ] || continue
     why=""
     if [ ! -f "$STATE/$t.exit" ]; then
-      base="$(sget "$t" log)"
-      job="$(find_pids "/job.sh $t " " ${base%.jsonl} ")"
+      # Not by a path: ps can escape its characters.
+      session="$(sget "$t" session)"
+      job="$(find_pids "/job.sh $t " " $session")"
       if [ -n "$job" ]; then
         is_stalled "$t" || continue
         why="no progress for $STALL_TIMEOUT seconds"
         log "$t: stopping the session: $why"
       fi
       # The session can outlive job.sh. It must not run next to the one that replaces it.
-      session="$(sget "$t" session)"
       [ -z "$session" ] || session="$(find_pids " -p --" " $session ")"
       # shellcheck disable=SC2086
       "$ENGINE/kill-tree.sh" $job $session || { log "$t: could not stop the session; will retry"; continue; }

@@ -365,7 +365,7 @@ test_blocked_ticket_waits_for_every_blocker() {
 }
 test_blocker_is_merged_by_branch_name() {
   queue 1
-  echo "BLOCKED BY: abc-10" >> "$T/d/tickets/ABC-1.md"
+  echo "1. BLOCKED BY: abc-10" >> "$T/d/tickets/ABC-1.md"
   echo '[{"headRefName":"dispatch/abc-101-y","body":""},{"headRefName":"spike/abc-10-y","body":"About ABC-10"}]' \
     > "$STUB/merged.json"
   dispatch once
@@ -382,7 +382,7 @@ test_unreadable_blocker_blocks() {
   config MAX_JOBS=9
   # A ticket that must not be read out of "ABC-1 2", "1_2" or "1(x)2".
   mkdir -p "$T/d/state"; echo "status=done" > "$T/d/state/ABC-12.state"
-  for line in "Blocked by:" "Blocked by: the API work" "Blocked by: ABC-9 and ABC-8" "> __Blocked By__ : XYZ-1" \
+  for line in "Blocked by:" "2) Blocked by: the API work" "Blocked by: ABC-9 and ABC-8" "> __Blocked By__ : XYZ-1" \
     "Blocked by: ABC-1 2" "Blocked  by: (to be decided)" "Blocked by: 1_2" "Blocked by: 1(x)2" \
     "$(printf 'Blocked by: ABC-12\377x')"; do
     n=$((n + 1)); queue "$n"; printf 'bad byte \377\n%s' "$line" >> "$T/d/tickets/ABC-$n.md"
@@ -495,6 +495,19 @@ test_unsaved_pid_does_not_start_a_second_session() {
   cp -f "$T/state" "$T/d/state/ABC-1.state"
   dispatch once; sleep 0.5
   started 1 || fail "started a second session"
+}
+test_job_is_found_under_a_non_ascii_path() {
+  local home
+  home="$(printf '%s/d\303\251' "$T")"
+  mkdir -p "$home/tickets"
+  config "DISPATCH_HOME='$home'"
+  export LC_ALL=C
+  echo "A title" > "$home/tickets/ABC-1.md"
+  echo 1 > "$home/queue.txt"
+  dispatch once; eventually started 1
+  dispatch once; sleep 0.5
+  started 1 || fail "took a live job for dead"
+  has <(dispatch status) "ABC-1 running attempt=1"
 }
 test_ci_failure_is_retried_by_restart_and_requeue() {
   local loop
