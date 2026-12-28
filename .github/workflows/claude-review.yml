@@ -1,0 +1,51 @@
+name: Claude review
+
+on:
+  pull_request:
+    # Opened, reopened and the re-review label start a review. The other events check the head again.
+    types: [opened, reopened, synchronize, edited, labeled]
+
+permissions: {}
+
+# These jobs track main, unlike the SHA-pinned actions, so that fixes to the shared
+# review arrive without a pin bump.
+jobs:
+  review:
+    # GitHub gives a fork's run no secrets, so its review could only fail.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.action != 'labeled' || github.event.label.name == 're-review')
+    permissions:
+      contents: read
+      pull-requests: write
+      # Unused with review-auth sub, but GitHub refuses to start the shared workflow without it.
+      id-token: write
+    uses: pcold/actions/.github/workflows/claude-review.yml@main
+    with:
+      contract: .github/review-contract.md
+      rule-files: README.md
+      # Bills the Claude subscription, never the API.
+      review-auth: sub
+      instructions: |
+        The description's `## Review` section may list findings that were declined, each
+        with a reason. Check each reason against the code. Do not raise a finding again
+        if its reason holds.
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+
+  head-review:
+    needs: review
+    # Must also report after a review that failed or was skipped.
+    if: always()
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: pcold/actions/.github/workflows/review-at-head.yml@main
+
+  resolve-threads:
+    needs: review
+    permissions:
+      # GitHub requires it to resolve a review thread. This job never runs the agent.
+      contents: write
+      pull-requests: write
+    uses: pcold/actions/.github/workflows/resolve-stale-threads.yml@main

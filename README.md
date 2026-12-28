@@ -88,3 +88,11 @@ bash tests/run.sh
 ```
 
 The tests replace `claude` and `gh` with stubs. CI runs them under the runner's bash and under bash 3.2.
+
+## Automated review
+
+Claude reviews a pull request from this repository when it is opened or reopened, against the [review
+contract](.github/review-contract.md). A push does not start a review. To review a new head, add the
+`re-review` label, which the review removes when it ends. Other labels do not start a review. The `head-review
+/ Review at head` check fails until a completed review covers the head of a high-risk pull request, such as
+one that changes a workflow. It is not a required check.
