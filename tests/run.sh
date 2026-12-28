@@ -111,7 +111,9 @@ test_workflow_doc_matches_the_code() {
   eq "$(workflow_problems "$engine" "$doc")" ""
   # The table is only complete if set_status is the one place that writes a status.
   eq "$(grep -cE 'sset [^ ]+ status ' "$engine")" 1
-  eq "$(sed -nE 's/^.*(set_status|check_transition) "[^ ]+" "?([a-z_]+)"?([^a-z_].*)?$/\2/p' "$engine" | sort -u)" \
+  # A status that is not a literal stays in the list as it is written, so it fails the comparison.
+  eq "$(grep -oE '(set_status|check_transition) +[^ ]+ +[^ ;)]+' "$engine" | grep -vxF 'check_transition "$1" "$2"' |
+    awk '{ gsub(/"/, "", $3); print $3 }' | sort -u)" \
     "$(sed -n '/^TRANSITIONS="$/,/^"$/p' "$engine" | awk 'NF == 2 && $2 != "queued" { print $2 }' | sort -u)"
 }
 test_workflow_check_finds_differences() {

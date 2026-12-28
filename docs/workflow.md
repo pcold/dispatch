@@ -39,7 +39,7 @@ flowchart TD
   waiting -->|cannot start| stuck
   waiting -->|cleanup| removed
   stuck -->|queued again| running
-  stuck -->|restart of run| waiting
+  stuck -->|restart of run, unless held| waiting
   stuck -->|queued again, pull request already merged| done
   stuck -->|cleanup| removed
   done -->|cleanup| removed
