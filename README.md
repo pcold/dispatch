@@ -130,3 +130,8 @@ contract](.github/review-contract.md). A push does not start a review. To review
 `re-review` label, which the review removes when it ends. Other labels do not start a review. The `head-review
 / Review at head` check fails until a completed review covers the head of a high-risk pull request, such as
 one that changes a workflow. It is not a required check.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
+
