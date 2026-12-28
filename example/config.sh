@@ -1,0 +1,13 @@
+# shellcheck shell=bash disable=SC2016,SC2034
+# Example project config. Copy it into your own repository and change every value.
+LINEAR_TEAM="ABC"
+GH_REPO="example-owner/example-repo"
+REPO_DIR="$HOME/code/example-repo"
+DISPATCH_HOME="$HOME/example-dispatch"
+WORKTREE_ROOT="$HOME/example-dispatch/worktrees"
+PROMPT_FILE="$CONFIG_DIR/prompt.md"
+GATES='"$DISPATCH_ENGINE/build-lock.sh" make test'
+
+MAX_JOBS=2
+MODEL="opus"
+BUILD_LOCK="/tmp/example-build.lock"

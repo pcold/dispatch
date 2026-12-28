@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Stub gh: prints $STUB/prs.json (default: no pull requests); fails while $STUB/gh-down exists.
+[ ! -f "$STUB/gh-down" ] || exit 1
+if [ -f "$STUB/prs.json" ]; then cat "$STUB/prs.json"; else echo '[]'; fi

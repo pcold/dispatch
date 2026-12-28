@@ -1,0 +1,30 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Shellcheck
+        run: git ls-files -z '*.sh' 'tests/stubs/*' | xargs -0 shellcheck
+      - name: Tests (runner bash)
+        run: bash tests/run.sh
+      - name: Build bash 3.2
+        run: |
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/bash.tar.gz" https://ftp.gnu.org/gnu/bash/bash-3.2.57.tar.gz
+          echo "3fa9daf85ebf35068f090ce51283ddeeb3c75eb5bc70b1a4a7cb05868bfe06a4  $RUNNER_TEMP/bash.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/bash.tar.gz" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/bash-3.2.57"
+          { ./configure --without-bash-malloc && make; } > build.log 2>&1 || { tail -n 50 build.log; exit 1; }
+      - name: Tests (bash 3.2)
+        run: |
+          "$RUNNER_TEMP/bash-3.2.57/bash" -c '[[ $BASH_VERSION == 3.2.* ]]'
+          "$RUNNER_TEMP/bash-3.2.57/bash" tests/run.sh
