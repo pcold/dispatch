@@ -1,0 +1,11 @@
+# Runtime files, in case DISPATCH_HOME is inside a checkout
+/queue.txt*
+/tickets/
+/state/
+/logs/
+/worktrees/
+*.log
+*.pid
+*.secret
+*.token
+.env

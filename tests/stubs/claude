@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Stub claude: records how it was called, then waits for $STUB/release/<ticket>.
+# The release file holds the exit code on line 1 and the final message after it.
+ticket="$(basename "$PWD" | tr '[:lower:]' '[:upper:]')"
+mkdir -p "$STUB/calls/$ticket"
+printf '%s\n' "$@" > "$STUB/calls/$ticket/args"
+env | cut -d= -f1 > "$STUB/calls/$ticket/env"
+pwd > "$STUB/calls/$ticket/cwd"
+cat > "$STUB/calls/$ticket/stdin"
+echo "$ticket" >> "$STUB/order"
+echo '{"type":"system","session_id":"session-1"}'
+i=0
+until [ -f "$STUB/release/$ticket" ]; do
+  i=$((i + 1)); [ "$i" -lt 600 ] || exit 99
+  sleep 0.1
+done
+tail -n +2 "$STUB/release/$ticket" | jq -Rsc '{type: "result", session_id: "session-1", result: .}'
+exit "$(head -n 1 "$STUB/release/$ticket")"
