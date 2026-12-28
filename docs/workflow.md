@@ -80,6 +80,8 @@ flowchart TD
 - The table and the solid lines or boxes differ.
 - The code sets a status that the table lacks, or a test makes the engine log an undeclared change.
 - A planned entry names no ticket, or is already in the table.
+- A line has another form than these: `a -->|label| b`, `a -.->|label| b`, `id["label"]` or `id{"label"}`. A box can
+  end in `:::planned` or `:::step`. Each line and each box needs its own line of text, and every end needs a box.
 
 When a planned change lands, add its rows to `TRANSITIONS`, draw them solid (`-->`, without `:::planned`) and
 remove the `planned SCA-n` text.

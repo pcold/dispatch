@@ -117,33 +117,49 @@ test_workflow_doc_matches_the_code() {
     "$(sed -n '/^TRANSITIONS="$/,/^"$/p' "$engine" | awk 'NF == 2 && $2 != "queued" { print $2 }' | sort -u)"
 }
 test_workflow_check_finds_differences() {
-  local engine="$ROOT/dispatch.sh" doc="$ROOT/docs/workflow.md"
-  # What the pull request that adds cost tracking will do. It is a step, not a status.
-  local costs_done='/^ *costs\[/{s/<br\/>planned SCA-[0-9]+//;s/:::planned$/:::step/;}
-    s/^( *running) -\.->\|planned SCA-[0-9]+: (.*\| costs)$/\1 -->|\2/'
-  sed -E "$costs_done" "$doc" > "$T/doc"
-  has "$T/doc" 'running -->|model usage| costs'
-  eq "$(workflow_problems "$engine" "$T/doc")" ""
-  problem() { # <expected> <sed script for the engine> <sed script for the doc>
-    sed -E "$2" "$engine" > "$T/engine"; sed -E "$3" "$doc" > "$T/doc"
+  # Its own small table and diagram, so that a change to the real ones cannot break these cases.
+  printf '%s\n' 'TRANSITIONS="' 'queued running' 'running waiting' 'waiting running' '"' > "$T/table"
+  cat > "$T/diagram" << 'END'
+a --> b outside the block is ignored
+```mermaid
+flowchart TD
+  %% comment
+  classDef planned stroke-dasharray: 5 5
+
+  queued["queued"]
+  running["running<br/>with [brackets]"]
+  waiting["waiting"]
+  costs["Costs"]:::step
+  parked{"Parked<br/>planned SCA-1"}:::planned
+  queued -->|start| running
+  running -->|no result| waiting
+  waiting -->|resume| running
+  running -->|usage| costs
+  costs -.->|planned SCA-1: over the cap| parked
+```
+END
+  eq "$(workflow_problems "$T/table" "$T/diagram")" ""
+  problem() { # <expected> <sed script for the table> <sed script for the diagram>
+    sed -E "$2" "$T/table" > "$T/engine"; sed -E "$3" "$T/diagram" > "$T/doc"
     workflow_problems "$T/engine" "$T/doc" > "$T/out"
     has "$T/out" "$1"
   }
-  problem "not drawn as implemented: running parked" 's/^running stuck$/running parked/' ''
-  problem "still marked as planned: parked" 's/^running stuck$/running parked/' ''
-  problem "not in the code: running stuck" '/^running stuck$/d' ''
-  problem "not in the code: parked" '' 's/^( *parked.*):::planned$/\1/'
-  problem "names a ticket but is not drawn as planned: parked" '' 's/^( *parked.*):::planned$/\1/'
+  problem "not drawn as implemented: running parked" 's/^running waiting$/running parked/' ''
+  problem "still marked as planned: parked" 's/^running waiting$/running parked/' ''
+  problem "not in the code: running waiting" '/^running waiting$/d' ''
+  problem "not in the code: parked" '' '/^ *parked/s/:::planned//'
+  problem "names a ticket but is not drawn as planned: parked" '' '/^ *parked/s/:::planned//'
+  problem "names a ticket but is not drawn as planned: costs parked" '' 's/-\.->/-->/'
+  problem "planned without a ticket: parked" '' '/^ *parked/s/planned SCA-1//'
   problem "not drawn as implemented: waiting" '' '/^ *waiting\[/d'
-  problem "not drawn as implemented: running waiting" '' '/^ *running -->.* waiting$/d'
-  problem "planned without a ticket: parked" '' '/^ *parked/s/planned SCA-[0-9]+/planned/'
-  problem "has no node: parked" '' '/^ *parked[^ ]/d'
   problem "not drawn as implemented: waiting" '' '/^ *waiting\[/s/$/:::step/'
-  problem "solid line to a planned box: costs parked" '' "$costs_done; s/^( *costs) -.*(\\| parked)$/\\1 -->|over the threshold\\2/"
-  problem "cannot read" '' 's/^( *running) -->/\1 ==>/'
+  problem "not drawn as implemented: running waiting" '' '/^ *running -->.* waiting$/d'
+  problem "solid line to a planned box: costs parked" '' 's/-\.->/-->/'
+  problem "has no node: costs" '' '/^ *costs\[/d'
+  problem "cannot read: " '' 's/^( *queued) -->/\1 ==>/'
   # Mermaid also accepts these, and each one would hide a line from the check.
-  problem 'cannot read:   running["a"] -->' '' 's/^( *)running -->\|.* done$/\1running["a"] -->|x| removed["b"]/'
-  problem "cannot read:   classDef" '' '/^ *classDef step/s/$/; running --> removed/'
+  problem 'cannot read:   running["a"] -->' '' 's/^  running -->.* waiting$/  running["a"] -->|x| removed["b"]/'
+  problem "cannot read:   classDef" '' '/^ *classDef/s/$/; running --> removed/'
   problem "cannot read: flowchart" '' '/^flowchart/s/$/; running --> removed/'
   problem "found no TRANSITIONS" '/^TRANSITIONS=/d' ''
 }
