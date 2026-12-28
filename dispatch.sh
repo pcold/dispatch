@@ -101,13 +101,16 @@ running_count() {
   for t in $(tickets_with_state); do [ "$(sget "$t" status)" != running ] || n=$((n + 1)); done
   echo "$n"
 }
-blockers() { # <ticket>; prints each item of its "Blocked by:" lines
-  tr -d '*[]\r' 2>/dev/null < "$TICKETS/$1.md" |
-    sed -nE 's/^[-[:space:]]*[Bb]locked by:[[:space:]]*//p' |
+blockers() { # <ticket>; prints each item of its "Blocked by:" lines in lower case
+  tr -d '*_[]\r' 2>/dev/null < "$TICKETS/$1.md" | LC_ALL=C tr '[:upper:]' '[:lower:]' |
+    sed -nE 's/^[-+>#[:space:]]*blocked by[[:space:]]*:[[:space:]]*//p' |
     sed -E -e ':a' -e 's/\([^()]*\)//' -e 'ta' -e 's/[[:space:].,;]+$//' -e 's/;/,/g' | tr ',' '\n'
 }
 is_merged() { # <ticket>; false if GitHub cannot answer
-  gh pr list -R "$GH_REPO" --state merged --search "\"$1\"" --limit 100 --json body,headRefName \
+  local key
+  key="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  # GitHub's text search does not cover branch names. "head:" finds branches that start with the text.
+  gh pr list -R "$GH_REPO" --state merged --search "\"$1\" OR head:$BRANCH_PREFIX/$key-" --limit 100 --json body,headRefName \
     < /dev/null 2>> "$DISPATCH_HOME/dispatch.log" |
     jq -e --arg t "$1" 'any(.[]; (.headRefName | test("(^|/)" + $t + "(-|$)"; "i")) or
       (.body // "" | test("\\b(close[sd]?|fix(es|ed)?|resolve[sd]?):?\\s+\\[?" + $t + "\\b"; "i")))' > /dev/null 2>&1
@@ -115,7 +118,7 @@ is_merged() { # <ticket>; false if GitHub cannot answer
 open_blocker() { # <ticket>; prints the first blocker that is neither done nor merged
   local item b
   blockers "$1" | while IFS= read -r item || [ -n "$item" ]; do
-    case "$item" in [Nn]one | [Nn]othing | -) continue ;; esac
+    case "$item" in none | nothing | -) continue ;; esac
     b="$(norm_ticket "$item")"
     if [ -z "$b" ]; then echo "'$item', which is not a $LINEAR_TEAM ticket"; break; fi
     if [ "$(sget "$b" status)" != "done" ] && ! is_merged "$b"; then echo "$b"; break; fi
@@ -240,7 +243,7 @@ launch() { # <ticket>
   write_prompt "$t" > "$base.prompt.md"
   rm -f "${STATE:?}/${t:?}.exit"
   session="$(sget "$t" session)"
-  if [ -z "$session" ]; then
+  if [ -z "$(sget "$t" began)" ]; then
     flag=--session-id
     session="$(perl -e 'printf "%04x%04x-%04x-4%03x-a%03x-%04x%04x%04x",
       map { int rand $_ } 65536, 65536, 65536, 4096, 4096, 65536, 65536, 65536')"
@@ -260,14 +263,20 @@ launch() { # <ticket>
   log "$t: launched attempt $n, pid $!, $flag $session"
 }
 finish_job() { # <ticket> [why the engine stopped it]
-  local t="$1" file code result why n
+  local t="$1" file code result session why n
   file="$(sget "$t" log)"
   code="$(cat "$STATE/$t.exit" 2>/dev/null)"
   result="$(jq -rR 'fromjson? | objects | select(.type == "result") | .result // empty' "$file" 2>/dev/null |
     sed -n 's/^[[:space:]]*DISPATCH_RESULT:[[:space:]]*//p' | tail -n 1)"
-  # Claude can resume a session only if it began. Otherwise the next attempt starts a new one.
-  sset "$t" session "$(jq -rR 'fromjson? | objects | select(.subtype == "init") | .session_id // empty' "$file" \
+  # Claude can resume a session once it has begun. Keep it if a later attempt fails before Claude opens it.
+  session="$(jq -rR 'fromjson? | objects | select(.subtype == "init") | .session_id // empty' "$file" \
     2>/dev/null | head -n 1)"
+  if [ -n "$session" ]; then
+    sset "$t" session "$session"
+    sset "$t" began 1
+  elif grep -qsF "No conversation found" "${file%.jsonl}.stderr"; then
+    sset "$t" began ""
+  fi
   sset "$t" exit_code "${code:-unknown}"
   sset "$t" result "$result"
   if [ "${code:-0}" = 0 ] && [[ "$result" =~ ^ready\ [0-9]+\ [0-9a-f]{40}$ ]]; then
@@ -332,6 +341,7 @@ retry_incomplete() { # a restart gives every unfinished ticket its full number o
     case "$(sget "$t" status)" in
       running | waiting) sset "$t" resumes 0 ;;
       stuck)
+        [ ! -e "$STATE/$t.held" ] || continue
         sset "$t" resumes 0
         sset "$t" status waiting
         log "$t: retrying after a restart; it was stuck: $(sget "$t" reason)"

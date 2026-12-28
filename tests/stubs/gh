@@ -1,7 +1,16 @@
 #!/usr/bin/env bash
-# Stub gh: prints $STUB/merged.json for a search of merged pull requests and $STUB/prs.json for the
-# others (default: no pull requests). Fails while $STUB/gh-down exists.
+# Stub gh: prints $STUB/prs.json (default: no pull requests). A search returns the entries of
+# $STUB/merged.json that GitHub would find: "text" in the body, or a branch that starts with head:text.
+# Fails while $STUB/gh-down exists.
+# shellcheck disable=SC2016
 [ ! -f "$STUB/gh-down" ] || exit 1
-file=prs.json
-case "$*" in *--search*) file=merged.json ;; esac
-if [ -f "$STUB/$file" ]; then cat "$STUB/$file"; else echo '[]'; fi
+file=prs.json filter=.
+case "$*" in
+  *--search*)
+    file=merged.json
+    filter='($q | capture("\"(?<t>[^\"]+)\"").t) as $t | ($q | capture("head:(?<h>[^ ]+)").h) as $h |
+      map(select((.body | contains($t)) or (.headRefName | startswith($h))))'
+    ;;
+esac
+[ -f "$STUB/$file" ] || { echo '[]'; exit; }
+jq --arg q "$*" "$filter" "$STUB/$file"

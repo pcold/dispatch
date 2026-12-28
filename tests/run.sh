@@ -322,6 +322,25 @@ test_session_that_never_began_is_not_resumed() {
   dispatch once; eventually started 2
   has "$STUB/calls/ABC-1/args" --session-id
 }
+test_session_survives_an_attempt_that_fails_early() {
+  local session
+  config MAX_RESUMES=9
+  queue 1
+  dispatch once; eventually started 1
+  session="$(state 1 session)"
+  finish 1 0 ""
+  echo "network error" > "$STUB/no-session"
+  dispatch once; eventually started 2; eventually test -f "$T/d/state/ABC-1.exit"
+  dispatch once; eventually started 3; eventually test -f "$T/d/state/ABC-1.exit"
+  has "$STUB/calls/ABC-1/args" --resume
+  has "$STUB/calls/ABC-1/args" "$session"
+  echo "No conversation found with session ID: $session" > "$STUB/no-session"
+  dispatch once; eventually started 4; eventually test -f "$T/d/state/ABC-1.exit"
+  rm "${STUB:?}/no-session"
+  dispatch once; eventually started 5
+  has "$STUB/calls/ABC-1/args" --session-id
+  [ "$(state 1 session)" != "$session" ] || fail "reused a session that Claude no longer has"
+}
 test_blocked_ticket_waits_for_every_blocker() {
   config MAX_JOBS=3
   queue 1 2 3
@@ -342,16 +361,24 @@ test_blocked_ticket_waits_for_every_blocker() {
   eq "$(state 2 status) $(state 2 reason)" "running "
   eq "$(cat "$T/d/queue.txt")" ""
 }
+test_blocker_is_merged_by_branch_name() {
+  queue 1
+  echo "BLOCKED BY: abc-10" >> "$T/d/tickets/ABC-1.md"
+  echo '[{"headRefName":"dispatch/abc-101-y","body":""}]' > "$STUB/merged.json"; dispatch once
+  eq "$(state 1 reason)" "blocked by ABC-10"
+  echo '[{"headRefName":"dispatch/abc-10-y","body":""}]' > "$STUB/merged.json"
+  dispatch once; eventually started 1
+}
 test_unreadable_blocker_blocks() {
   local line n=0
   config MAX_JOBS=5
-  for line in "Blocked by:" "Blocked by: the API work" "Blocked by: ABC-9 and ABC-8" "blocked by: XYZ-1"; do
+  for line in "Blocked by:" "Blocked by: the API work" "Blocked by: ABC-9 and ABC-8" "> __Blocked By__ : XYZ-1"; do
     n=$((n + 1)); queue "$n"; echo "$line" >> "$T/d/tickets/ABC-$n.md"
   done
   queue 5; echo "This was Blocked by: ABC-1" >> "$T/d/tickets/ABC-5.md"
   dispatch once; eventually started 1
   eq "$(cat "$STUB/order")" ABC-5
-  has "$T/d/dispatch.log" "ABC-2: blocked by 'the API work', which is not a ABC ticket"
+  has "$T/d/dispatch.log" "ABC-2: blocked by 'the api work', which is not a ABC ticket"
 }
 test_held_ticket_is_skipped() {
   queue 1 2
@@ -416,6 +443,16 @@ test_ci_failure_is_retried_by_restart_and_requeue() {
   echo ABC-1 >> "$T/d/queue.txt"
   dispatch once; eventually started 3
   eq "$(git -C "$T/wt/abc-1" log -1 --format=%s) $(worktrees) $(branches)" "work 1 dispatch/abc-1-fix-the-thing-1"
+}
+test_restart_leaves_a_held_stuck_ticket_alone() {
+  local loop
+  queue 1 2
+  dispatch once; eventually started 1
+  finish 1 0 "DISPATCH_RESULT: stuck needs a person"
+  dispatch hold 1
+  dispatch once; eventually started 2
+  start_loop; sleep 1.2; stop_loop
+  eq "$(state 1 status) $(state 1 reason)" "stuck needs a person"
 }
 test_double_restart_equals_one() {
   local loop i

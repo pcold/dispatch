@@ -35,8 +35,8 @@ Sessions keep running, and the next start collects their results. To stop one se
 
 If the ticket has a line such as `Blocked by: ABC-10, ABC-11`, it stays queued until each of these tickets is
 `done` or has a merged pull request, and then starts without further action. The engine recognizes that pull
-request by its branch name or by a line such as `Closes ABC-10` in its description. Text in parentheses is
-ignored, and `Blocked by: none` blocks nothing. A line that the engine cannot read blocks the ticket, and
+request by a branch that starts with `<BRANCH_PREFIX>/abc-10-` or by a line such as `Closes ABC-10` in its
+description. Text in parentheses is ignored, and `Blocked by: none` blocks nothing. A line that the engine cannot read blocks the ticket, and
 `status` shows why. `done` does not mean merged, so the new branch can lack a blocker's changes. Tickets that are blocked or held do not delay the ones after them.
 
 A ticket runs on branch `<BRANCH_PREFIX>/abc-12-<title>` in `$WORKTREE_ROOT/abc-12`. If GitHub or
@@ -59,7 +59,7 @@ until `release`.
   After that the ticket is `stuck`.
 - A session whose output has not grown for `STALL_TIMEOUT` seconds is stopped and resumed in the same way. Time
   that the machine sleeps does not count. Set the timeout above your longest silent build or wait.
-- If Claude never started the session, the next attempt starts a new one. A missing worktree is created again
+- If Claude never started the session or no longer has it, the next attempt starts a new one. A missing worktree is created again
   from the ticket's branch.
 - To retry a `stuck` ticket, for example after you fix a CI secret, add it to the queue again or restart `run`.
   Each start of `run` retries every `stuck` ticket that is not held. `once` does not.
@@ -106,7 +106,7 @@ session's job ends for any reason, `build-lock.sh` stops the command and release
 ## Files in `DISPATCH_HOME`
 
 - `state/ABC-12.state` has one `key=value` line each for status, reason, attempt, resumes, pid, log, progress,
-  worktree, branch, session, exit_code and result. `state/ABC-12.exit` is an exit code that the loop has not
+  worktree, branch, session, began, exit_code and result. `state/ABC-12.exit` is an exit code that the loop has not
   collected yet. `state/ABC-12.held` marks a held ticket.
 - `logs/ABC-12-<attempt>.*` has the prompt, stream-json output and stderr of each session.
 - `dispatch.log` has launches, results and errors. Each start logs the checksum of `dispatch.sh`.
