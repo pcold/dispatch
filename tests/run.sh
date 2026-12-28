@@ -432,14 +432,26 @@ test_cleanup_and_a_pass_exclude_each_other() {
   # A pass leaves all tickets alone during a cleanup.
   finish 1 0 "DISPATCH_RESULT: stuck x"
   "$BASH" -c 'sleep 60; :' dispatch.sh & cleaner="$!"
-  echo "$cleaner" > "$T/d/state/cleaning"
+  touch "$T/d/state/cleaning.$cleaner"
+  # Another cleanup that fails must not end the first one's lock.
+  ! dispatch cleanup 1 2>/dev/null || fail "cleaned up a running ticket"
   dispatch once
   eq "$(state 1 status)" running
   kill "$cleaner"; wait "$cleaner" 2>/dev/null
   dispatch once
   eq "$(state 1 status)" stuck
   dispatch cleanup 1 || fail "could not clean up"
-  [ ! -e "$T/d/state/cleaning" ] || fail "cleanup left its lock behind"
+  eq "$(ls "$T/d/state")" "cleaning.$cleaner"
+}
+test_hold_during_a_slow_launch() {
+  queue 1
+  mkdir "$T/bin" "$T/d/state"
+  printf '#!/bin/sh\ntouch "%s"\necho "[]"\n' "$T/d/state/ABC-1.held" > "$T/bin/gh"
+  chmod +x "$T/bin/gh"
+  PATH="$T/bin:$PATH" dispatch once
+  eq "$(state 1 status) $(cat "$T/d/queue.txt")" " 1"
+  dispatch release 1
+  dispatch once; eventually started 1
 }
 test_restart_gives_all_resumes_again() {
   local loop

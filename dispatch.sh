@@ -141,7 +141,10 @@ start_ticket() { # <ticket>; 0 launched or finished, 1 this ticket must wait, 2 
     return 1
   fi
   prepare_worktree "$t"
-  case "$?" in 0) launch "$t" ;; 2) return 2 ;; esac
+  case "$?" in 1) return 0 ;; 2) return 2 ;; esac
+  # The calls to GitHub and git take time, in which the ticket can be held.
+  [ ! -e "$STATE/$t.held" ] || return 1
+  launch "$t"
   return 0
 }
 fill_slots() {
@@ -355,6 +358,14 @@ retry_incomplete() { # a restart gives every unfinished ticket its full number o
   done
 }
 
+cleanup_is_running() {
+  local f
+  for f in "$STATE"/cleaning.*; do
+    if process_matches "${f##*.}" dispatch.sh; then return 0; fi
+  done
+  return 1
+}
+
 # ---------- commands ----------
 run() { # <run|once>
   local tool pid stop="" retry="$1"
@@ -371,7 +382,7 @@ run() { # <run|once>
   log "$1: start, pid $$, max $MAX_JOBS jobs, dispatch.sh cksum $(cksum < "$ENGINE/dispatch.sh")"
   while [ -z "$stop" ]; do
     echo "$$" > "$STATE/busy"
-    if ! process_matches "$(cat "$STATE/cleaning" 2>/dev/null)" dispatch.sh; then # see cleanup
+    if ! cleanup_is_running; then
       [ "$retry" != run ] || retry_incomplete
       retry=""
       reap
@@ -402,8 +413,8 @@ cleanup() { # <ticket>; removes the worktree and forgets the ticket, never disca
   if [ -z "$t" ] || [ ! -f "$STATE/$t.state" ]; then die "no state for ticket '$1'"; fi
   # A pass must not start the ticket meanwhile. Each side writes its own file before it looks for the
   # other's, so at least one of them sees the other.
-  echo "$$" > "$STATE/cleaning"
-  trap 'rm -f "${STATE:?}/cleaning"' EXIT
+  : > "$STATE/cleaning.$$"
+  trap 'rm -f "${STATE:?}/cleaning.$$"' EXIT
   while [ -e "$STATE/busy" ] && [ -n "$(loop_pid)" ]; do sleep 0.2; done
   [ "$(sget "$t" status)" != running ] || die "$t is still running"
   wt="$(sget "$t" worktree)"
