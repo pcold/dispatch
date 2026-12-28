@@ -63,12 +63,14 @@ until `release`.
   from the ticket's branch.
 - To retry a `stuck` ticket, for example after you fix a CI secret, add it to the queue again or restart `run`.
   Each start of `run` retries every `stuck` ticket that is not held. `once` does not.
+- Both ways give the ticket its full number of resumes again. A start of `run` does so for `running` and
+  `waiting` tickets too.
 - When a ticket becomes `stuck`, the engine runs `NOTIFY_CMD stuck <ticket> <reason>`. The reason can contain
   text from the session, so treat it as untrusted.
 
 A ticket that is `running`, `waiting` or `done` is not launched again from the queue. `cleanup` removes its
-worktree and its state, so you can queue it again. It refuses to remove a `running` ticket, a `waiting` ticket
-that is not held, or a worktree with uncommitted files, and it keeps a local branch that has unpushed commits.
+worktree and its state, so you can queue it again. It refuses to remove a `running` ticket or a worktree
+with uncommitted files, and it keeps a local branch that has unpushed commits.
 A hold stays after `cleanup`, so `release` the ticket before you queue it again.
 
 ## Config
@@ -94,7 +96,7 @@ Start from [example/config.sh](example/config.sh).
 | `BUILD_LOCK` | unset | Lock file for heavy builds. Projects on one machine can share it. |
 | `LOOP_SLEEP` | `30` | Seconds between passes. |
 | `STALL_TIMEOUT` | `1800` | Seconds without new session output before the session is stopped and resumed. |
-| `MAX_RESUMES` | `2` | How often a ticket is resumed before it is `stuck`. `0` turns resuming off. |
+| `MAX_RESUMES` | `2` | How often a ticket is resumed on its own before it is `stuck`. `0` turns this off, but not the retries by a restart or the queue. |
 | `NOTIFY_CMD` | unset | Executable to run when a ticket becomes `stuck`. |
 
 The prompt template can use `@@TICKET@@`, `@@BRANCH@@`, `@@WORKTREE@@`, `@@GH_REPO@@`, `@@BASE_BRANCH@@`

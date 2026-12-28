@@ -49,11 +49,11 @@ load_config() { # <file>
 # ---------- ticket state: one key=value file per ticket ----------
 sget() { # <ticket> <key>
   [ -f "$STATE/$1.state" ] || return 0
-  sed -n "s/^$2=//p" "$STATE/$1.state"
+  LC_ALL=C sed -n "s/^$2=//p" "$STATE/$1.state"
 }
 sset() { # <ticket> <key> <value>
   local f="$STATE/$1.state"
-  { [ ! -f "$f" ] || grep -v "^$2=" "$f"; printf '%s=%s\n' "$2" "$3"; } > "$f.tmp"
+  { [ ! -f "$f" ] || LC_ALL=C grep -v "^$2=" "$f"; printf '%s=%s\n' "$2" "$3"; } > "$f.tmp"
   mv -f "$f.tmp" "$f"
 }
 tickets_with_state() {
@@ -87,7 +87,8 @@ loop_pid() {
 # ---------- queue ----------
 norm_ticket() { # "ABC-12", "abc-12" or "12" -> ABC-12; prints nothing if invalid
   local t
-  t="$(printf '%s\n' "$1" | LC_ALL=C sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | tr '[:lower:]' '[:upper:]')"
+  t="$(printf '%s\n' "$1" | LC_ALL=C sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' |
+    LC_ALL=C tr '[:lower:]' '[:upper:]')"
   t="${t#"$LINEAR_TEAM"-}"
   if [[ "$t" =~ ^[1-9][0-9]*$ ]]; then echo "$LINEAR_TEAM-$t"; fi
 }
@@ -140,10 +141,8 @@ start_ticket() { # <ticket>; 0 launched or finished, 1 this ticket must wait, 2 
     return 1
   fi
   prepare_worktree "$t"
-  case "$?" in 1) return 0 ;; 2) return 2 ;; esac
-  # Checked again because GitHub and git can take long, and a held ticket may be cleaned up.
-  [ ! -e "$STATE/$t.held" ] || return 1
-  launch "$t"
+  case "$?" in 0) launch "$t" ;; 2) return 2 ;; esac
+  return 0
 }
 fill_slots() {
   local t line
@@ -358,7 +357,7 @@ retry_incomplete() { # a restart gives every unfinished ticket its full number o
 
 # ---------- commands ----------
 run() { # <run|once>
-  local tool pid stop=""
+  local tool pid stop="" retry="$1"
   for tool in claude gh git jq perl; do command -v "$tool" > /dev/null || die "$tool is not on PATH"; done
   mkdir -p "$TICKETS" "$STATE" "$LOGS" "$WORKTREE_ROOT" || die "could not create the state directories"
   pid="$(loop_pid)"
@@ -370,10 +369,15 @@ run() { # <run|once>
   trap 'stop=1' TERM INT
   exec < /dev/null
   log "$1: start, pid $$, max $MAX_JOBS jobs, dispatch.sh cksum $(cksum < "$ENGINE/dispatch.sh")"
-  [ "$1" = once ] || retry_incomplete
   while [ -z "$stop" ]; do
-    reap
-    fill_slots
+    echo "$$" > "$STATE/busy"
+    if ! process_matches "$(cat "$STATE/cleaning" 2>/dev/null)" dispatch.sh; then # see cleanup
+      [ "$retry" != run ] || retry_incomplete
+      retry=""
+      reap
+      fill_slots
+    fi
+    rm -f "${STATE:?}/busy"
     [ "$1" = run ] || break
     sleep "$LOOP_SLEEP" > /dev/null 2>&1 &
     wait "$!"
@@ -396,10 +400,12 @@ cleanup() { # <ticket>; removes the worktree and forgets the ticket, never disca
   local t wt branch
   t="$(norm_ticket "$1")"
   if [ -z "$t" ] || [ ! -f "$STATE/$t.state" ]; then die "no state for ticket '$1'"; fi
-  case "$(sget "$t" status)" in
-    running) die "$t is still running" ;;
-    waiting) [ -e "$STATE/$t.held" ] || die "$t can resume at any time; hold it first" ;;
-  esac
+  # A pass must not start the ticket meanwhile. Each side writes its own file before it looks for the
+  # other's, so at least one of them sees the other.
+  echo "$$" > "$STATE/cleaning"
+  trap 'rm -f "${STATE:?}/cleaning"' EXIT
+  while [ -e "$STATE/busy" ] && [ -n "$(loop_pid)" ]; do sleep 0.2; done
+  [ "$(sget "$t" status)" != running ] || die "$t is still running"
   wt="$(sget "$t" worktree)"
   branch="$(sget "$t" branch)"
   if [ -n "$wt" ] && [ -d "$wt" ]; then

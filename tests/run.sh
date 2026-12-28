@@ -383,14 +383,18 @@ test_unreadable_blocker_blocks() {
   # A ticket that must not be read out of "ABC-1 2", "1_2" or "1(x)2".
   mkdir -p "$T/d/state"; echo "status=done" > "$T/d/state/ABC-12.state"
   for line in "Blocked by:" "Blocked by: the API work" "Blocked by: ABC-9 and ABC-8" "> __Blocked By__ : XYZ-1" \
-    "Blocked by: ABC-1 2" "Blocked  by: (to be decided)" "Blocked by: 1_2" "Blocked by: 1(x)2"; do
+    "Blocked by: ABC-1 2" "Blocked  by: (to be decided)" "Blocked by: 1_2" "Blocked by: 1(x)2" \
+    "$(printf 'Blocked by: ABC-12\377x')"; do
     n=$((n + 1)); queue "$n"; printf 'bad byte \377\n%s' "$line" >> "$T/d/tickets/ABC-$n.md"
   done
-  queue 9; echo "This was Blocked by: ABC-1" >> "$T/d/tickets/ABC-9.md"
+  queue 10; echo "This was Blocked by: ABC-1" >> "$T/d/tickets/ABC-10.md"
   echo "1 2" >> "$T/d/queue.txt"
   dispatch once; eventually started 1
-  eq "$(cat "$STUB/order")" ABC-9
-  eq "$(tr '\n' ' ' < "$T/d/queue.txt")" "1 2 3 4 5 6 7 8 "
+  eq "$(cat "$STUB/order")" ABC-10
+  eq "$(tr '\n' ' ' < "$T/d/queue.txt")" "1 2 3 4 5 6 7 8 9 "
+  # The bad byte in the saved reason must not hide the other keys.
+  echo "status=stuck" >> "$T/d/state/ABC-9.state"
+  has <(dispatch status) "ABC-9 stuck"
   has "$T/d/dispatch.log" "ABC-2: blocked by 'the api work', which is not a ABC ticket"
 }
 test_held_ticket_is_skipped() {
@@ -403,26 +407,49 @@ test_held_ticket_is_skipped() {
   finish 2 0 "no result"; dispatch once
   eq "$(state 2 status) $(cat "$T/d/queue.txt")" "waiting 1"
   dispatch release 2
-  ! dispatch cleanup 2 2>/dev/null || fail "cleaned up a ticket that the loop can resume"
   dispatch once; eventually started 2
   dispatch release 1
   finish 2; dispatch once; eventually started 3
   eq "$(tr '\n' ' ' < "$STUB/order")" "ABC-2 ABC-2 ABC-1 "
   ! dispatch hold nonsense 2>/dev/null || fail "held an invalid ticket"
 }
-test_hold_and_cleanup_during_a_slow_launch() {
+test_cleanup_and_a_pass_exclude_each_other() {
+  local pass cleaner
   queue 1
   dispatch once; eventually started 1
   finish 1 0 ""
-  # Holds the ticket while the engine asks GitHub about it.
-  printf '#!/bin/sh\ntouch "%s"\necho "[]"\n' "$T/d/state/ABC-1.held" > "$T/gh"
-  chmod +x "$T/gh"
-  mkdir "$T/bin"; mv "$T/gh" "$T/bin/gh"
-  PATH="$T/bin:$PATH" dispatch once
+  mkdir "$T/bin"
+  printf '#!/bin/sh\ntouch "%s"\nsleep 1.5\necho "[]"\n' "$T/asked" > "$T/bin/gh"
+  chmod +x "$T/bin/gh"
+  # cleanup waits for a pass that is starting the ticket.
+  PATH="$T/bin:$PATH" dispatch once & pass="$!"
+  eventually test -e "$T/asked"
   eq "$(state 1 status)" waiting
-  dispatch cleanup 1 || fail "could not clean up a held ticket"
-  started 1 || fail "launched a held ticket"
-  [ ! -e "$T/wt/abc-1" ] || fail "worktree still exists"
+  ! dispatch cleanup 1 2> "$T/err" || fail "cleaned up a ticket that was starting"
+  has "$T/err" "still running"
+  wait "$pass"; eventually started 2
+  [ -d "$T/wt/abc-1" ] || fail "removed the worktree of a running session"
+  # A pass leaves all tickets alone during a cleanup.
+  finish 1 0 "DISPATCH_RESULT: stuck x"
+  "$BASH" -c 'sleep 60; :' dispatch.sh & cleaner="$!"
+  echo "$cleaner" > "$T/d/state/cleaning"
+  dispatch once
+  eq "$(state 1 status)" running
+  kill "$cleaner"; wait "$cleaner" 2>/dev/null
+  dispatch once
+  eq "$(state 1 status)" stuck
+  dispatch cleanup 1 || fail "could not clean up"
+  [ ! -e "$T/d/state/cleaning" ] || fail "cleanup left its lock behind"
+}
+test_restart_gives_all_resumes_again() {
+  local loop
+  config MAX_RESUMES=1
+  queue 1
+  dispatch once; eventually started 1
+  finish 1 0 ""; dispatch once; eventually started 2
+  finish 1 0 ""
+  start_loop; eventually started 3; stop_loop
+  [ ! -e "$T/notified" ] || fail "reported a ticket that the restart resumed"
 }
 test_crash_mid_session_is_resumed() {
   local loop session
