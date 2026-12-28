@@ -19,6 +19,8 @@ setup() {
   export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com
   export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
   mkdir -p "$STUB/release" "$HOME" "$T/d/tickets"
+  printf '#!/bin/sh\necho "$@" >> "%s/notified"\n' "$T" > "$T/notify"
+  chmod +x "$T/notify"
   git init -q --bare "$T/origin.git"
   git clone -q "$T/origin.git" "$T/repo" 2>/dev/null
   git -C "$T/repo" checkout -q -b main
@@ -34,11 +36,22 @@ WORKTREE_ROOT="$T/wt"
 PROMPT_FILE="\$CONFIG_DIR/prompt.md"
 GATES='make a && make "b|c" \\1'
 LOOP_SLEEP=1
+NOTIFY_CMD="$T/notify"
 END
 }
 config() { printf '%s\n' "$@" >> "$T/config.sh"; }
 dispatch() { "$BASH" "$ROOT/dispatch.sh" "$T/config.sh" "$@"; }
 start_loop() { "$BASH" "$ROOT/dispatch.sh" "$T/config.sh" run & loop="$!"; }
+clock() { echo "$1" > "$STUB/clock"; }
+branches() { git -C "$T/repo" for-each-ref --format='%(refname:short)' "refs/heads/dispatch/*"; }
+worktrees() { git -C "$T/repo" worktree list | tail -n +2 | wc -l | tr -d ' '; }
+claude_pid() { # <number>
+  ps -axww -o pid=,command= | awk -v s="$(state "$1" session)" '/ -p --/ && index($0, s) && !/job\.sh/ { print $1; exit }'
+}
+gone() { # <pid>
+  case "$(ps -o stat= -p "$1")" in '' | Z*) return 0 ;; esac
+  return 1
+}
 stop_loop() { kill "$loop"; wait "$loop"; }
 queue() { # <number...>
   local n
@@ -142,7 +155,7 @@ test_model_and_prompt() {
   has "$STUB/calls/ABC-2/args" other-model
 }
 test_results() {
-  config MAX_JOBS=5
+  config MAX_JOBS=5 MAX_RESUMES=0
   queue 1 2 3 4 5
   dispatch once; eventually started 5
   finish 1
@@ -152,7 +165,7 @@ test_results() {
   kill "$(state 5 pid)"
   eventually eval '! kill -0 "$(state 5 pid)" 2>/dev/null'
   dispatch once
-  eq "$(state 1 status) $(state 1 result) $(state 1 session)" "done ready 7 $SHA session-1"
+  eq "$(state 1 status) $(state 1 result) $(state 1 session)" "done ready 7 $SHA $(sed -n 3p "$STUB/calls/ABC-1/args")"
   eq "$(state 2 status) $(state 2 reason)" "stuck needs a decision"
   eq "$(state 3 status) $(state 4 status) $(state 5 status)" "stuck stuck stuck"
   eq "$(state 5 exit_code)" unknown
@@ -165,13 +178,13 @@ test_temporary_failure_keeps_ticket_queued() {
   eq "$(cat "$T/d/queue.txt")" 1
   mv "$T/away" "$T/origin.git"; dispatch once; eventually started 1
 }
-test_existing_pr_or_missing_ticket_is_stuck() {
+test_missing_ticket_is_stuck_and_merged_pr_is_done() {
   queue 1 2
   rm "${T:?}/d/tickets/ABC-1.md"
   echo '[{"state":"CLOSED"},{"state":"MERGED"}]' > "$STUB/prs.json"
   dispatch once
   eq "$(state 1 status) $(state 1 reason)" "stuck no ticket file"
-  eq "$(state 2 status)" stuck
+  eq "$(state 2 status)" "done"
   [ ! -e "$STUB/order" ] || fail "launched a session"
 }
 test_jobs_survive_a_loop_restart() {
@@ -210,6 +223,392 @@ test_build_lock() {
   eq "$(wc -l < "$T/ran" | tr -d ' ')" 4
   "$BASH" "$lock" sh -c 'exit 7'; eq "$?" 7
   BUILD_LOCK="" "$BASH" "$lock" sh -c 'exit 8'; eq "$?" 8
+}
+
+test_stalled_session_is_killed_and_resumed() {
+  local first
+  config STALL_TIMEOUT=100 MAX_RESUMES=1
+  queue 1
+  clock 5000; dispatch once; eventually started 1
+  eventually test -s "$(state 1 log)"
+  dispatch once
+  first="$(claude_pid 1)"
+  clock 5099; dispatch once
+  echo '{}' >> "$(state 1 log)"
+  clock 5100; dispatch once
+  clock 5199; dispatch once
+  started 1 || fail "stopped a session that made progress"
+  clock 50; dispatch once
+  clock 149; dispatch once
+  started 1 || fail "a reboot looked like a stall"
+  ! gone "$first" || fail "the first session is not running"
+  clock 150; dispatch once; eventually started 2
+  gone "$first" || fail "the stalled session is still running"
+  has "$STUB/calls/ABC-1/args" --resume
+  has "$STUB/calls/ABC-1/args" "$(state 1 session)"
+  eq "$(state 1 status) $(state 1 resumes)" "running 1"
+  eventually test -s "$(state 1 log)"
+  dispatch once; clock 250; dispatch once
+  eq "$(state 1 status)" stuck
+  eventually test -s "$T/notified"
+  eq "$(cat "$T/notified")" "stuck ABC-1 no progress for 100 seconds, after 1 resumes"
+}
+second_dispatcher() { # starts its own ABC-1 and prints the pid of that job
+  sed -e "s|$T/d\"|$T/d2\"|" -e "s|$T/wt|$T/wt2|" "$T/config.sh" > "$T/config2.sh"
+  echo BRANCH_PREFIX=other >> "$T/config2.sh"
+  mkdir "$T/d2"; cp -R "$T/d/tickets" "$T/d2/tickets"; echo 1 > "$T/d2/queue.txt"
+  "$BASH" "$ROOT/dispatch.sh" "$T/config2.sh" once
+  sed -n 's/^pid=//p' "$T/d2/state/ABC-1.state"
+}
+test_stopping_a_session_leaves_others_alone() {
+  local lookalike other
+  config STALL_TIMEOUT=100 MAX_JOBS=2
+  queue 1 11
+  other="$(second_dispatcher)"
+  dispatch once; eventually started 3
+  eventually test -s "$(state 11 log)"; eventually test -s "$(state 1 log)"
+  lookalike="$(claude_pid 11)"
+  dispatch once; clock 1100; echo '{}' >> "$(state 11 log)"
+  dispatch once; eventually started 4
+  eq "$(state 1 resumes) $(state 11 resumes)" "1 "
+  ! gone "$lookalike" || fail "stopped the session of another ticket"
+  ! gone "$other" || fail "stopped the job of another dispatcher"
+}
+test_job_without_a_saved_session_is_found_by_pid() {
+  local other own
+  config STALL_TIMEOUT=100
+  queue 1
+  other="$(second_dispatcher)"
+  dispatch once; eventually started 2; eventually test -s "$(state 1 log)"
+  own="$(state 1 pid)"
+  grep -v '^session=' "$T/d/state/ABC-1.state" > "$T/state"; cp -f "$T/state" "$T/d/state/ABC-1.state"
+  dispatch once; clock 1099; dispatch once
+  started 2 || fail "took a live job for dead"
+  clock 1100; dispatch once; eventually started 3
+  gone "$own" || fail "the stalled job is still running"
+  ! gone "$other" || fail "stopped the job of another dispatcher"
+}
+test_result_of_a_hung_session_counts() {
+  config STALL_TIMEOUT=100
+  queue 1
+  dispatch once; eventually started 1; eventually test -s "$(state 1 log)"
+  printf '{"type":"result","result":"DISPATCH_RESULT: ready 7 %s"}\n' "$SHA" >> "$(state 1 log)"
+  dispatch once; clock 1100; dispatch once
+  eq "$(state 1 status)" "done"
+}
+test_build_lock_never_outlives_its_job() {
+  local build child waiter
+  config 'BUILD_LOCK="$DISPATCH_HOME/build.lock"' MAX_RESUMES=0
+  # Ignores SIGTERM and has a child, so only killing the whole tree works.
+  printf 'trap "" TERM\nsleep 300 &\necho "$$ $!" > "%s/pids"\nwait\nsleep 300\n' "$T" > "$STUB/build"
+  queue 1
+  dispatch once; eventually test -s "$T/pids"
+  read -r build child < "$T/pids"
+  sleep 60 & waiter="$!"
+  DISPATCH_JOB_PID="$waiter" BUILD_LOCK="$T/d/build.lock" "$BASH" "$ROOT/build-lock.sh" touch "$T/late" 2>/dev/null &
+  kill "$waiter"
+  wait "$!"; eq "$?" 1
+  kill -9 "$(state 1 pid)"; eventually gone "$(state 1 pid)"
+  DISPATCH_JOB_PID="$waiter" BUILD_LOCK="$T/free.lock" "$BASH" "$ROOT/build-lock.sh" touch "$T/late" 2>/dev/null
+  eq "$?" 1
+  BUILD_LOCK="$T/d/build.lock" "$BASH" "$ROOT/build-lock.sh" touch "$T/next"
+  gone "$build" || fail "the build outlived its job"
+  gone "$child" || fail "a child of the build outlived its job"
+  [ ! -e "$T/late" ] || fail "a build started after its job had ended"
+}
+test_no_result_is_resumed_then_stuck() {
+  local session i
+  queue 1
+  dispatch once; eventually started 1
+  session="$(state 1 session)"
+  finish 1 0 "I stopped early."; dispatch once; eventually started 2
+  finish 1 1 ""; dispatch once; eventually started 3
+  has "$STUB/calls/ABC-1/args" --resume
+  has "$STUB/calls/ABC-1/stdin" "never open a second pull request"
+  [ ! -e "$T/notified" ] || fail "notified too early"
+  finish 1 0 "Still nothing."; dispatch once
+  eq "$(state 1 status) $(state 1 session)" "stuck $session"
+  eventually test -s "$T/notified"
+  has "$T/notified" "stuck ABC-1 exit code 0 without a valid DISPATCH_RESULT, after 2 resumes"
+  for i in 1 2; do dispatch once; done
+  started 3 || fail "resumed a stuck ticket"
+}
+test_session_that_never_began_is_not_resumed() {
+  queue 1
+  touch "$STUB/no-session"
+  dispatch once; eventually test -f "$T/d/state/ABC-1.exit"
+  rm "${STUB:?}/no-session"
+  dispatch once; eventually started 2
+  has "$STUB/calls/ABC-1/args" --session-id
+}
+test_session_survives_an_attempt_that_fails_early() {
+  local session
+  config MAX_RESUMES=9
+  queue 1
+  dispatch once; eventually started 1
+  session="$(state 1 session)"
+  finish 1 0 ""
+  echo "network error" > "$STUB/no-session"
+  dispatch once; eventually started 2; eventually test -f "$T/d/state/ABC-1.exit"
+  dispatch once; eventually started 3; eventually test -f "$T/d/state/ABC-1.exit"
+  has "$STUB/calls/ABC-1/args" --resume
+  has "$STUB/calls/ABC-1/args" "$session"
+  echo "No conversation found with session ID: $session" > "$STUB/no-session"
+  dispatch once; eventually started 4; eventually test -f "$T/d/state/ABC-1.exit"
+  rm "${STUB:?}/no-session"
+  dispatch once; eventually started 5
+  has "$STUB/calls/ABC-1/args" --session-id
+  [ "$(state 1 session)" != "$session" ] || fail "reused a session that Claude no longer has"
+}
+test_blocked_ticket_waits_for_every_blocker() {
+  config MAX_JOBS=3
+  queue 1 2 3
+  printf 'Blocked by: none\n' >> "$T/d/tickets/ABC-1.md"
+  printf 'x\n\n- **Blocked by:** ABC-1 (first (part)), [ABC-4](https://example.com/ABC-4).\r\n' >> "$T/d/tickets/ABC-2.md"
+  dispatch once; eventually started 2
+  eq "$(sort "$STUB/order" | tr '\n' ' ')" "ABC-1 ABC-3 "
+  has <(dispatch status) "queued: 2"
+  has <(dispatch status) "ABC-2 queued attempt= pid= branch= blocked by ABC-1"
+  finish 1; dispatch once
+  eq "$(state 2 reason)" "blocked by ABC-4"
+  echo '[{"headRefName":"x/abc-41-y","body":"Closes ABC-41, see ABC-4"}]' > "$STUB/merged.json"; dispatch once
+  touch "$STUB/gh-down"; dispatch once
+  started 2 || fail "started a blocked ticket"
+  rm "${STUB:?}/gh-down"
+  echo '[{"headRefName":"other","body":"Closes ABC-4"}]' > "$STUB/merged.json"
+  dispatch once; eventually started 3
+  eq "$(state 2 status) $(state 2 reason)" "running "
+  eq "$(cat "$T/d/queue.txt")" ""
+}
+test_blocker_is_merged_by_branch_name() {
+  queue 1
+  echo "1. BLOCKED BY: abc-10" >> "$T/d/tickets/ABC-1.md"
+  echo '[{"headRefName":"dispatch/abc-101-y","body":""},{"headRefName":"spike/abc-10-y","body":"About ABC-10"}]' \
+    > "$STUB/merged.json"
+  dispatch once
+  eq "$(state 1 reason)" "blocked by ABC-10"
+  echo '[{"headRefName":"dispatch/abc-10-y","body":""}]' > "$STUB/merged.json"
+  touch "$STUB/search-down"; dispatch once
+  eq "$(state 1 status) $(cat "$T/d/queue.txt")" " 1"
+  rm "${STUB:?}/search-down"
+  dispatch once; eventually started 1
+}
+test_unreadable_blocker_blocks() {
+  local line n=0
+  export LC_ALL=en_US.UTF-8
+  config MAX_JOBS=9
+  # A ticket that must not be read out of "ABC-1 2", "1_2" or "1(x)2".
+  mkdir -p "$T/d/state"; echo "status=done" > "$T/d/state/ABC-12.state"
+  for line in "Blocked by:" "2) Blocked by: the API work" "Blocked by: ABC-9 and ABC-8" "> __Blocked By__ : XYZ-1" \
+    "Blocked by: ABC-1 2" "Blocked  by: (to be decided)" "Blocked by: 1_2" "Blocked by: 1(x)2" \
+    "$(printf 'Blocked by: ABC-12\377x')"; do
+    n=$((n + 1)); queue "$n"; printf 'bad byte \377\n%s' "$line" >> "$T/d/tickets/ABC-$n.md"
+  done
+  queue 10; echo "This was Blocked by: ABC-1" >> "$T/d/tickets/ABC-10.md"
+  echo "1 2" >> "$T/d/queue.txt"
+  dispatch once; eventually started 1
+  eq "$(cat "$STUB/order")" ABC-10
+  eq "$(tr '\n' ' ' < "$T/d/queue.txt")" "1 2 3 4 5 6 7 8 9 "
+  # The bad byte in the saved reason must not hide the other keys.
+  echo "status=stuck" >> "$T/d/state/ABC-9.state"
+  has <(dispatch status) "ABC-9 stuck"
+  has "$T/d/dispatch.log" "ABC-2: blocked by 'the api work', which is not a ABC ticket"
+}
+test_held_ticket_is_skipped() {
+  queue 1 2
+  dispatch hold 1
+  dispatch once; eventually started 1
+  eq "$(cat "$STUB/order")" ABC-2
+  has <(dispatch status) "held: ABC-1"
+  dispatch hold abc-2
+  finish 2 0 "no result"; dispatch once
+  eq "$(state 2 status) $(cat "$T/d/queue.txt")" "waiting 1"
+  dispatch release 2
+  dispatch once; eventually started 2
+  dispatch release 1
+  finish 2; dispatch once; eventually started 3
+  eq "$(tr '\n' ' ' < "$STUB/order")" "ABC-2 ABC-2 ABC-1 "
+  ! dispatch hold nonsense 2>/dev/null || fail "held an invalid ticket"
+}
+test_cleanup_and_a_pass_exclude_each_other() {
+  local pass cleaner
+  queue 1
+  dispatch once; eventually started 1
+  finish 1 0 ""
+  mkdir "$T/bin"
+  printf '#!/bin/sh\ntouch "%s"\nsleep 1.5\necho "[]"\n' "$T/asked" > "$T/bin/gh"
+  chmod +x "$T/bin/gh"
+  # cleanup waits for a pass that is starting the ticket.
+  PATH="$T/bin:$PATH" dispatch once & pass="$!"
+  eventually test -e "$T/asked"
+  eq "$(state 1 status)" waiting
+  ! dispatch cleanup 1 2> "$T/err" || fail "cleaned up a ticket that was starting"
+  has "$T/err" "still running"
+  wait "$pass"; eventually started 2
+  [ -d "$T/wt/abc-1" ] || fail "removed the worktree of a running session"
+  # A pass leaves all tickets alone during a cleanup.
+  finish 1 0 "DISPATCH_RESULT: stuck x"
+  "$BASH" -c 'sleep 60; :' dispatch.sh & cleaner="$!"
+  touch "$T/d/state/cleaning.$cleaner"
+  # Another cleanup that fails must not end the first one's lock.
+  ! dispatch cleanup 1 2>/dev/null || fail "cleaned up a running ticket"
+  dispatch once
+  eq "$(state 1 status)" running
+  kill "$cleaner"; wait "$cleaner" 2>/dev/null
+  dispatch once
+  eq "$(state 1 status)" stuck
+  dispatch cleanup 1 || fail "could not clean up"
+  eq "$(ls "$T/d/state")" "cleaning.$cleaner"
+}
+test_hold_during_a_slow_launch() {
+  queue 1
+  mkdir "$T/bin" "$T/d/state"
+  printf '#!/bin/sh\ntouch "%s"\necho "[]"\n' "$T/d/state/ABC-1.held" > "$T/bin/gh"
+  chmod +x "$T/bin/gh"
+  PATH="$T/bin:$PATH" dispatch once
+  eq "$(state 1 status) $(cat "$T/d/queue.txt")" " 1"
+  dispatch release 1
+  dispatch once; eventually started 1
+}
+test_restart_gives_all_resumes_again() {
+  local loop
+  config MAX_RESUMES=1
+  queue 1
+  dispatch once; eventually started 1
+  finish 1 0 ""; dispatch once; eventually started 2
+  finish 1 0 ""
+  start_loop; eventually started 3; stop_loop
+  [ ! -e "$T/notified" ] || fail "reported a ticket that the restart resumed"
+}
+test_crash_mid_session_is_resumed() {
+  local loop session
+  queue 1
+  start_loop; eventually started 1
+  eventually test -s "$(state 1 log)"
+  session="$(state 1 session)"
+  touch "$T/wt/abc-1/unsaved"
+  kill -9 "$loop" "$(state 1 pid)" "$(claude_pid 1)"; wait "$loop" 2>/dev/null
+  start_loop; eventually started 2
+  stop_loop
+  has "$STUB/calls/ABC-1/args" --resume
+  has "$STUB/calls/ABC-1/args" "$session"
+  [ -f "$T/wt/abc-1/unsaved" ] || fail "lost an uncommitted file"
+  eq "$(worktrees)" 1
+}
+test_leftover_session_is_stopped_before_its_replacement() {
+  local first
+  queue 1
+  dispatch once; eventually started 1; eventually test -s "$(state 1 log)"
+  first="$(claude_pid 1)"
+  kill -9 "$(state 1 pid)"; eventually gone "$(state 1 pid)"
+  ! gone "$first" || fail "the session did not outlive job.sh"
+  dispatch once; eventually started 2
+  gone "$first" || fail "two sessions run at once"
+}
+test_unsaved_pid_does_not_start_a_second_session() {
+  queue 1
+  dispatch once; eventually started 1
+  sed 's/^pid=.*/pid=/' "$T/d/state/ABC-1.state" > "$T/state"
+  cp -f "$T/state" "$T/d/state/ABC-1.state"
+  dispatch once; sleep 0.5
+  started 1 || fail "started a second session"
+}
+test_job_is_found_under_a_non_ascii_path() {
+  local home
+  home="$(printf '%s/d\303\251' "$T")"
+  mkdir -p "$home/tickets"
+  config "DISPATCH_HOME='$home'"
+  export LC_ALL=C
+  echo "A title" > "$home/tickets/ABC-1.md"
+  echo 1 > "$home/queue.txt"
+  dispatch once; eventually started 1
+  dispatch once; sleep 0.5
+  started 1 || fail "took a live job for dead"
+  has <(dispatch status) "ABC-1 running attempt=1"
+}
+test_ci_failure_is_retried_by_restart_and_requeue() {
+  local loop
+  queue 1
+  dispatch once; eventually started 1
+  git -C "$T/wt/abc-1" commit -q --allow-empty -m work
+  echo '[{"state":"OPEN"}]' > "$STUB/prs.json"
+  finish 1 0 "DISPATCH_RESULT: stuck CI failed: missing secret"; dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "stuck CI failed: missing secret"
+  start_loop; eventually started 2; stop_loop
+  has "$STUB/calls/ABC-1/args" --resume
+  finish 1 0 "DISPATCH_RESULT: stuck review failed"; dispatch once
+  echo ABC-1 >> "$T/d/queue.txt"
+  dispatch once; eventually started 3
+  eq "$(git -C "$T/wt/abc-1" log -1 --format=%s) $(worktrees) $(branches)" "work 1 dispatch/abc-1-fix-the-thing-1"
+}
+test_restart_leaves_a_held_stuck_ticket_alone() {
+  local loop
+  queue 1 2
+  dispatch once; eventually started 1
+  finish 1 0 "DISPATCH_RESULT: stuck needs a person"
+  dispatch hold 1
+  dispatch once; eventually started 2
+  start_loop; sleep 1.2; stop_loop
+  eq "$(state 1 status) $(state 1 reason)" "stuck needs a person"
+}
+test_double_restart_equals_one() {
+  local loop i
+  config MAX_JOBS=3
+  queue 1 2 3
+  dispatch once; eventually started 3
+  finish 1 0 "DISPATCH_RESULT: stuck CI failed"; finish 2; dispatch once
+  for i in 1 2 3; do start_loop; eventually started 4; sleep 1.2; stop_loop; done
+  started 4 || fail "a restart started another session"
+  eq "$(state 1 status) $(state 2 status) $(state 3 status)" "running done running"
+  eq "$(worktrees) $(branches | wc -l | tr -d ' ')" "3 3"
+}
+test_missing_worktree_is_created_again() {
+  queue 1
+  dispatch once; eventually started 1
+  git -C "$T/wt/abc-1" commit -q --allow-empty -m work
+  finish 1 0 "DISPATCH_RESULT: stuck x"; dispatch once
+  rm -rf "${T:?}/wt/abc-1"
+  echo "Another title" > "$T/d/tickets/ABC-1.md"
+  echo 1 >> "$T/d/queue.txt"
+  dispatch once; eventually started 2
+  eq "$(git -C "$T/wt/abc-1" log -1 --format=%s) $(worktrees) $(branches)" "work 1 dispatch/abc-1-fix-the-thing-1"
+}
+test_pushed_branch_is_continued() {
+  queue 1
+  dispatch once; eventually started 1
+  git -C "$T/wt/abc-1" commit -q --allow-empty -m pushed
+  git -C "$T/wt/abc-1" push -q origin HEAD
+  finish 1 0 "DISPATCH_RESULT: stuck x"; dispatch once
+  dispatch cleanup 1
+  eq "$(branches)" ""
+  echo '[{"state":"OPEN"}]' > "$STUB/prs.json"
+  echo 1 >> "$T/d/queue.txt"
+  dispatch once; eventually started 2
+  eq "$(git -C "$T/wt/abc-1" log -1 --format=%s)" pushed
+}
+test_branch_deleted_on_origin_is_not_continued() {
+  queue 1
+  dispatch once; eventually started 1
+  git -C "$T/wt/abc-1" commit -q --allow-empty -m abandoned
+  git -C "$T/wt/abc-1" push -q origin HEAD
+  finish 1 0 "DISPATCH_RESULT: stuck x"; dispatch once
+  git -C "$T/origin.git" update-ref -d refs/heads/dispatch/abc-1-fix-the-thing-1
+  dispatch cleanup 1
+  echo 1 >> "$T/d/queue.txt"
+  dispatch once; eventually started 2
+  eq "$(git -C "$T/wt/abc-1" log -1 --format=%s)" base
+}
+test_requeue_gives_all_resumes_again() {
+  config MAX_RESUMES=1
+  queue 1
+  dispatch once; eventually started 1
+  finish 1 0 ""; dispatch once; eventually started 2
+  finish 1 0 ""; dispatch once
+  eq "$(state 1 status)" stuck
+  echo 1 >> "$T/d/queue.txt"
+  dispatch once; eventually started 3
+  finish 1 0 ""; dispatch once; eventually started 4
+  eq "$(state 1 status) $(state 1 resumes)" "running 1"
 }
 
 echo "bash $BASH_VERSION"

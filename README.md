@@ -19,11 +19,13 @@ The engine contains no project settings. Each project keeps a config file and a 
 ./dispatch.sh /path/to/config.sh once      # one pass, then exit
 ./dispatch.sh /path/to/config.sh status    # loop, queue and ticket states
 ./dispatch.sh /path/to/config.sh cleanup ABC-12
+./dispatch.sh /path/to/config.sh hold ABC-12      # do not start or resume it
+./dispatch.sh /path/to/config.sh release ABC-12   # end the hold
 ```
 
 Only one dispatcher runs per `DISPATCH_HOME`. Stop it with `kill <loop pid>`, using the pid from `status`.
-Sessions keep running, and the next start collects their results. To stop one session, run
-`pkill -P <ticket pid>`. Use `nohup` to keep the loop running after you log out.
+Sessions keep running, and the next start collects their results. To stop one session for good, run
+`hold ABC-12` and then `pkill -P <ticket pid>`. Use `nohup` to keep the loop running after you log out.
 
 ## Queue a ticket
 
@@ -31,18 +33,45 @@ Sessions keep running, and the next start collects their results. To stop one se
 2. Add `ABC-12` or `12` on its own line in `$DISPATCH_HOME/queue.txt`. The first line runs first. Blank
    lines and lines that start with `#` are ignored.
 
+If the ticket has a line such as `Blocked by: ABC-10, ABC-11`, it stays queued until each of these tickets is
+`done` or has a merged pull request, and then starts without further action. The engine recognizes that pull
+request by a branch that starts with `<BRANCH_PREFIX>/abc-10-` or by a line such as `Closes ABC-10` in its
+description. Text in parentheses is ignored, and `Blocked by: none` blocks nothing. A line that the engine cannot read blocks the ticket, and
+`status` shows why. `done` does not mean merged, so the new branch can lack a blocker's changes. Tickets that are blocked or held do not delay the ones after them.
+
 A ticket runs on branch `<BRANCH_PREFIX>/abc-12-<title>` in `$WORKTREE_ROOT/abc-12`. If GitHub or
-`git fetch` fails, the ticket stays queued and the next pass retries it.
+`git fetch` fails, the ticket stays queued and the next pass retries it. If the branch already exists locally
+or on `origin`, the ticket continues from it.
 
 | Status | Meaning |
 | --- | --- |
 | `running` | The session has started and its result has not been collected. |
-| `done` | The session exited 0 and reported a ready pull request. The engine does not check that claim yet. |
-| `stuck` | The ticket could not start, or the session ended without a ready result. `status` shows the reason. |
+| `waiting` | The session ended without a result. It resumes when a slot is free. |
+| `done` | The session reported a ready pull request, or the pull request is already merged. The engine does not check the session's claim yet. |
+| `stuck` | The ticket could not start, the session reported a problem, or it has no resumes left. `status` shows the reason. |
 
-A ticket with a status is not launched again. `cleanup` removes its worktree and its state, so you can queue
-it again. It refuses to remove a running ticket or a worktree with uncommitted files, and it keeps a local
-branch that has unpushed commits.
+`hold` works in every status. A running session continues, but the engine does not start or resume the ticket
+until `release`.
+
+## Resume and retry
+
+- A session that exits or crashes without a result is resumed in the same worktree, up to `MAX_RESUMES` times.
+  After that the ticket is `stuck`.
+- A session whose output has not grown for `STALL_TIMEOUT` seconds is stopped and resumed in the same way. Time
+  that the machine sleeps does not count. Set the timeout above your longest silent build or wait.
+- If Claude never started the session or no longer has it, the next attempt starts a new one. A missing worktree is created again
+  from the ticket's branch.
+- To retry a `stuck` ticket, for example after you fix a CI secret, add it to the queue again or restart `run`.
+  Each start of `run` retries every `stuck` ticket that is not held. `once` does not.
+- Both ways give the ticket its full number of resumes again. A start of `run` does so for `running` and
+  `waiting` tickets too.
+- When a ticket becomes `stuck`, the engine runs `NOTIFY_CMD stuck <ticket> <reason>`. The reason can contain
+  text from the session, so treat it as untrusted.
+
+A ticket that is `running`, `waiting` or `done` is not launched again from the queue. `cleanup` removes its
+worktree and its state, so you can queue it again. It refuses to remove a `running` ticket or a worktree
+with uncommitted files, and it keeps a local branch that has unpushed commits.
+A hold stays after `cleanup`, so `release` the ticket before you queue it again.
 
 ## Config
 
@@ -66,17 +95,22 @@ Start from [example/config.sh](example/config.sh).
 | `PERMISSION_MODE` | `bypassPermissions` | Claude permission mode. The default runs every tool without asking. |
 | `BUILD_LOCK` | unset | Lock file for heavy builds. Projects on one machine can share it. |
 | `LOOP_SLEEP` | `30` | Seconds between passes. |
+| `STALL_TIMEOUT` | `1800` | Seconds without new session output before the session is stopped and resumed. |
+| `MAX_RESUMES` | `2` | How often a ticket is resumed on its own before it is `stuck`. `0` turns this off, but not the retries by a restart or the queue. |
+| `NOTIFY_CMD` | unset | Executable to run when a ticket becomes `stuck`. |
 
 The prompt template can use `@@TICKET@@`, `@@BRANCH@@`, `@@WORKTREE@@`, `@@GH_REPO@@`, `@@BASE_BRANCH@@`
 and `@@GATES@@`. The engine adds the ticket text and the `DISPATCH_RESULT` instructions after it.
 
 Sessions run builds under the lock with `"$DISPATCH_ENGINE/build-lock.sh" <command>`. Without `BUILD_LOCK`
-the command runs directly. The lock is `flock(2)`, so it also works with `flock <file>` on Linux.
+the command runs directly. The lock is `flock(2)`, so it also works with `flock <file>` on Linux. When the
+session's job ends for any reason, `build-lock.sh` stops the command and releases the lock.
 
 ## Files in `DISPATCH_HOME`
 
-- `state/ABC-12.state` has one `key=value` line each for status, reason, attempt, pid, log, worktree, branch,
-  session, exit_code and result. `state/ABC-12.exit` is an exit code that the loop has not collected yet.
+- `state/ABC-12.state` has one `key=value` line each for status, reason, attempt, resumes, pid, log, progress,
+  worktree, branch, session, began, exit_code and result. `state/ABC-12.exit` is an exit code that the loop has not
+  collected yet. `state/ABC-12.held` marks a held ticket.
 - `logs/ABC-12-<attempt>.*` has the prompt, stream-json output and stderr of each session.
 - `dispatch.log` has launches, results and errors. Each start logs the checksum of `dispatch.sh`.
 
@@ -87,7 +121,7 @@ shellcheck ./*.sh example/*.sh tests/run.sh tests/stubs/*
 bash tests/run.sh
 ```
 
-The tests replace `claude` and `gh` with stubs. CI runs them under the runner's bash and under bash 3.2.
+The tests replace `claude`, `gh` and the clock with stubs. CI runs them under the runner's bash and under bash 3.2.
 
 ## Automated review
 

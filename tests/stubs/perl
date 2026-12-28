@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Stub perl: reads the clock from $STUB/clock (default 1000). Everything else runs in the real perl.
+case "$*" in
+  *clock_gettime*) if [ -f "$STUB/clock" ]; then cat "$STUB/clock"; else echo 1000; fi ;;
+  *) exec /usr/bin/perl "$@" ;;
+esac
