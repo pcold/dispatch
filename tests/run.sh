@@ -80,12 +80,12 @@ workflow_problems() { # <dispatch.sh> <workflow.md>; prints each difference betw
     file == 1 && $0 == "\"" { on = 0 }
     file == 1 { if (on) { code[$1 " " $2]; code[$1]; code[$2] } next }
     /^```/ { on = ($0 == "```mermaid"); next }
-    !on || /^ *($|%%|flowchart |classDef )/ { next }
+    !on || /^ *($|%%|flowchart [A-Z]+$|classDef [^;]*$)/ { next }
     {
       named = /planned SCA-[0-9]+/
       if (/^ *[a-z_]+ (-->|-\.->)\|[^|]+\| [a-z_]+$/) {
         id = $1 " " $NF; planned = ($2 ~ /^-\.->/); used[$1]; used[$NF]
-      } else if (/^ *[a-z_]+[[({].*[])}](:::(planned|step))?$/) {
+      } else if (/^ *[a-z_]+(\["[^"]*"\]|[{]"[^"]*"[}])(:::(planned|step))?$/) {
         id = $0; sub(/^ */, "", id); sub(/[^a-z_].*/, "", id); planned = /:::planned$/; node[id]
       } else { print "cannot read: " $0; next }
       if (planned && !named) print "planned without a ticket: " id
@@ -139,6 +139,10 @@ test_workflow_check_finds_differences() {
   problem "not drawn as implemented: waiting" '' '/^ *waiting\[/s/$/:::step/'
   problem "solid line to a planned box: costs parked" '' "$costs_done; s/^( *costs) -.*(\\| parked)$/\\1 -->|over the threshold\\2/"
   problem "cannot read" '' 's/^( *running) -->/\1 ==>/'
+  # Mermaid also accepts these, and each one would hide a line from the check.
+  problem 'cannot read:   running["a"] -->' '' 's/^( *)running -->\|.* done$/\1running["a"] -->|x| removed["b"]/'
+  problem "cannot read:   classDef" '' '/^ *classDef step/s/$/; running --> removed/'
+  problem "cannot read: flowchart" '' '/^flowchart/s/$/; running --> removed/'
   problem "found no TRANSITIONS" '/^TRANSITIONS=/d' ''
 }
 test_undeclared_transition_is_logged() {
