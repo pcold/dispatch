@@ -327,9 +327,14 @@ reap() {
     [ "$(sget "$t" status)" = running ] || continue
     why=""
     if [ ! -f "$STATE/$t.exit" ]; then
-      # Not by a path: ps can escape its characters.
       session="$(sget "$t" session)"
-      job="$(find_pids "/job.sh $t " " $session")"
+      if [ -n "$session" ]; then
+        # Not by a path: ps can escape its characters.
+        job="$(find_pids "/job.sh $t " " $session")"
+      else # started by an engine version that did not save the session
+        job="$(sget "$t" pid)"
+        process_matches "$job" "job.sh $t " || job=""
+      fi
       if [ -n "$job" ]; then
         is_stalled "$t" || continue
         why="no progress for $STALL_TIMEOUT seconds"

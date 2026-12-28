@@ -253,22 +253,39 @@ test_stalled_session_is_killed_and_resumed() {
   eventually test -s "$T/notified"
   eq "$(cat "$T/notified")" "stuck ABC-1 no progress for 100 seconds, after 1 resumes"
 }
+second_dispatcher() { # starts its own ABC-1 and prints the pid of that job
+  sed -e "s|$T/d\"|$T/d2\"|" -e "s|$T/wt|$T/wt2|" "$T/config.sh" > "$T/config2.sh"
+  echo BRANCH_PREFIX=other >> "$T/config2.sh"
+  mkdir "$T/d2"; cp -R "$T/d/tickets" "$T/d2/tickets"; echo 1 > "$T/d2/queue.txt"
+  "$BASH" "$ROOT/dispatch.sh" "$T/config2.sh" once
+  sed -n 's/^pid=//p' "$T/d2/state/ABC-1.state"
+}
 test_stopping_a_session_leaves_others_alone() {
   local lookalike other
   config STALL_TIMEOUT=100 MAX_JOBS=2
   queue 1 11
-  sed -e "s|$T/d\"|$T/d2\"|" -e "s|$T/wt|$T/wt2|" -e 's/^BRANCH_PREFIX.*//' "$T/config.sh" > "$T/config2.sh"
-  echo BRANCH_PREFIX=other >> "$T/config2.sh"
-  mkdir "$T/d2"; cp -R "$T/d/tickets" "$T/d2/tickets"; echo 1 > "$T/d2/queue.txt"
-  "$BASH" "$ROOT/dispatch.sh" "$T/config2.sh" once
+  other="$(second_dispatcher)"
   dispatch once; eventually started 3
   eventually test -s "$(state 11 log)"; eventually test -s "$(state 1 log)"
   lookalike="$(claude_pid 11)"
-  other="$(sed -n 's/^pid=//p' "$T/d2/state/ABC-1.state")"
   dispatch once; clock 1100; echo '{}' >> "$(state 11 log)"
   dispatch once; eventually started 4
   eq "$(state 1 resumes) $(state 11 resumes)" "1 "
   ! gone "$lookalike" || fail "stopped the session of another ticket"
+  ! gone "$other" || fail "stopped the job of another dispatcher"
+}
+test_job_without_a_saved_session_is_found_by_pid() {
+  local other own
+  config STALL_TIMEOUT=100
+  queue 1
+  other="$(second_dispatcher)"
+  dispatch once; eventually started 2; eventually test -s "$(state 1 log)"
+  own="$(state 1 pid)"
+  grep -v '^session=' "$T/d/state/ABC-1.state" > "$T/state"; cp -f "$T/state" "$T/d/state/ABC-1.state"
+  dispatch once; clock 1099; dispatch once
+  started 2 || fail "took a live job for dead"
+  clock 1100; dispatch once; eventually started 3
+  gone "$own" || fail "the stalled job is still running"
   ! gone "$other" || fail "stopped the job of another dispatcher"
 }
 test_result_of_a_hung_session_counts() {
