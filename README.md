@@ -44,7 +44,8 @@ finished, and then starts without further action. A blocker is finished in one o
   - The engine looks at the 200 most recently updated merges. It finds an older one only if the branch starts with
     `<BRANCH_PREFIX>/abc-10-`, or if the title, description or comments contain `ABC-10`.
 - The Linear issue is Done or Canceled, or in another state of these two types. This needs a
-  [Linear API key](#linear-api-key).
+  [Linear API key](#linear-api-key). It counts even if nothing was merged into `BASE_BRANCH`, so if Linear closes issues
+  on its own, let it do so only for merges into that branch.
 
 The status `done` is not enough, because the pull request can still be open. A mention such as `Closes ABC-10` in a
 description is not enough either.
