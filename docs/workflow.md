@@ -23,6 +23,7 @@ flowchart TD
   findings_gate{"Findings gate<br/>are all findings that block addressed?"}:::step
   fix_round["Batched fix round<br/>one session for all open findings, one push or only answers"]:::step
   rule_ticket["Ticket for a rule<br/>Urgent, makes the build fail on a category of findings that recurs"]:::step
+  conflict_round["Conflict round<br/>one session merges the base branch, one push"]:::step
   ready_to_merge["ready_to_merge<br/>the ready check passed, sends the ready event"]
   merged["merged<br/>sends the merged event"]
   costs["CI and model costs<br/>planned SCA-307"]:::planned
@@ -73,6 +74,9 @@ flowchart TD
   fix_round -->|resumes the session| waiting
   fix_round -->|one push, new CI run and review| in_review
   fix_round -->|only answers, same head| findings_gate
+  in_review -->|merge conflicts, first time at this head, becomes a draft| conflict_round
+  conflict_round -->|resumes the session| waiting
+  conflict_round -->|one push, new CI run| in_review
   fix_round -.->|planned SCA-327: review and CI cap reached, escalate| parked
   ready_to_merge -->|merge detected| merged
   merged -->|cleanup| removed
@@ -99,6 +103,8 @@ flowchart TD
   the rules.
 - **Ticket for a rule.** It is a new ticket, and the one with the finding goes on as before.
   [Rules against recurring findings](../README.md#rules-against-recurring-findings) says when the engine files it.
+- **Conflict round.** It takes the same way as a fix round. [Conflict rounds](../README.md#conflict-rounds) has the
+  rules.
 - **Merged.** Only `cleanup` removes a merged ticket for now. Automatic cleanup is planned.
 - **Hold and blockers.** Neither is a status, and a `Blocked by:` line in the ticket does not park it. They only stop
   the engine from starting or resuming a ticket, until `release` or until each blocker has a pull request that is

@@ -248,6 +248,124 @@ test_max_jobs() {
   finish 1; dispatch once; eventually started 3
   eq "$(state 1 status) $(state 2 status) $(state 3 status)" "done running running"
 }
+dispatch2() { "$BASH" "$ROOT/dispatch.sh" "$T/config2.sh" "$@"; }
+two_instances() { # <slots> <number...>; "dispatch" and "dispatch2" share the slots, and the second one gets these tickets
+  local n
+  config MAX_JOBS=3 "SLOT_DIR='$T/slots'" "MACHINE_MAX_JOBS=$1"
+  sed -e "s|$T/d\"|$T/d2\"|" -e "s|$T/wt|$T/wt2|" "$T/config.sh" > "$T/config2.sh"
+  mkdir -p "$T/d2/tickets"
+  for n in "${@:2}"; do echo "Fix: the Thing #$n" > "$T/d2/tickets/ABC-$n.md"; echo "$n" >> "$T/d2/queue.txt"; done
+}
+both_start() { # <number>; one pass of each instance at the same time, true if that many sessions have started so far
+  local first
+  dispatch once & first="$!"
+  dispatch2 once; wait "$first"
+  started "$1"
+}
+running() { cat "$T"/d*/state/ABC-*.state | grep -c '^status=running$'; }
+test_instances_share_the_slots_of_the_machine() {
+  local job n
+  two_instances 3 4 5
+  queue 1 2 3
+  eventually both_start 3
+  both_start 3; sleep 0.5; both_start 3 || fail "started a job without a free slot"
+  eq "$(running)" 3
+  dispatch status > "$T/out"; dispatch2 status >> "$T/out"
+  has "$T/out" "waits for a free slot in SLOT_DIR"
+  # The end of one job makes room for exactly one more.
+  n="$(head -n 1 "$STUB/order")"
+  job="$(cat "$T"/d*/state/"$n.state" | sed -n 's/^pid=//p')"
+  release "${n#ABC-}"; eventually gone "$job"
+  eventually both_start 4
+  both_start 4; sleep 0.5; both_start 4 || fail "started a job without a free slot"
+  eq "$(running)" 3
+}
+test_slot_is_free_when_the_job_ends() {
+  two_instances 1 2
+  queue 1
+  dispatch once; eventually started 1
+  dispatch2 once; dispatch2 once
+  eq "$(running) $(cat "$T/d2/queue.txt")" "1 2"
+  [ ! -e "$T/wt2/abc-2" ] || fail "prepared a worktree without a free slot"
+  finish 1; eventually gone "$(state 1 pid)"
+  # The first instance has not collected the result, and does not have to.
+  dispatch2 once; eventually started 2
+  eq "$(tail -n 1 "$STUB/order")" ABC-2
+}
+test_slot_of_a_killed_job_is_reclaimed() {
+  local session
+  two_instances 1 2
+  queue 1
+  dispatch once; eventually started 1; eventually test -s "$(state 1 log)"
+  dispatch hold 1
+  session="$(claude_pid 1)"
+  kill -9 "$(state 1 pid)"; eventually gone "$(state 1 pid)"
+  dispatch2 once
+  eq "$(running) $(cat "$T/d2/queue.txt")" "1 2" # not started next to the session that outlived its job
+  kill -9 "$session"; eventually gone "$session"
+  dispatch2 once; eventually started 2
+}
+resume_in_another_slot() { # ABC-2 ran in the second of two slots, and its resume takes the first one
+  queue 1 2
+  dispatch once; eventually started 2
+  finish 1; finish 2 0 ""
+  eventually gone "$(state 1 pid)"; eventually gone "$(state 2 pid)"
+  dispatch once; eventually started 3
+}
+test_leftover_session_uses_only_one_slot() {
+  local session
+  two_instances 2 3 4
+  resume_in_another_slot
+  session="$(claude_pid 2)"
+  kill -9 "$(state 2 pid)"; eventually gone "$(state 2 pid)"
+  ! gone "$session" || fail "the session has ended with its job"
+  dispatch2 once; eventually started 4
+  eq "$(running) $(cat "$T/d2/queue.txt")" "2 4"
+  kill -9 "$session"; eventually gone "$session"
+  dispatch2 once; eventually started 5
+}
+test_resume_in_another_slot_leaves_the_old_one_free() {
+  config 'MODE=""' # so the session id is the last argument of job.sh that is not empty, and ps on Linux ends with it
+  two_instances 2 3
+  resume_in_another_slot
+  dispatch2 once; eventually started 4
+  eq "$(running)" 2
+}
+test_max_jobs_applies_below_the_slots() {
+  two_instances 3 4 5
+  config MAX_JOBS=1
+  queue 1 2
+  dispatch once; dispatch once; eventually started 1
+  eq "$(cat "$T/d/queue.txt")" 2
+  dispatch2 once; eventually started 3
+}
+test_daemon_does_not_keep_the_slot() {
+  local daemon
+  two_instances 1 2
+  echo 'echo "$$" > "'"$T"'/daemon.session"; exec sleep 300' > "$STUB/build"
+  # Git runs this hook when the engine adds the worktree.
+  printf '#!/bin/sh\nsleep 300 > /dev/null 2>&1 &\necho "$!" > "%s/daemon.git"\n' "$T" > "$T/repo/.git/hooks/post-checkout"
+  chmod +x "$T/repo/.git/hooks/post-checkout"
+  queue 1
+  dispatch once; eventually test -s "$T/daemon.session"
+  rm "${STUB:?}/build" "$T/repo/.git/hooks/post-checkout"
+  finish 1; eventually gone "$(state 1 pid)"
+  for daemon in session git; do
+    ! gone "$(cat "$T/daemon.$daemon")" || fail "the daemon of the $daemon has ended"
+  done
+  dispatch2 once; eventually started 2
+  kill "$(cat "$T/daemon.session")" "$(cat "$T/daemon.git")"
+}
+test_running_loop_does_not_keep_a_slot() {
+  two_instances 1 2
+  queue 1 3
+  rm "$T/d/tickets/ABC-1.md" # so it gets no session
+  start_loop; eventually started 1
+  eq "$(state 1 status) $(cat "$STUB/order")" "stuck ABC-3"
+  release 3; eventually grep -q '^status=done' "$T/d/state/ABC-3.state"
+  dispatch2 once; eventually started 2
+  stop_loop
+}
 test_worktree_lifecycle() {
   queue 1
   dispatch once; eventually started 1
@@ -564,6 +682,14 @@ test_config_is_validated() {
     config "$key=5"
     dispatch status > /dev/null || fail "refused $key=5"
   done
+  config SLOT_DIR=slots
+  ! dispatch status 2> "$T/err" || fail "accepted a relative SLOT_DIR"
+  has "$T/err" "SLOT_DIR must be an absolute path"
+  config "SLOT_DIR='$T/slots'"
+  ! MACHINE_MAX_JOBS=3 dispatch status 2> "$T/err" || fail "accepted SLOT_DIR without MACHINE_MAX_JOBS"
+  has "$T/err" "MACHINE_MAX_JOBS must be a positive integer"
+  config MACHINE_MAX_JOBS=3
+  dispatch status > /dev/null || fail "refused MACHINE_MAX_JOBS=3"
   for value in my-mode "'/my-mode now'" "\$'/my-mode\\nmore'" /; do
     config "MODE=$value"
     ! dispatch status 2> "$T/err" || fail "accepted MODE=$value"
@@ -1495,12 +1621,10 @@ test_ready_check_refuses() {
   not_ready '.checks += [{context: "deploy", state: "PENDING"}]' "checks are still running" ""
   not_ready '.total = 101' "more than 100 checks at the head, which the engine cannot read" ""
   not_ready '.mergeStateStatus = "BLOCKED"' "the merge state of PR #7 is BLOCKED" ""
-  not_ready '.mergeStateStatus = "DIRTY" | .mergeable = "CONFLICTING"' "PR #7 has merge conflicts" ""
   not_ready '.state = "CLOSED"' "PR #7 is CLOSED" ""
   # Nor may the engine touch the pull request of somebody else.
   not_ready '.headRefName = "other" | .checks = []' "PR #7 is not from the branch of the ticket" ""
   not_ready '.isCrossRepository = true | .state = "MERGED"' "PR #7 is not from the branch of the ticket" ""
-  checked '.mergeStateStatus = "DIRTY" | .mergeable = "CONFLICTING"' in_review "PR #7 has merge conflicts" ""
   # A conflict that GitHub finds later would not make it a draft again.
   checked '.mergeStateStatus = "UNKNOWN" | .mergeable = "UNKNOWN"' in_review "GitHub has not checked PR #7 for merge conflicts yet" ""
   checked '.checks[0].conclusion = "FAILURE"' in_review "failed checks: test" ""
@@ -1552,7 +1676,9 @@ test_every_pull_request_action_is_exercised() {
   echo 1 > "$T/gate-exit"; row . "the findings gate reports open findings" "7 draft=true"
   echo 2 > "$T/gate-exit"; row . "the findings gate gave no answer" ""
   echo 0 > "$T/gate-exit"
-  row '.mergeable = "CONFLICTING"' "PR #7 has merge conflicts" ""
+  row '.mergeable = "CONFLICTING"' "" "7 draft=true" running
+  finish 1; dispatch once
+  row '.mergeable = "CONFLICTING"' "PR #7 still has merge conflicts after a conflict round at this head" "7 draft=true"
   row '.isDraft = true | .mergeable = "UNKNOWN"' "GitHub has not checked PR #7 for merge conflicts yet" ""
   row '.isDraft = true' "PR #7 is marked ready, not confirmed yet" "7 draft=false"
   row '.mergeStateStatus = "BLOCKED"' "the merge state of PR #7 is BLOCKED" ""
@@ -1725,11 +1851,60 @@ test_each_head_gets_only_one_fix_round() {
   checked "$defect | .headRefOid = \"$head\" | .oid = \"$head\"" running "" ""
   eq "$(state 1 round)" "2 $head"
 }
+CONFLICT='.mergeStateStatus = "DIRTY" | .mergeable = "CONFLICTING"'
+test_merge_conflict_starts_a_conflict_round() {
+  local prompt="$STUB/calls/ABC-1/stdin" head="${SHA%7}8" session
+  reported
+  session="$(state 1 session)"
+  echo "resumes=2" >> "$T/d/state/ABC-1.state" # all that it may have, but the round gets its own
+  checked "$CONFLICT | .checks[0].status = \"QUEUED\"" in_review "checks are still running" ""
+  # GitHub starts no CI for a pull request with a conflict, so the round needs no check. The findings belong to it too.
+  checked "$FINDINGS | $CONFLICT | .isDraft = false | .checks = [] | .threads = [found(\"DEFECT\")]" running "" "7 draft=true"
+  eventually started 2
+  has "$T/d/dispatch.log" "ABC-1: conflict round 1: PR #7 has merge conflicts"
+  eq "$(state 1 session)" "$session"
+  has "$prompt" "This session is a fix round or a conflict round. "
+  has "$prompt" '"git merge origin/main". Never rebase, and never force-push.'
+  has "$prompt" "- DEFECT at a.sh:5: https://r/0"
+  # A session that crashes in the round is resumed in the same round.
+  finish 1 1 ""; dispatch once; eventually started 3
+  has "$prompt" '"git merge origin/main"'
+  finish 1 0 "DISPATCH_RESULT: ready 7 $head"; dispatch once
+  checked ".headRefOid = \"$head\" | .oid = \"$head\"" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
+  # The base branch can move on and conflict with the new head too, even if the ticket was ready to merge.
+  dispatch once
+  eq "$(state 1 status)" ready_to_merge
+  checked "$CONFLICT | .isDraft = false | .headRefOid = \"$head\" | .oid = \"$head\"" running "" "7 draft=true"
+  eq "$(state 1 conflict), $(state 1 round)" "2 $head, "
+}
+test_each_head_gets_only_one_conflict_round() {
+  reported; round_done # which does not use up the conflict round
+  checked "$CONFLICT" running "" ""
+  eventually started 2
+  finish 1; dispatch once
+  checked "$CONFLICT" in_review "PR #7 still has merge conflicts after a conflict round at this head" ""
+  dispatch once
+  started 2 || fail "started a second conflict round at the same head"
+  checked . in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
+}
+test_conflict_round_waits_for_blockers_and_slots() {
+  reported
+  echo "Blocked by: ABC-2" >> "$T/d/tickets/ABC-1.md"
+  checked "$CONFLICT" waiting "blocked by ABC-2" ""
+  started 1 || fail "started a conflict round before the blocker was merged"
+  queue 3; dispatch once; eventually started 2
+  echo '[{"title":"ABC-2: x","headRefName":"x"}]' > "$STUB/merged.json"
+  dispatch once
+  eq "$(state 1 status) $(state 3 status)" "waiting running"
+  finish 3; dispatch once; eventually started 3
+  eq "$(state 1 status)" running
+  has "$STUB/calls/ABC-1/stdin" '"git merge origin/main"'
+}
 test_nits_alone_are_closed_without_a_round() {
   local nits='.threads = [found("NIT"), (found("NIT") | .last.nodes[0] = by("owner"; "🤖 dispatch: No change: it is the style here.")), (found("NIT") | .isResolved = true)] | .comments = [outside]'
   reported
   touch "$STUB/answer-down"
-  checked "$FINDINGS | $nits | .mergeable = \"CONFLICTING\"" in_review "PR #7 has merge conflicts" ""
+  checked "$FINDINGS | $nits | .mergeable = \"UNKNOWN\"" in_review "GitHub has not checked PR #7 for merge conflicts yet" ""
   ! grep -qF "close a NIT" "$T/d/dispatch.log" || fail "closed a NIT although the pull request is not ready"
   # Even a NIT that cannot be closed blocks nothing.
   checked "$FINDINGS | $nits" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"

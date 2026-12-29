@@ -9,6 +9,8 @@ PROMPT_FILE="$CONFIG_DIR/prompt.md"
 GATES='"$DISPATCH_ENGINE/build-lock.sh" make test'
 
 MAX_JOBS=2
+# SLOT_DIR="$HOME/.dispatch-slots" # shares MACHINE_MAX_JOBS slots with the other projects on this machine
+# MACHINE_MAX_JOBS=3
 MODEL="opus"
 # MODE="/poteto-mode"  # skill that every session starts in, "" for none
 BUILD_LOCK="/tmp/example-build.lock"
