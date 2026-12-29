@@ -38,9 +38,11 @@ If the ticket has a line such as `Blocked by: ABC-10, ABC-11`, it stays queued u
 finished, and then starts without further action. A blocker is finished in one of these cases:
 
 - A pull request in `GH_REPO` is merged into `BASE_BRANCH`, and its title starts with `ABC-10:` or its branch matches
-  `*/abc-10-*` in upper or lower case. It does not matter who opened it. The engine looks at the 200 most recently
-  updated merges. It finds an older one only if the branch starts with `<BRANCH_PREFIX>/abc-10-`, or if the title,
-  description or comments contain `ABC-10`.
+  `*/abc-10-*`. The case of the letters matters in the title but not in the branch. It does not matter who opened it.
+  - A merge into another branch, such as the parent in a stack, does not count, because new tickets start from
+    `BASE_BRANCH`.
+  - The engine looks at the 200 most recently updated merges. It finds an older one only if the branch starts with
+    `<BRANCH_PREFIX>/abc-10-`, or if the title, description or comments contain `ABC-10`.
 - The Linear issue is Done or Canceled, or in another state of these two types. This needs a
   [Linear API key](#linear-api-key).
 
@@ -175,9 +177,9 @@ session's job ends for any reason, `build-lock.sh` stops the command and release
 ### Linear API key
 
 To let the engine ask Linear about blockers, set `LINEAR_API_KEY` in the environment of the dispatcher to a personal API
-key. A read-only key is enough. This is the only setting that comes from the environment, so keep it out of the config
-file. The engine then also needs `curl`. It does not log the key or pass it on to the sessions, `gh` or `NOTIFY_CMD`.
-Without the key, or if Linear does not answer, only a merged pull request finishes a blocker.
+key. A read-only key is enough. This is the only setting that comes from the environment, and a config file that sets
+it is refused. The engine then also needs `curl`. It does not log the key or pass it on to the sessions, `gh` or
+`NOTIFY_CMD`. Without the key, or if Linear does not answer, only a merged pull request finishes a blocker.
 
 ## Files in `DISPATCH_HOME`
 

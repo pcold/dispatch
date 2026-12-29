@@ -12,7 +12,7 @@ die() { echo "dispatch: $*" >&2; exit 1; }
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$DISPATCH_HOME/dispatch.log"; }
 
 load_config() { # <file>
-  local key
+  local key linear_key="${LINEAR_API_KEY:-}"
   # Clear the keys first so that only the config file can set them.
   unset LINEAR_TEAM GH_REPO REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE GATES \
     BASE_BRANCH BRANCH_PREFIX MAX_JOBS MODEL PERMISSION_MODE BUILD_LOCK LOOP_SLEEP \
@@ -21,6 +21,7 @@ load_config() { # <file>
   CONFIG_DIR="$(cd "$(dirname "$1")" && pwd)"
   # shellcheck source=/dev/null
   . "$CONFIG_DIR/$(basename "$1")" || die "could not load config: $1"
+  [ "${LINEAR_API_KEY:-}" = "$linear_key" ] || die "config: LINEAR_API_KEY must come from the environment"
   # Only the engine uses this key. Its sessions and the other commands that it starts must not inherit it.
   export -n LINEAR_API_KEY
 
