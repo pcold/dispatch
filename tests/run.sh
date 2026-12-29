@@ -20,6 +20,7 @@ setup() {
   export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
   unset GIT_CONFIG_COUNT DISPATCH_GIT_CONFIG_COUNT DISPATCH_PUSH_GUARD LINEAR_API_KEY
   mkdir -p "$STUB/release" "$STUB/linear" "$HOME" "$T/d/tickets"
+  printf '%s\n' usage example-plugin:poteto-mode my-mode > "$STUB/commands"
   printf '#!/bin/sh\necho "$@" >> "%s/notified"\n' "$T" > "$T/notify"
   chmod +x "$T/notify"
   git init -q --bare "$T/origin.git"
@@ -295,6 +296,60 @@ test_api_billing_never_reaches_child() {
   dispatch once; eventually started 1
   ! grep -E '^(ANTHROPIC_|CLAUDE_CODE_USE_)' "$STUB/calls/ABC-1/env" || fail "billing variable reached claude"
   has "$STUB/calls/ABC-1/env" CLAUDE_CODE_OAUTH_TOKEN
+  ! grep -E '^(ANTHROPIC_|CLAUDE_CODE_USE_)' "$STUB/asked-env" || fail "billing variable reached the check of MODE"
+}
+first_line() { head -n 1 "$STUB/calls/ABC-$1/stdin"; }
+test_mode_is_the_first_line_of_every_prompt() {
+  export MODE=/from-environment
+  queue 1
+  dispatch once; eventually started 1
+  eq "$(first_line 1)" /poteto-mode
+  eq "$(sed -n 2p "$STUB/calls/ABC-1/stdin" | cut -c1-8)" "Do ABC-1"
+  cmp "$STUB/calls/ABC-1/stdin" "$T/d/logs/ABC-1-1.prompt.md" || fail "the log is not the prompt of the session"
+  finish 1 0 ""
+  dispatch once; eventually started 2
+  has "$STUB/calls/ABC-1/args" --resume
+  eq "$(first_line 1) $(grep -cx /poteto-mode "$STUB/calls/ABC-1/stdin")" "/poteto-mode 1"
+}
+test_configured_mode_is_used() {
+  config MODE=/my-mode
+  queue 1
+  dispatch once; eventually started 1
+  eq "$(first_line 1)" /my-mode
+  finish 1 0 ""
+  dispatch once; eventually started 2
+  eq "$(first_line 1)" /my-mode
+}
+test_empty_mode_turns_it_off() {
+  config MODE=
+  queue 1
+  dispatch once; eventually started 1
+  eq "$(first_line 1 | cut -c1-8)" "Do ABC-1"
+  [ ! -e "$STUB/asked" ] || fail "asked claude for a skill that is not needed"
+}
+test_missing_mode_stops_the_engine() {
+  local command
+  queue 1
+  # Names that only contain the name of the mode.
+  printf '%s\n' usage poteto-mode-2 my-poteto-mode poteto-mode:other > "$STUB/commands"
+  for command in run once; do
+    # With a time limit, because a loop that starts would never end.
+    ! perl -e 'alarm 10; exec @ARGV' "$BASH" "$ROOT/dispatch.sh" "$T/config.sh" "$command" 2> "$T/err" ||
+      fail "$command started without the skill"
+    has "$T/err" "claude has no skill for MODE /poteto-mode in $T/repo"
+  done
+  eq "$(cat "$STUB/asked")" "$T/repo"
+  dispatch status > /dev/null || fail "status needs the skill"
+  touch "$STUB/no-answer"
+  ! dispatch once 2> "$T/err" || fail "started without an answer"
+  has "$T/err" "could not ask claude"
+  has "$T/d/dispatch.log" "stub: no answer"
+  eq "$(cat "$T/d/queue.txt")" 1
+  [ ! -e "$STUB/order" ] || fail "started a session"
+  [ ! -e "$T/d/dispatch.pid" ] || fail "pid file left behind"
+  rm "${STUB:?}/no-answer"
+  echo poteto-mode > "$STUB/commands"
+  dispatch once; eventually started 1
 }
 test_model_and_prompt() {
   export MODEL=from-environment
@@ -378,6 +433,12 @@ test_config_is_validated() {
     config "$key=5"
     dispatch status > /dev/null || fail "refused $key=5"
   done
+  for value in my-mode "'/my-mode now'" "\$'/my-mode\\nmore'" /; do
+    config "MODE=$value"
+    ! dispatch status 2> "$T/err" || fail "accepted MODE=$value"
+    has "$T/err" "MODE must be one slash command"
+  done
+  config MODE=/my-plugin:my-mode
   LINEAR_API_KEY=lin_secret dispatch status > /dev/null || fail "refused a key from the environment"
   config LINEAR_API_KEY=lin_secret
   ! dispatch status 2> "$T/err" || fail "accepted LINEAR_API_KEY in the config"
@@ -1186,6 +1247,12 @@ test_plain_push_ignores_the_push_settings_of_the_host() {
 }
 test_loop_of_an_older_engine_does_not_start_a_session() {
   ! "$BASH" "$ROOT/job.sh" ABC-1 "$T/repo" "$T/log" "$T/exit" opus x --session-id x || fail "job.sh succeeded"
+  eq "$(cat "$T/exit")" 98
+  has "$T/log.stderr" "Restart the dispatcher"
+  # This one has the push guard, but does not pass a mode.
+  rm "$T/exit"
+  ! DISPATCH_PUSH_GUARD="$T" "$BASH" "$ROOT/job.sh" ABC-1 "$T/repo" "$T/log" "$T/exit" opus x --session-id x "" ||
+    fail "job.sh succeeded without a mode"
   eq "$(cat "$T/exit")" 98
   has "$T/log.stderr" "Restart the dispatcher"
 }

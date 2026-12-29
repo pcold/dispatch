@@ -8,6 +8,7 @@ The engine contains no project settings. Each project keeps a config file and a 
 ## Requirements
 
 - bash 3.2 or later (macOS or Linux), `git` 2.31 or later, `jq`, `perl`, and `gh` logged in to the project's repository.
+- The [skill that sessions start in](#mode), unless you turn it off.
 - `claude` logged in with a Claude subscription. The engine removes `ANTHROPIC_API_KEY` and the other
   API and cloud billing variables before it starts a session. It cannot see an `apiKeyHelper` or an `env`
   block in Claude settings files, so do not set API credentials there.
@@ -158,6 +159,7 @@ directory that contains it. Paths must be absolute. Start from [example/config.s
 | `BRANCH_PREFIX` | `dispatch` | First part of ticket branch names. |
 | `MAX_JOBS` | `1` | Maximum number of sessions at a time. |
 | `MODEL` | `opus` | Model for every session. |
+| `MODE` | `/poteto-mode` | Slash command of the skill that every session starts in. `MODE=""` turns it off. See [Mode](#mode). |
 | `PERMISSION_MODE` | `bypassPermissions` | Claude permission mode. The default runs every tool without asking. |
 | `BUILD_LOCK` | unset | Lock file for heavy builds. Projects on one machine can share it. |
 | `LOOP_SLEEP` | `30` | Seconds between passes. |
@@ -169,11 +171,22 @@ directory that contains it. Paths must be absolute. Start from [example/config.s
 | `NOTIFY_CMD` | unset | Executable to run when a ticket becomes `stuck`. |
 
 The prompt template can use `@@TICKET@@`, `@@BRANCH@@`, `@@WORKTREE@@`, `@@GH_REPO@@`, `@@BASE_BRANCH@@`
-and `@@GATES@@`. The engine adds the ticket text and the `DISPATCH_RESULT` instructions after it.
+and `@@GATES@@`. The engine adds the ticket text and the `DISPATCH_RESULT` instructions after it, and the
+[mode](#mode) before it.
 
 Sessions run builds under the lock with `"$DISPATCH_ENGINE/build-lock.sh" <command>`. Without `BUILD_LOCK`
 the command runs directly. The lock is `flock(2)`, so it also works with `flock <file>` on Linux. When the
 session's job ends for any reason, `build-lock.sh` stops the command and releases the lock.
+
+### Mode
+
+The engine puts `MODE` on the first line of every session prompt, also when it resumes a session. Do not repeat it in
+the prompt template. It is one slash command without arguments, such as `/my-mode` or `/my-plugin:my-mode`.
+
+Claude would run a session without a skill that it does not have. `run` and `once` therefore ask `claude` in `REPO_DIR`
+for its commands first, and stop with a message if the skill is missing. This takes a few seconds and uses no tokens.
+Install the skill for the user, or for the project so that its worktrees have it too. A skill that is only an
+uncommitted file in `REPO_DIR` passes the check, but the worktrees do not have it.
 
 ### Linear API key
 
