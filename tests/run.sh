@@ -851,7 +851,7 @@ parked_with_inputs() { # <reason>; parks ABC-1, whose pull request has a base, a
   queue 1
   dispatch once; eventually started 1
   finish 1 0 "DISPATCH_RESULT: parked $1"; dispatch once
-  eq "$(state 1 status) $(state 1 inputs)" "parked $BASE1 2026-01-02T01:00:00Z 2026-01-02T01:00:00Z 0"
+  eq "$(state 1 status) $(state 1 inputs | cut -d " " -f 1-4)" "parked $BASE1 2026-01-02T01:00:00Z 2026-01-02T01:00:00Z 0"
 }
 stays_parked() { # <what changed>
   dispatch once
@@ -903,23 +903,38 @@ test_blocker_that_is_closed_in_linear_unparks() {
   touch "$STUB/linear-down"; stays_parked "Linear is down"
   rm "${STUB:?}/linear-down"; echo completed > "$STUB/linear/ABC-9"; unparks blocked-by:ABC-9 blocker
 }
-test_unknown_blocker_is_recorded_later() {
-  local down
-  # The blocker is finished before the ticket is parked, and nobody can say so then.
-  for down in search-down linear-down; do
-    rm -f "${STUB:?}/order" "${STUB:?}/merged.json"
-    if [ "$down" = search-down ]; then merged other "ABC-9: x"; else export LINEAR_API_KEY=key; echo completed > "$STUB/linear/ABC-9"; fi
+test_blocker_of_which_one_source_is_unknown() {
+  local case down before recorded later after
+  export LINEAR_API_KEY=key
+  finished() { if [ "$1" = merged ]; then merged other "ABC-9: x"; else echo completed > "$STUB/linear/ABC-9"; fi; }
+  # <what is down when the ticket is parked> <what is finished before> <recorded then> <recorded later> [what is finished after, which restarts it]
+  while read -r case down before recorded later after; do
+    rm -f "${STUB:?}/order"
+    merged other "ABC-8: x"
+    echo started > "$STUB/linear/ABC-9"
+    [ "$before" = none ] || finished "$before"
     queue 1
     dispatch once; eventually started 1
     touch "$STUB/$down"
-    finish 1 0 "DISPATCH_RESULT: parked blocked-by:ABC-9"; dispatch once
-    eq "$down: $(state 1 status) $(state 1 inputs)" "$down: parked 0 0 0 -"
+    finish 1 0 "DISPATCH_RESULT: parked blocked-by:ABC-9"; dispatch once; dispatch once
+    eq "$case: $(state 1 status) $(state 1 inputs)" "$case: parked 0 0 0 ${recorded/,/ }"
+    [ "$case" = still-down ] || rm "${STUB:?}/$down"
+    dispatch once; dispatch once
+    eq "$case: $(state 1 status) $(state 1 inputs)" "$case: parked 0 0 0 ${later/,/ }"
+    if [ "$after" = no-restart ]; then finished merged; finished closed; else finished "$after"; fi
     dispatch once
-    eq "$down: $(state 1 status) $(state 1 inputs)" "$down: parked 0 0 0 -"
-    rm "${STUB:?}/$down"; dispatch once; dispatch once
-    eq "$down: $(state 1 status) $(state 1 inputs)" "$down: parked 0 0 0 1"
+    if [ "$after" = no-restart ]; then eq "$case: $(state 1 status)" "$case: parked"; else
+      eventually started 2; finish 1 0 "DISPATCH_RESULT: parked size-limit"; dispatch once
+    fi
+    rm -f "${STUB:?}/$down"
     dispatch cleanup 1
-  done
+  done << 'END'
+github-finished search-down merged -,0 1,0 no-restart
+linear-finished linear-down closed 0,- 0,1 no-restart
+github-later search-down none -,0 0,0 merged
+linear-later linear-down none 0,- 0,0 closed
+still-down linear-down none 0,- 0,- merged
+END
 }
 test_pull_request_is_a_draft_before_a_parked_ticket_is_queued() {
   parked_with_inputs awaiting-human
@@ -939,12 +954,12 @@ test_inputs_that_github_does_not_answer_are_no_change() {
   eq "$(state 1 status) $(state 1 inputs)" "parked "
   # Like a ticket that an older engine parked. The first answer is what later ones are compared with.
   rm "${STUB:?}/gh-down"; stays_parked "first answer"
-  eq "$(state 1 inputs)" "0 0 0 1"
+  eq "$(state 1 inputs)" "0 0 0 1 -"
   touch "$STUB/gh-down"; stays_parked "GitHub is down"
   rm "${STUB:?}/gh-down" "${STUB:?}/merged.json"; stays_parked "the blocker is not found any more"
   echo '[{"headRefOid": "x", "labels": {"nodes": []}, "comments": {"nodes": []}, "reviews": {"nodes": []}}]' > "$STUB/inputs.json"
   echo '{"message": "Not Found"}' > "$STUB/base"; stays_parked "no answer about the base"
-  eq "$(state 1 inputs)" "0 0 0 1"
+  eq "$(state 1 inputs)" "0 0 0 1 -"
 }
 test_each_park_tells_it_once() {
   parked_with_inputs awaiting-human

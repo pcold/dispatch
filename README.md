@@ -61,7 +61,7 @@ or on `origin`, the ticket continues from it.
 | Status | Meaning |
 | --- | --- |
 | `running` | The session has started and its result has not been collected. |
-| `waiting` | The session ended without a result. It resumes when a slot is free. |
+| `waiting` | The session ended without a result, or an [input](#parked-tickets) of a parked ticket changed. It resumes when a slot is free. |
 | `done` | The session reported a ready pull request. The next pass checks it. |
 | `in_review` | The [ready check](#ready-check) has not passed. `status` shows what is missing. |
 | `ready_to_merge` | The ready check passed. A person merges the pull request. |
@@ -300,19 +300,23 @@ which one it was: `base`, `labels`, `comments` or `blocker`.
 
 | Input | What is new |
 | --- | --- |
-| Base | The pull request is based on another commit of `BASE_BRANCH`, because somebody merged that branch into it or rebased it. A merge into `BASE_BRANCH` alone does not count, unless it contains commits of the pull request. The first pull request of the branch counts too. |
+| Base | The pull request is based on another commit of `BASE_BRANCH`, because that branch was merged into it or it was rebased. A merge into `BASE_BRANCH` alone does not count, unless it contains commits of the pull request. The first pull request of the branch counts too. |
 | Labels | A person added or removed a label. |
 | Comments | A person commented on the pull request, submitted a review with comments or requested changes, or answered in a review thread. |
 | Blocker | The ticket in `blocked-by:` is finished, by the same rules as for a [`Blocked by:` line](#queue-a-ticket). |
 
-- What a bot or a GitHub app does is not an input, and neither is a comment that starts with `🤖 dispatch:` from the
-  account of the engine. The author of a comment must be the owner, a member or a collaborator of the repository, so a
-  stranger cannot start sessions. A workflow that uses the token of a person counts as that person.
+- A label change or a comment by a bot or a GitHub app is not an input, and neither is a comment that starts with
+  `🤖 dispatch:` from the account of the engine. A workflow that uses the token of a person counts as that person.
+- The author of a comment must be the owner, a member or a collaborator of the repository, so a stranger cannot start
+  sessions.
 - Pushes that do not change the base, edited comments, approvals and resolved threads are not inputs.
 - The engine records the inputs when it collects the result of the session. A change before that, for example while the
   loop is stopped, does not count. Add another comment then.
 - If GitHub does not answer, the ticket stays parked. If that happens when it is parked, or if an older engine parked it,
-  the next pass that gets an answer records the inputs. The same goes for the blocker alone if its state is not known.
+  the next pass that gets an answer records the inputs.
+- The engine asks GitHub and Linear separately about the blocker. If one of them does not answer when the ticket is
+  parked, its first answer is recorded and does not restart the ticket, because the blocker may have been finished
+  before.
 - Without a pull request, only a finished blocker or a new pull request is an input. To start the ticket again in any
   other case, commit or discard the uncommitted files in its worktree, run `cleanup` and add the ticket to the queue. It
   continues from its branch if that has unpushed commits or is on `origin`.
@@ -345,7 +349,7 @@ key](#linear-api-key) and the [webhook](#webhook), settings come only from this 
 | `PROGRESS_TIMEOUT` | `2400` | Seconds without a new commit on the ticket's branch before the session is stopped and resumed. |
 | `JOB_BUDGET` | `3600` | Seconds that one session attempt may run before it is stopped and resumed. |
 | `MAX_TURNS` | unset | Passed to `claude` as `--max-turns`. A session that reaches it ends without a result, so it is resumed. |
-| `MAX_RESUMES` | `2` | How often a ticket is resumed on its own before it is `stuck`. `0` turns this off, but not the retries by a restart or the queue. |
+| `MAX_RESUMES` | `2` | How often a ticket is resumed on its own before it is `stuck`. `0` turns this off, but not the retries by a restart or the queue, or the resume of a [parked ticket](#parked-tickets). |
 | `REVIEW_CHECKS` | unset | Names of the review checks that must succeed, one per line. See [Ready check](#ready-check). |
 | `FINDING_LABELS` | `DEFECT`, `NEEDS JUSTIFICATION`, `NIT` | Labels of the AI review findings that must be addressed, one per line. See [Review findings](#review-findings). |
 | `FINDINGS_GATE` | unset | Executable with more rules for review findings. See [Ready check](#ready-check). |

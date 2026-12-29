@@ -262,9 +262,9 @@ is_merged() { # <ticket>; 1 if not, 2 if GitHub does not answer
   [ -f "$recent" ] || return 2
   return 1
 }
-is_closed_in_linear() { # <ticket>; 0 if it is Done or Canceled, 1 if not or without a key, 2 if Linear does not answer
+is_closed_in_linear() { # <ticket>; 0 if it is Done or Canceled, 1 if not, 2 without a key or an answer
   local answer
-  [ -n "${LINEAR_API_KEY:-}" ] || return 1
+  [ -n "${LINEAR_API_KEY:-}" ] || return 2
   # The key goes through stdin, because ps shows arguments. -q ignores a .curlrc, which could log the key.
   answer="$(printf 'header = "Authorization: %s"\n' "$LINEAR_API_KEY" |
     curl -q -sS --fail --max-time 10 -K - -H "Content-Type: application/json" \
@@ -539,13 +539,14 @@ check_pr() { # <ticket>; its session reported a ready pull request
   withdraw_ready "$t"
   because "$t" "$reason"
 }
-# What a parked ticket waits for, as "<base> <label> <comment> <blocker>", each 0 if there is none:
+# What a parked ticket waits for, as "<base> <label> <comment> <merged> <closed>", each 0 if there is none:
 #   base     the commit of BASE_BRANCH that its pull request is based on; a merge into BASE_BRANCH alone does not change it
 #   label    the time at which a person last added or removed a label; not the labels, because workflows change them too
 #   comment  the time of the last comment, review comment or answer in a thread by a person who can decide something
-#   blocker  1 if the ticket of a "blocked-by:" reason is finished, "-" if GitHub or Linear does not say
+#   merged   1 if the ticket of a "blocked-by:" reason has a merged pull request, "-" if GitHub does not say
+#   closed   1 if that ticket is closed in Linear, "-" if Linear does not say
 park_inputs() { # <ticket> <reason>; fails if GitHub does not answer
-  local head label="" comment="" base=0 blocker=0 merged closed=0
+  local head label="" comment="" base=0 merged=0 closed=0
   # shellcheck disable=SC2016
   read -r head label comment <<< "$(gh api graphql -f owner="${GH_REPO%%/*}" -f repo="${GH_REPO#*/}" -f branch="$(sget "$1" branch)" -f query='
     query($owner: String!, $repo: String!, $branch: String!) { repository(owner: $owner, name: $repo) {
@@ -574,25 +575,32 @@ park_inputs() { # <ticket> <reason>; fails if GitHub does not answer
       < /dev/null 2>> "$DISPATCH_HOME/dispatch.log")" && [[ "$base" =~ ^[0-9a-f]{40}$ ]] || return 1
   fi
   if [[ "$2" = blocked-by:* ]]; then
-    is_merged "${2#*:}"; merged="$?"
-    [ "$merged" = 0 ] || { is_closed_in_linear "${2#*:}"; closed="$?"; }
-    case "$merged$closed" in 0? | ?0) blocker=1 ;; *2*) blocker=- ;; esac
+    is_merged "${2#*:}"
+    case "$?" in 0) merged=1 ;; 2) merged=- ;; esac
+    is_closed_in_linear "${2#*:}"
+    case "$?" in 0) closed=1 ;; 2) closed=- ;; esac
   fi
-  echo "$base $label $comment $blocker"
+  echo "$base $label $comment $merged $closed"
 }
 check_inputs() { # <ticket>; lets a parked ticket run again if one of its inputs is new
-  local now base label comment blocker old_base old_label old_comment old_blocker changed=""
+  local now base label comment merged closed old_base old_label old_comment old_merged old_closed changed=""
   now="$(park_inputs "$1" "$(sget "$1" reason)")" || return 0
-  read -r base label comment blocker <<< "$now"
-  read -r old_base old_label old_comment old_blocker <<< "$(sget "$1" inputs)"
+  read -r base label comment merged closed <<< "$now"
+  read -r old_base old_label old_comment old_merged old_closed <<< "$(sget "$1" inputs)"
   if [ -z "$old_base" ]; then sset "$1" inputs "$now"; return 0; fi
   # Only something newer counts. A deleted comment, or a blocker that GitHub or Linear cannot confirm now, does not.
   [ "$base" = 0 ] || [ "$base" = "$old_base" ] || changed="base"
   [[ ! "$label" > "$old_label" ]] || changed="labels"
   [[ ! "$comment" > "$old_comment" ]] || changed="comments"
-  [ "$old_blocker $blocker" != "0 1" ] || changed="blocker"
+  # If the blocker was finished in one of the two ways, the other one is no news.
+  if [ "$old_merged" != 1 ] && [ "$old_closed" != 1 ]; then
+    case "$old_merged$merged $old_closed$closed" in "01 "* | *" 01") changed="blocker" ;; esac
+  fi
   if [ -z "$changed" ]; then
-    [ "$old_blocker" != - ] || sset "$1" inputs "$old_base $old_label $old_comment $blocker"
+    # What was not known can be older than the park, so it is recorded and not taken for a change.
+    [ "$old_merged" != - ] || old_merged="$merged"
+    [ "$old_closed" != - ] || old_closed="$closed"
+    sset "$1" inputs "$old_base $old_label $old_comment $old_merged $old_closed"
     return 0
   fi
   draft_before "$1" resume-queued "a change: $changed"
