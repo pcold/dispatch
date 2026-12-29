@@ -22,8 +22,9 @@ function mapping(lines) {
   let name;
   for (const line of lines) {
     const depth = line.search(/\S/);
-    if (depth === -1 || depth > indent) values[name]?.push(line);
-    else if (line[depth] === '#') continue;
+    // The items of a list can be as deep as its key.
+    if (depth === -1 || depth > indent || /^ *-( |$)/.test(line)) values[name]?.push(line);
+    else if (line[depth] === '#' || line === '---') continue;
     else if (depth < indent) break;
     else {
       const [, , key, value] = /^ *(['"]?)([\w-]+)\1:(?: +(.*))?$/.exec(line) ?? assert.fail(`cannot read: ${line}`);
@@ -56,9 +57,9 @@ const defaults = Object.entries(inputs).map(([name, value]) => {
   const inline = /^\{(?:.*?\bdefault: *('[^']*'|[^,}]*))?/.exec(value[0]);
   return [name, scalar(inline ? [inline[1]?.trim() ?? ''] : (below(value).default ?? ['']))];
 });
-const jobs = Object.values(below(fileMapping(workflow).jobs)).map(below);
-const caller = jobs.find(({ uses }) => uses?.[0].startsWith('pcold/actions/.github/workflows/claude-review.yml@'));
-const given = Object.entries(below(caller.with)).map(([name, value]) => [name, scalar(value)]);
+const uses = /^ *uses: *pcold\/actions\/\.github\/workflows\/claude-review\.yml@/;
+const job = Object.values(below(fileMapping(workflow).jobs)).find((lines) => lines.some((line) => uses.test(line)));
+const given = Object.entries(below(below(job).with)).map(([name, value]) => [name, scalar(value)]);
 const environment = {
   ...withInputs({ INPUTS: JSON.stringify(Object.fromEntries([...defaults, ...given])) }),
   BASE_SHA: base,

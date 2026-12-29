@@ -19,12 +19,13 @@ review() { # prints the result as JSON
   # The files of the commit, because those in the worktree can differ.
   GIT_INDEX_FILE="$tmp/index" git read-tree "$sha" &&
     GIT_INDEX_FILE="$tmp/index" git checkout-index -q -a --prefix="$tmp/tree/" || return
-  # The same text as in CI, whatever the git config of the host says. Before the pull request exists, that is only the
-  # commits and the diff.
+  # The same text as in CI. Before the pull request exists, that is only the commits and the diff. Without the git
+  # settings of the user, which can leave out parts of both.
   prs="$(gh pr list -R "$DISPATCH_GH_REPO" --head "$branch" --state open --json title,body,isCrossRepository)" || return
   { printf '%s' "$prs" | jq -r '.[] | select(.isCrossRepository != true) | .title, .body' &&
-    git log --no-color --no-show-signature --pretty=medium "$base..$sha" &&
-    git diff --no-color --no-ext-diff --no-textconv --patch-with-raw "$base...$sha"; } > "$tmp/changes" || return
+    HOME=/dev/null XDG_CONFIG_HOME=/dev/null GIT_CONFIG_NOSYSTEM=1 git log "$base..$sha" &&
+    HOME=/dev/null XDG_CONFIG_HOME=/dev/null GIT_CONFIG_NOSYSTEM=1 git diff --patch-with-raw "$base...$sha"
+  } > "$tmp/changes" || return
   ref="$(sed -nE 's|^ *uses: *pcold/actions/\.github/workflows/claude-review\.yml@([A-Za-z0-9][^ ]*).*|\1|p' \
     "$tmp/tree/$DISPATCH_LOCAL_REVIEW" | head -n 1)"
   [ -n "$ref" ] || { echo "$DISPATCH_LOCAL_REVIEW does not use the review of pcold/actions" >&2; return 1; }
@@ -53,9 +54,9 @@ if [ -z "$record" ]; then
     refuse "could not save the local review"
   fi
 fi
-read -r defects round parks verdict <<< "$(printf '%s' "$record" |
-  jq -r '"\(.defects) \(.round) \(.parks) \(.verdict)"')"
-echo "dispatch: local review of $sha: $verdict, $defects DEFECT" >&2
+read -r reviewed defects round parks verdict <<< "$(printf '%s' "$record" |
+  jq -r '"\(.head) \(.defects) \(.round) \(.parks) \(.verdict)"')"
+echo "dispatch: local review of $reviewed: $verdict, $defects DEFECT" >&2
 printf '%s' "$record" | jq -r '.findings[] | "- \(.severity) at \(.path):\(.line): \(.body)"' >&2
 [ "$defects" != 0 ] || exit 0
 [ "$parks" != true ] ||

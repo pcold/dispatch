@@ -9,7 +9,7 @@ The engine contains no project settings. Each project keeps a config file and a 
 
 - bash 3.2 or later (macOS or Linux), `git` 2.31 or later, `jq`, `perl`, and `gh` logged in to the project's repository.
 - The [skill that sessions start in](#mode). The engine does not ship it.
-- For the [local review](#local-review) only: Node.js 22.18 or later.
+- For the [local review](#local-review) and the [tests](#tests) only: Node.js 22.18 or later.
 - `claude` logged in with a Claude subscription. The engine removes `ANTHROPIC_API_KEY` and the other
   API and cloud billing variables before it starts a session. It cannot see an `apiKeyHelper` or an `env`
   block in Claude settings files, so do not set API credentials there.

@@ -1466,13 +1466,19 @@ END
   git -C "$T/actions" init -q -b main
   git -C "$T/actions" add . && git -C "$T/actions" commit -q -m action
   cat > "$T/repo/review.yml" << 'END'
+---
 "on": pull_request
 jobs:
+  inline: { runs-on: x }
   status:
+    steps:
+    - run: x
     uses: pcold/actions/.github/workflows/review-status.yml@main
     with:
       starting: true
   review:
+    needs:
+    - status
     with: # a comment
       contract: docs/c#.md  # why
   # A comment: with a colon
@@ -1537,13 +1543,16 @@ test_local_review_blocks_every_push_with_a_defect() {
   eq "$(reviews)" 4
 }
 test_third_local_review_with_a_defect_parks() {
+  local third
   reviewed_session
   finds DEFECT DEFECT
   push_refused "This is fix round 1 of 2."
   work second; push_refused "This is fix round 2 of 2."
   work third; push_refused "End with DISPATCH_RESULT: parked review-cap"
   # Even a clean commit does not get out of it, and does not cost a review.
+  third="$(git -C "$T/wt/abc-1" rev-parse HEAD)"
   finds; work fourth; push_refused "End with DISPATCH_RESULT: parked review-cap"
+  has "$T/err" "local review of $third: BLOCK"
   grep -qx BASH_MAX_TIMEOUT_MS "$STUB/calls/ABC-1/env" || fail "the session cannot wait for a review"
   eq "$(rounds) $(reviews)" "1 BLOCK 2,2 BLOCK 2,3 BLOCK 2 3"
   # The engine parks the ticket, whatever the session says.
@@ -1580,6 +1589,8 @@ test_local_review_is_the_one_of_the_ci() {
   echo '[{"title":"The title","body":"## Review"},{"title":"Of a fork","body":"","isCrossRepository":true}]' > "$STUB/prs.json"
   git config --global format.pretty oneline
   git config --global color.ui always
+  git config --global diff.context 0
+  git config --global diff.noprefix true
   touch "$T/wt/abc-1/committed"; git -C "$T/wt/abc-1" add committed; work "a subject
 
 a reason"
