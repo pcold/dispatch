@@ -304,14 +304,29 @@ test_slot_of_a_killed_job_is_reclaimed() {
   kill -9 "$session"; eventually gone "$session"
   dispatch2 once; eventually started 2
 }
-test_resume_in_another_slot_leaves_the_old_one_free() {
-  config 'MODE=""' # so the session id is the last argument of job.sh that is not empty, and ps on Linux ends with it
-  two_instances 2 3
+resume_in_another_slot() { # ABC-2 ran in the second of two slots, and its resume takes the first one
   queue 1 2
   dispatch once; eventually started 2
   finish 1; finish 2 0 ""
   eventually gone "$(state 1 pid)"; eventually gone "$(state 2 pid)"
-  dispatch once; eventually started 3 # ABC-2 ran in the second slot, and its resume takes the first one
+  dispatch once; eventually started 3
+}
+test_leftover_session_uses_only_one_slot() {
+  local session
+  two_instances 2 3 4
+  resume_in_another_slot
+  session="$(claude_pid 2)"
+  kill -9 "$(state 2 pid)"; eventually gone "$(state 2 pid)"
+  ! gone "$session" || fail "the session has ended with its job"
+  dispatch2 once; eventually started 4
+  eq "$(running) $(cat "$T/d2/queue.txt")" "2 4"
+  kill -9 "$session"; eventually gone "$session"
+  dispatch2 once; eventually started 5
+}
+test_resume_in_another_slot_leaves_the_old_one_free() {
+  config 'MODE=""' # so the session id is the last argument of job.sh that is not empty, and ps on Linux ends with it
+  two_instances 2 3
+  resume_in_another_slot
   dispatch2 once; eventually started 4
   eq "$(running)" 2
 }

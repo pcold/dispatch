@@ -284,7 +284,7 @@ open_blocker() { # <ticket>; prints the first blocker that is neither merged nor
 }
 claim_slot() { # <ticket>; locks a free slot in SLOT_DIR as descriptor 9; fails if there is none
   # The job inherits the descriptor, so the kernel frees the slot when the job ends, also after a crash.
-  local n=1 session
+  local n=1 session leftover=" "
   [ -n "$SLOT_DIR" ] || return 0
   while [ "$n" -le "$MACHINE_MAX_JOBS" ]; do
     SLOT="$SLOT_DIR/slot.$n"
@@ -296,10 +296,11 @@ claim_slot() { # <ticket>; locks a free slot in SLOT_DIR as descriptor 9; fails 
       die "slot: cannot lock: $!\n" if $! != EWOULDBLOCK;
       exit 1' 2>> "$DISPATCH_HOME/dispatch.log"; then
       # The session can outlive job.sh. Until it is stopped, it still uses the slot. If it has a job.sh, that is a resume,
-      # which holds a slot of its own.
+      # which holds a slot of its own. After a resume, more than one file can name the session, but it uses only one slot.
       session="$(cat "$SLOT")"
-      if [ -z "$session" ] || [ -z "$(find_pids " -p --" " $session ")" ] ||
+      if [ -z "$session" ] || [[ "$leftover" = *" $session "* ]] || [ -z "$(find_pids " -p --" " $session ")" ] ||
         [ -n "$(find_pids "/job.sh " " $session")" ]; then return 0; fi
+      leftover="$leftover$session "
     fi
   done
   exec 9>&-

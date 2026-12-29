@@ -52,7 +52,8 @@ The statuses `done`, `in_review` and `ready_to_merge` are not enough, because th
 mention such as `Closes ABC-10` in a description is not enough either.
 
 Text in parentheses is ignored, and `Blocked by: none` blocks nothing. A line that the engine cannot read blocks the
-ticket, and `status` shows why. Tickets that are blocked or held do not delay the ones after them.
+ticket. `status` shows what blocks a ticket after a pass has tried to start it. Tickets that are blocked or held do not
+delay the ones after them.
 
 A ticket runs on branch `<BRANCH_PREFIX>/abc-12-<title>` in `$WORKTREE_ROOT/abc-12`. If GitHub or
 `git fetch` fails, the ticket stays queued and the next pass retries it. If the branch already exists locally
@@ -343,9 +344,10 @@ session's job ends for any reason, `build-lock.sh` stops the command and release
 ### Shared job limit
 
 Projects on one machine share a job limit if their configs have the same `SLOT_DIR` and `MACHINE_MAX_JOBS`. A session
-then starts only if one of the `MACHINE_MAX_JOBS` slots is free, and if its own project is below `MAX_JOBS`. Otherwise
-its ticket waits, `status` shows why, and the next pass tries again. The slots have no order between projects, so a
-project can use all of them if its `MAX_JOBS` allows it.
+then starts only if its own project is below `MAX_JOBS`, and if one of the `MACHINE_MAX_JOBS` slots is free. If no slot
+is free, the pass starts no more sessions, and the next pass tries again. `status` then shows
+`waits for a free slot in SLOT_DIR` for the ticket at which the pass stopped, but not for the tickets behind it, which it
+did not try. The slots have no order between projects, so a project can use all of them if its `MAX_JOBS` allows it.
 
 A slot is a `flock(2)` lock on a file in `SLOT_DIR` that the session's job holds. It is free again when the job ends,
 also after a crash or a restart of the machine. If a job is killed and its session goes on without it, the slot stays in
