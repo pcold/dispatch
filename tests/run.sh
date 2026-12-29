@@ -1652,15 +1652,15 @@ test_local_review_blocks_every_push_with_a_defect() {
   finds DEFECT NIT
   push_refused "- DEFECT at a.sh:5: DEFECT text"
   has "$T/err" "- NIT at a.sh:5: NIT text"
-  has "$T/err" "This is fix round 1 of 2."
+  has "$T/err" "This is fix attempt 1 of 2."
   # The same commit is not reviewed twice.
   finds
   push_refused "the local review found a DEFECT"
   eq "$(reviews)" 1
   work fixed; push_passes
-  # A later push is reviewed too, and gets all its fix rounds again.
+  # A later push is reviewed too, and gets all its fix attempts again.
   finds DEFECT; work later
-  push_refused "This is fix round 1 of 2."
+  push_refused "This is fix attempt 1 of 2."
   finds "NEEDS JUSTIFICATION" NIT; work fixed; push_passes
   has "$T/err" "- NEEDS JUSTIFICATION at a.sh:5"
   eq "$(rounds)" "1 BLOCK 1,2 CLEAN 0,1 BLOCK 1,2 CLEAN 0"
@@ -1678,8 +1678,8 @@ test_third_local_review_with_a_defect_parks() {
   local third
   reviewed_session
   finds DEFECT DEFECT
-  push_refused "This is fix round 1 of 2."
-  work second; push_refused "This is fix round 2 of 2."
+  push_refused "This is fix attempt 1 of 2."
+  work second; push_refused "This is fix attempt 2 of 2."
   work third; push_refused "End with DISPATCH_RESULT: parked review-cap"
   # Even a clean commit does not get out of it, and does not cost a review.
   third="$(git -C "$T/wt/abc-1" rev-parse HEAD)"
@@ -1766,6 +1766,16 @@ test_push_that_skips_the_local_review_stays_a_draft() {
   reviewed_session
   finds DEFECT; push_refused "the local review found a DEFECT"
   skipping_the_review
+}
+test_head_that_passed_the_local_review_is_marked_ready() {
+  local head
+  reviewed_session
+  finds DEFECT; push_refused "the local review found a DEFECT"
+  finds; work fixed; push_passes
+  head="$(git -C "$T/wt/abc-1" rev-parse HEAD)"
+  finish 1 0 "DISPATCH_RESULT: ready 7 $head"
+  pr ".headRefOid = \"$head\" | .oid = \"$head\""; dispatch once; dispatch once
+  eq "$(cat "$STUB/flips")" "7 draft=false"
 }
 test_push_after_an_unfinished_local_review_stays_a_draft() {
   reviewed_session

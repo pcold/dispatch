@@ -5,7 +5,7 @@
 set -u
 umask 077
 sha="$1" branch="$2" engine="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-fix_rounds=2 # a DEFECT after these parks the ticket
+fix_attempts=2 # a DEFECT after these parks the ticket
 refuse() { echo "dispatch: refused to push $branch: $*" >&2; exit 1; }
 
 plain_git() { # git in an empty repository that borrows the objects of the clone, so that no setting or variable applies
@@ -50,10 +50,10 @@ if [ -z "$record" ]; then
   last="$(tail -n 1 "$DISPATCH_REVIEWS" 2> /dev/null)"
   # The same head twice in a row is one round. Two pushes of it can run at once.
   record="$(printf '%s' "$result" | jq -c --arg ticket "$(basename "$DISPATCH_REVIEWS" .reviews)" --arg head "$sha" \
-    --argjson last "${last:-null}" --argjson fix_rounds "$fix_rounds" '
+    --argjson last "${last:-null}" --argjson fix_attempts "$fix_attempts" '
       {ticket: $ticket, time: (now | floor), head: $head, round: (if ($last.defects // 0) == 0 then 1
         elif $last.head == $head then $last.round else $last.round + 1 end)} + . |
-      .parks = (.defects > 0 and .round > $fix_rounds)')"
+      .parks = (.defects > 0 and .round > $fix_attempts)')"
   if [ -z "$record" ] || ! printf '%s\n' "$record" >> "$DISPATCH_REVIEWS"; then
     refuse "could not save the local review"
   fi
@@ -64,7 +64,7 @@ echo "dispatch: local review of $reviewed: $verdict, $defects DEFECT" >&2
 printf '%s' "$record" | jq -r '.findings[] | "- \(.severity) at \(.path):\(.line): \(.body)"' >&2
 [ "$defects" != 0 ] || exit 0
 [ "$parks" != true ] ||
-  refuse "a DEFECT is left after $fix_rounds fix rounds, so the engine parks the ticket." \
+  refuse "a DEFECT is left after $fix_attempts fix attempts, so the engine parks the ticket." \
     "End with DISPATCH_RESULT: parked review-cap"
 refuse "the local review found a DEFECT. Fix the findings, commit and push again." \
-  "This is fix round $round of $fix_rounds."
+  "This is fix attempt $round of $fix_attempts."

@@ -108,7 +108,7 @@ the subscription, also if the CI pays for its own with API credits.
   printed too, but do not stop the push.
 - The third reviewed commit in a row with a DEFECT parks the ticket as `review-cap`. The engine does so when the session
   ends, whatever it reports, and `dispatch.log` has the places of the DEFECTs. A push that passes gives the ticket its 2
-  fix rounds again.
+  fix attempts again.
 - If a DEFECT is wrong, the session says so in a commit message. The review reads the commits, and also the title and the
   description of the open pull request.
 - A review that does not finish refuses the push too, but is not a round. This happens if GitHub or Claude does not answer,

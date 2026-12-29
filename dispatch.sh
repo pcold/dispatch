@@ -904,7 +904,7 @@ finish_job() { # <ticket> [why the engine stopped it]
   sset "$t" exit_code "${code:-unknown}"
   sset "$t" result "$result"
   block="$(rule_block "$result")"
-  # local-review.sh decides when the fix rounds are used up. That counts, whatever the session reported.
+  # local-review.sh decides when the fix attempts are used up. That counts, whatever the session reported.
   defects="$(tail -n 1 "$STATE/$t.reviews" 2>/dev/null | jq -r 'select(.parks) |
     [.findings[] | select(.severity == "DEFECT") | "\(.path):\(.line)"] | join(", ") | gsub("[[:cntrl:]]"; " ")')"
   if [ -n "$defects" ]; then
@@ -1152,7 +1152,7 @@ cleanup() { # <ticket>; removes the worktree and forgets the ticket, never disca
   rm -rf "${DISPATCH_HOME:?}/push-guard/${t:?}"
   withdraw_ready "$t"
   if [ -f "$STATE/$t.reviews" ]; then
-    # Kept outside the state, to compare it with findings.jsonl. If the ticket is queued again, it gets all its fix rounds.
+    # Kept outside the state, to compare it with findings.jsonl. If the ticket is queued again, it gets all its fix attempts.
     cat "$STATE/$t.reviews" >> "$DISPATCH_HOME/local-reviews.jsonl" && rm -f "${STATE:?}/$t.reviews"
   fi
   rm -f "${STATE:?}/${t:?}.state" "${STATE:?}/$t.round"
