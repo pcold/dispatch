@@ -344,8 +344,8 @@ Reviews and CI runs cost money, also on runners of your own. So each ticket has 
   counts. Conflict rounds do not count either.
 - `CI_CAP` is the number of pushes from the sessions of the ticket, because a push starts one CI run. This includes the
   pushes of conflict rounds and those before the pull request is open. A git hook counts them. Another try to push the
-  same head does not count again. A push that the remote rejects counts, but one that a hook refuses does not. The engine does not see CI jobs that somebody
-  starts again, or a push with `--no-verify`.
+  same head does not count again. A push that the remote rejects counts, but one that a hook refuses does not. The
+  engine does not see CI jobs that somebody starts again, or a push with `--no-verify`.
 
 A ticket may use its caps fully. It is parked as `review-cap` when it needs more:
 
@@ -355,8 +355,9 @@ A ticket may use its caps fully. It is parked as `review-cap` when it needs more
 - The session itself reports `parked review-cap`, for example because of a limit in your prompt.
 
 The engine then makes the pull request a draft and escalates once, with `NOTIFY_CMD parked <ticket> <reason>` and the
-webhook event `parked`. If the engine cannot change it to a draft or save the event, the next pass tries again. To go on, raise the cap if
-you want, and then follow the last item under [Parked tickets](#parked-tickets). `cleanup` sets both counts to zero.
+webhook event `parked`. The reason can contain text from the session, so treat it as untrusted. If the engine cannot
+change it to a draft or save the event, the next pass tries again. To go on, raise the cap if you want, and then follow
+the last item under [Parked tickets](#parked-tickets). `cleanup` sets both counts to zero.
 
 A review and a fix within one session is no fix round of the engine. `CI_CAP` limits these, because each needs a push.
 

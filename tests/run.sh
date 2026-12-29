@@ -2243,7 +2243,7 @@ test_ci_cap_stops_pushes_and_parks() {
   eq "$(state 1 status) $(state 1 reason)" "running could not park it yet; see dispatch.log"
   rm "${STUB:?}/flip-down"; dispatch once
   eq "$(cat "$STUB/flips")" "7 draft=true"
-  parked_once "the session reported: "
+  parked_once "a push was refused because of CI_CAP=1; the session reported: "
   started 1 || fail "resumed a session that cannot push"
   # A person decides to go on, which gives the ticket all its pushes again.
   dispatch cleanup 1 > /dev/null; echo 1 >> "$T/d/queue.txt"; echo '[]' > "$STUB/prs.json"

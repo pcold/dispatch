@@ -1072,6 +1072,7 @@ finish_job() { # <ticket> [why the engine stopped it]
   sset "$t" result "$result"
   block="$(rule_block "$result")"
   detail="the session reported: $result"
+  [ ! -e "$DISPATCH_HOME/push-guard/$t/refused" ] || detail="a push was refused because of CI_CAP=$CI_CAP; $detail"
   # local-review.sh decides when the fix attempts are used up. That counts, whatever the session reported.
   defects="$(tail -n 1 "$STATE/$t.reviews" 2>/dev/null | jq -r 'select(.parks) |
     [.findings[] | select(.severity == "DEFECT") | "\(.path):\(.line)"] | join(", ") | gsub("[[:cntrl:]]"; " ")')"
