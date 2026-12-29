@@ -91,13 +91,15 @@ const args = Object.entries(flags).flatMap(([name, value]) => [
   `--${name}`,
   ...(value === null ? [] : [String(value)]),
 ]);
+// job.sh lets a command of the session run for 30 minutes. A push that is stopped there would leave no message.
+const minutes = Math.min(Number(required(environment, 'TIMEOUT_MINUTES')), 28);
 const { stdout, error } = spawnSync('claude', ['-p', ...args], {
   cwd: tree,
   input: reviewPrompt(environment),
   encoding: 'utf8',
   stdio: ['pipe', 'pipe', 'inherit'],
   maxBuffer: Infinity,
-  timeout: Number(required(environment, 'TIMEOUT_MINUTES')) * 60_000,
+  timeout: minutes * 60_000,
   killSignal: 'SIGKILL',
 });
 if (error) throw error;

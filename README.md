@@ -9,7 +9,7 @@ The engine contains no project settings. Each project keeps a config file and a 
 
 - bash 3.2 or later (macOS or Linux), `git` 2.31 or later, `jq`, `perl`, and `gh` logged in to the project's repository.
 - The [skill that sessions start in](#mode). The engine does not ship it.
-- For the [local review](#local-review) and the [tests](#tests) only: Node.js 22.18 or later.
+- For the [local review](#local-review) and the [tests](#tests) only: Node.js 22.18 or later, and `git` 2.32 or later.
 - `claude` logged in with a Claude subscription. The engine removes `ANTHROPIC_API_KEY` and the other
   API and cloud billing variables before it starts a session. It cannot see an `apiKeyHelper` or an `env`
   block in Claude settings files, so do not set API credentials there.
@@ -114,8 +114,8 @@ the subscription, also if the CI pays for its own with API credits.
   expressions such as `${{ vars.MODEL }}`.
 - Each commit is reviewed once. If a push fails after its review, for example because an SSH connection was closed
   meanwhile, the next push of the same commit needs no new review.
-- A review can take as long as `timeout-minutes` of the workflow, by default 25 minutes, without any output of the session.
-  Keep `STALL_TIMEOUT` above that. It also counts for `PROGRESS_TIMEOUT` and `JOB_BUDGET`, so raise them if a ticket needs
+- A review can take as long as `timeout-minutes` of the workflow, by default 25 minutes and at most 28, without any output
+  of the session. Keep `STALL_TIMEOUT` above that. It also counts for `PROGRESS_TIMEOUT` and `JOB_BUDGET`, so raise them if a ticket needs
   more rounds. The engine raises the limit for one command of a session to 30 minutes.
 - `REPO_DIR` must be a full clone, neither shallow nor partial.
 - `git push --no-verify` skips the review. If the session then reports a head that has not passed, although the ticket has
