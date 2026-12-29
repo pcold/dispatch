@@ -104,15 +104,18 @@ mark_stuck() { # <ticket> <reason>
   fi
 }
 rule_block() { # <result>; prints the reason to park the ticket, or nothing if no rule blocks it
-  local ticket rule='review-cap|size-limit|nit-hold|awaiting-human|blocked-by:[[:space:]]*([A-Za-z0-9-]*)'
-  rule="^(parked|stuck)[[:space:]]+($rule)([^A-Za-z0-9-]|\$)"
-  if [[ "$1" =~ $rule ]]; then
-    case "${BASH_REMATCH[2]}" in blocked-by:*) ;; *) echo "${BASH_REMATCH[2]}"; return ;; esac
-    ticket="$(norm_ticket "${BASH_REMATCH[3]}")"
-    if [ -n "$ticket" ]; then echo "blocked-by:$ticket"; else echo awaiting-human; fi
-  elif [[ "$1" =~ ^parked([[:space:]]|$) ]]; then
-    echo awaiting-human # a rule that the engine cannot name still blocks the next attempt
+  local result ticket rule='review-cap|size-limit|nit-hold|awaiting-human|blocked-by:[[:space:]]*([a-z0-9]+-[0-9]+)'
+  result="$(printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+  # A reason must end as a word does, so that "size-limit.txt" is not one.
+  rule="^(parked|stuck)[[:space:]:.]+($rule)[.]?([[:space:],;:]|\$)"
+  if [[ "$result" =~ $rule ]]; then
+    ticket="${BASH_REMATCH[3]}"
+    if [ -z "$ticket" ]; then echo "${BASH_REMATCH[2]}"; return; fi
+    ticket="$(norm_ticket "$ticket")"
+    if [ -n "$ticket" ]; then echo "blocked-by:$ticket"; return; fi
   fi
+  # A rule that the engine cannot name still blocks the next attempt.
+  if [[ "$result" =~ ^parked([^a-z0-9]|$) ]]; then echo awaiting-human; fi
 }
 process_matches() { # <pid> <text>; checks the command line because the OS reuses pids
   [ -n "$1" ] || return 1

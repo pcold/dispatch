@@ -505,7 +505,7 @@ test_session_survives_an_attempt_that_fails_early() {
   has "$STUB/calls/ABC-1/args" --session-id
   [ "$(state 1 session)" != "$session" ] || fail "reused a session that Claude no longer has"
 }
-parks() { # <reason> <final message>; the ticket parks, and nothing launches it again
+parks() { # <reason> <final message> [exit code]; the ticket parks, and nothing launches it again
   local loop
   queue 1
   dispatch once; eventually started 1
@@ -545,6 +545,22 @@ test_block_is_classified() {
     "parked size-limit,parked blocked-by:ABC-9,parked awaiting-human,parked awaiting-human,"
   eq "$(state 4 result)" "parked for a reason of its own"
   eq "$(state 5 status) $(state 5 reason)" "stuck size-limits.txt is missing"
+}
+test_block_is_classified_despite_its_punctuation() {
+  config MAX_JOBS=5
+  queue 1 2 3 4 5
+  dispatch once; eventually started 5
+  finish 1 0 "DISPATCH_RESULT: Parked: review-cap."
+  finish 2 0 "DISPATCH_RESULT: parked: something else"
+  finish 3 0 "DISPATCH_RESULT: stuck size-limit.txt is missing"
+  finish 4 0 "DISPATCH_RESULT: stuck blocked-by: 3 failing tests"
+  finish 5 0 "DISPATCH_RESULT: stuck blocked-by: network outage"
+  dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
+  eq "$(state 2 status) $(state 2 reason)" "parked awaiting-human"
+  eq "$(state 3 status) $(state 3 reason)" "stuck size-limit.txt is missing"
+  eq "$(state 4 status) $(state 4 reason)" "stuck blocked-by: 3 failing tests"
+  eq "$(state 5 status) $(state 5 reason)" "stuck blocked-by: network outage"
 }
 test_stalls_are_resumed_until_a_rule_blocks() {
   config STALL_TIMEOUT=100

@@ -109,9 +109,10 @@ its state file is exactly one of these:
 | `blocked-by:ABC-10` | Another ticket must be finished first. |
 
 - The engine does not check these rules. It tells the session about the reasons, and your prompt says when they apply.
-- `DISPATCH_RESULT: stuck <reason>` also parks the ticket if it starts with one of these reasons. Other text after
-  `stuck` makes it `stuck`.
-- After `parked`, any other text counts as `awaiting-human`. So does a `blocked-by:` without a ticket of `LINEAR_TEAM`.
+- `DISPATCH_RESULT: stuck <reason>` also parks the ticket if the text after `stuck` starts with one of these reasons.
+  With any other text, the ticket is `stuck`.
+- After `parked`, any other text counts as `awaiting-human`.
+- `blocked-by:` needs the full ID of a ticket of `LINEAR_TEAM`. Without one, it counts as other text.
   `result` in the state file keeps what the session reported.
 - The queue, a resume and a restart of `run` all refuse a parked ticket, also after its blocker is `done`. A queue line
   for it is dropped, and `dispatch.log` says why.
