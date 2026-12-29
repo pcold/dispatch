@@ -5,7 +5,7 @@
 # diff has changed since. "interrogate" is a review by several models, which counts as one and needs a high-risk diff.
 # Exit code 0: reviewed. 1: failed, which does not count as a review. 3: refused.
 set -u
-kind="${1:-review}" n=0 result="" globs=()
+kind="${1:-review}" n=0 result="" risky="" globs=()
 guard="${DISPATCH_PUSH_GUARD:?local-review.sh runs only in a dispatched session}"
 engine="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [ -n "${DISPATCH_REVIEW_CONTRACT:-}" ] || { echo "dispatch: the engine was updated while it ran. Restart the dispatcher." >&2; exit 1; }
@@ -42,8 +42,8 @@ fi
 if [ "$kind" = interrogate ]; then
   read -ra globs <<< "$DISPATCH_HIGH_RISK_PATHS"
   # Without a pathspec, git would list every file.
-  [ "${#globs[@]}" -gt 0 ] && [ -n "$(git diff --name-only "$range" -- "${globs[@]/#/:(glob)}")" ] ||
-    refuse "the diff is not high-risk, because it changes nothing in HIGH_RISK_PATHS"
+  [ "${#globs[@]}" = 0 ] || risky="$(git diff --name-only "$range" -- "${globs[@]/#/:(glob)}")"
+  [ -n "$risky" ] || refuse "the diff is not high-risk, because it changes nothing in HIGH_RISK_PATHS"
   options=(--permission-mode "$DISPATCH_PERMISSION_MODE") # it proves its findings with runs
 else
   options=(--permission-mode default) # without a person to ask, this refuses everything except reading

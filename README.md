@@ -331,7 +331,9 @@ your prompt says whether they must review. The script enforces these limits:
   `FINDING_LABELS` says what blocks, but a `NIT` never counts here, even if it is in the list.
 - A third one before the same push never runs.
 - `local-review.sh interrogate` runs the skill `/interrogate`, a review by several models. It counts as one review. It runs
-  only if the diff changes a file that matches `HIGH_RISK_PATHS`, and it has the `PERMISSION_MODE` of the session.
+  only if the diff changes a file that matches `HIGH_RISK_PATHS`, and it has the `PERMISSION_MODE` of the session. The
+  skill is in the same `pstack` plugin as the default [mode](#mode). The engine does not check that it is installed, and
+  without it you can get a review by only one model.
 
 `dispatch.log` has each review and each refusal with its reason. A review that fails, reports no result, or takes longer
 than 25 minutes does not count. Uncommitted changes to tracked files stop a review before it starts. The script cannot

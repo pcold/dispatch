@@ -1054,8 +1054,11 @@ finish_job() { # <ticket> [why the engine stopped it]
     log "$t: done: $result"
   elif [ -n "$block" ]; then
     # Another attempt would fail the same way, so this uses no resume. If a step fails, the next pass comes here again.
-    [ "$block" != review-cap ] || draft_before "$t" parking "$block" || return 0
-    park "$t" "$block" "the session reported: $result" || return 0
+    if ! { [ "$block" != review-cap ] || draft_before "$t" parking "$block"; } ||
+      ! park "$t" "$block" "the session reported: $result"; then
+      because "$t" "could not park it yet; see dispatch.log"
+      return 0
+    fi
   elif [ "${result#stuck }" != "$result" ]; then
     mark_stuck "$t" "${result#stuck }"
   else

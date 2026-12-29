@@ -18,7 +18,8 @@ setup() {
   export STUB="$T/stub" HOME="$T/home" PATH="$ROOT/tests/stubs:$PATH"
   export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com
   export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
-  unset GIT_CONFIG_COUNT DISPATCH_GIT_CONFIG_COUNT DISPATCH_PUSH_GUARD LINEAR_API_KEY DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET
+  # The tests can run in a dispatched session, which has settings of its own engine.
+  unset GIT_CONFIG_COUNT LINEAR_API_KEY "${!DISPATCH_@}"
   mkdir -p "$STUB/release" "$STUB/linear" "$HOME" "$T/d/tickets"
   printf '%s\n' usage example-plugin:poteto-mode my-mode > "$STUB/commands"
   printf '#!/bin/sh\necho "$@" >> "%s/notified"\n' "$T" > "$T/notify"
@@ -1967,7 +1968,7 @@ test_ci_cap_stops_pushes_and_parks() {
   # The session gives no result. A resume could not push either.
   open_pr; touch "$STUB/flip-down"
   finish 1 0 ""; dispatch once
-  eq "$(state 1 status)" running
+  eq "$(state 1 status) $(state 1 reason)" "running could not park it yet; see dispatch.log"
   rm "${STUB:?}/flip-down"; dispatch once
   eq "$(cat "$STUB/flips")" "7 draft=true"
   parked_once "the session reported: "
