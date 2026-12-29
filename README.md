@@ -287,8 +287,8 @@ Reviews and CI runs cost money, also on runners of your own. So each ticket has 
   counts. Conflict rounds do not count either.
 - `CI_CAP` is the number of pushes from the sessions of the ticket, because a push starts one CI run. This includes the
   pushes of conflict rounds and those before the pull request is open. A git hook counts them. Another try to push the
-  same head does not count again. The engine does not see CI jobs that somebody starts again, or a push with
-  `--no-verify`.
+  same head does not count again, but a push that the remote rejects counts. The engine does not see CI jobs that somebody
+  starts again, or a push with `--no-verify`.
 
 A ticket may use its caps fully. It is parked as `review-cap` when it needs more:
 
@@ -297,7 +297,7 @@ A ticket may use its caps fully. It is parked as `review-cap` when it needs more
 - The session itself reports `parked review-cap`, for example because of a limit in your prompt.
 
 The engine then makes the pull request a draft and escalates once, with `NOTIFY_CMD parked <ticket> <reason>` and the
-webhook event `parked`. If the change to a draft fails, the next pass tries all of this again. To go on, raise the cap if
+webhook event `parked`. If the engine cannot change it to a draft or save the event, the next pass tries again. To go on, raise the cap if
 you want, and then follow the last item under [Parked tickets](#parked-tickets). `cleanup` sets both counts to zero.
 
 A review and a fix within one session is no fix round of the engine. `CI_CAP` limits these, because each needs a push.
@@ -515,7 +515,7 @@ or `FINDINGS_GATE`. Without the key, or if Linear does not answer, only a merged
 - `events/` has the webhook events, `.json` until they are sent and `.sent` after that. Keep the `.sent` files,
   because they prevent a second delivery.
 - `push-guard/ABC-12/` has the git hooks and the git config for the ticket's sessions, which each launch restores. It also
-  has `pushes`, `refused` and `reviews`, the counts for the [caps](#caps) and the [local reviews](#local-reviews).
+  has `pushes`, `refused`, `reviews` and `review.lock`, for the [caps](#caps) and the [local reviews](#local-reviews).
   `cleanup` removes all of it.
 - `dispatch.log` has launches, results and errors. Each start logs the checksum of `dispatch.sh`.
 

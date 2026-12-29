@@ -8,6 +8,7 @@ set -u
 kind="${1:-review}" n=0 result="" globs=()
 guard="${DISPATCH_PUSH_GUARD:?local-review.sh runs only in a dispatched session}"
 engine="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+[ -n "${DISPATCH_REVIEW_CONTRACT:-}" ] || { echo "dispatch: the engine was updated while it ran. Restart the dispatcher." >&2; exit 1; }
 case "$kind" in review | interrogate) ;; *) echo "usage: local-review.sh [interrogate]" >&2; exit 1 ;; esac
 # Only one at a time, so that two cannot both be the first. The lock also stops the review when the job ends.
 if [ "${DISPATCH_REVIEW_LOCK:-}" != "$guard/review.lock" ]; then
@@ -67,7 +68,13 @@ END
 # shellcheck source=/dev/null
 . "$engine/subscription-only.sh" || failed "subscription-only.sh is missing"
 log "local review $((n + 1)) before this push ($kind)"
-out="$(prompt | perl -e 'alarm shift; exec @ARGV' 1500 claude -p --model opus "${options[@]}")" ||
+# At the time limit, what the review started must end too.
+# shellcheck disable=SC2016
+out="$(prompt | perl -e 'my ($limit, $kill_tree) = splice(@ARGV, 0, 2); my $pid = fork // exit 126;
+  if (!$pid) { exec @ARGV or exit 127 }
+  $SIG{ALRM} = sub { system($kill_tree, $pid); exit 124 };
+  alarm $limit; waitpid $pid, 0; exit($? & 127 ? 125 : $? >> 8)' 1500 "$engine/kill-tree.sh" \
+  claude -p --model opus "${options[@]}")" ||
   failed "claude ended with exit code $?"
 result="$(printf '%s\n' "$out" | sed -nE 's/^[*`]*LOCAL_REVIEW: *([a-z]+).*/\1/p' | tail -n 1)"
 case "$result" in blocking | clean) ;; *) failed "it reported no result" ;; esac

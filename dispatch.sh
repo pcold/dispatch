@@ -190,17 +190,19 @@ mark_merged() { # <ticket> <pr> <sha> <reason>; fails if the event is not saved,
 mark_stuck() { # <ticket> <reason>
   sset "$1" reason "$2"
   set_status "$1" stuck
-  escalate stuck "$1" "$2"
+  queue_event stuck "$1" "" "" "$2" "$(date +%s)-$$" # each time is an event of its own
   log "$1: stuck: $2"
+  notify stuck "$1" "$2"
 }
-park() { # <ticket> <rule> <detail>; the status never starts again, so this escalates only once
+park() { # <ticket> <rule> <detail>; fails if the event is not saved, so that the next pass tries again
+  # An attempt can park the ticket only once, so its number keeps a second try from sending the event again.
+  [ "$2" != review-cap ] || queue_event parked "$1" "" "" "$2: $3" "$(sget "$1" attempt)" || return 1
   sset "$1" reason "$2"
   set_status "$1" parked
   log "$1: parked: $2; $3"
-  [ "$2" != review-cap ] || escalate parked "$1" "$2: $3"
+  [ "$2" != review-cap ] || notify parked "$1" "$2: $3"
 }
-escalate() { # <event> <ticket> <reason>
-  queue_event "$1" "$2" "" "" "$3" "$(date +%s)-$$" # each time is an event of its own
+notify() { # <event> <ticket> <reason>
   # In the background, so that a slow command cannot stop the loop.
   if [ -n "$NOTIFY_CMD" ]; then
     nohup "$NOTIFY_CMD" "$1" "$2" "$3" < /dev/null >> "$DISPATCH_HOME/dispatch.log" 2>&1 3<&- &
@@ -674,7 +676,7 @@ check_pr() { # <ticket>; its session reported a ready pull request
   withdraw_ready "$t"
   case "$action" in
     round | conflict) start_round "$t" "$action" "$sha" "$info" "$reason" ;;
-    park) park "$t" review-cap "$reason" ;;
+    park) park "$t" review-cap "$reason" || because "$t" "$reason" ;;
     *) because "$t" "$reason" ;;
   esac
 }
@@ -946,9 +948,9 @@ finish_job() { # <ticket> [why the engine stopped it]
     set_status "$t" "done"
     log "$t: done: $result"
   elif [ -n "$block" ]; then
-    # Another attempt would fail the same way, so this uses no resume. If the draft fails, the next pass comes here again.
+    # Another attempt would fail the same way, so this uses no resume. If a step fails, the next pass comes here again.
     [ "$block" != review-cap ] || draft_before "$t" parking "$block" || return 0
-    park "$t" "$block" "the session reported: $result"
+    park "$t" "$block" "the session reported: $result" || return 0
   elif [ "${result#stuck }" != "$result" ]; then
     mark_stuck "$t" "${result#stuck }"
   else

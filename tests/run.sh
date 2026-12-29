@@ -1932,6 +1932,9 @@ test_review_cap_parks_instead_of_another_round() {
   checked "$defect" in_review "could not make PR #7 a draft to park the ticket; see dispatch.log" ""
   [ ! -e "$T/notified" ] || fail "escalated before it was parked"
   rm "${STUB:?}/flip-down"
+  mkdir "$T/d/events/ABC-1-parked-1.tmp" # so that the event cannot be saved
+  checked "$defect" in_review "$reason" "7 draft=true"
+  rmdir "$T/d/events/ABC-1-parked-1.tmp"
   checked "$defect" parked review-cap "7 draft=true"
   parked_once "$reason"
   started 1 || fail "started a round over the cap"
@@ -2001,11 +2004,12 @@ test_project_hook_that_refuses_uses_no_push() {
   rm "$T/deny"; commit two
   session_git push -q origin HEAD || fail "counted a push that the project refused"
 }
-local_review() { # <exit code> [interrogate]; as the session of ABC-1 runs it
-  (
-    while IFS= read -r line; do export "${line?}"; done < "$STUB/calls/ABC-1/git-env"
-    cd "$T/wt/abc-1" && ANTHROPIC_API_KEY=x "$BASH" "$ROOT/local-review.sh" "${@:2}" > "$T/out" 2> "$T/err"
-  )
+run_review() ( # [interrogate]; as the session of ABC-1 does it
+  while IFS= read -r line; do export "${line?}"; done < "$STUB/calls/ABC-1/git-env"
+  cd "$T/wt/abc-1" && ANTHROPIC_API_KEY=x "$BASH" "$ROOT/local-review.sh" "$@" > "$T/out" 2> "$T/err"
+)
+local_review() { # <exit code> [interrogate]
+  run_review "${@:2}"
   eq "$? $(cat "$T/err")" "$1 $(cat "$T/err")"
 }
 finds() { printf 'a.sh:1 **%s** It is wrong.\n\nLOCAL_REVIEW: %s\n' "$1" "$2" > "$STUB/review"; }
@@ -2104,12 +2108,27 @@ test_failed_local_review_does_not_count() {
   git -C "$T/wt/abc-1" checkout -q a.sh; local_review 0
   eq "$(wc -l < "$T/d/push-guard/ABC-1/reviews" | tr -d ' ')" 1
 }
+test_local_review_ends_with_all_its_processes_at_the_time_limit() {
+  config "HIGH_RISK_PATHS=a.sh"
+  review_session
+  finds NIT clean
+  printf '%s\n' "echo \$\$ > '$T/build-pid'" "sleep 60; :" > "$STUB/review-build"
+  echo 2 > "$STUB/limit"; local_review 1 interrogate
+  has "$T/err" "claude ended with exit code 124"
+  eventually gone "$(cat "$T/build-pid")"
+  [ ! -e "$T/d/push-guard/ABC-1/reviews" ] || fail "counted a review without a result"
+}
+test_local_review_needs_the_settings_of_the_engine() {
+  ! DISPATCH_PUSH_GUARD="$T" "$BASH" "$ROOT/local-review.sh" 2> "$T/err" || fail "ran without settings"
+  has "$T/err" "Restart the dispatcher"
+}
 test_two_local_reviews_at_once_are_not_both_the_first() {
   review_session
   finds NIT clean
-  (local_review 0) & (local_review 3) &
+  run_review & run_review &
   wait
   eq "$(reviews)" 1
+  has "$T/d/dispatch.log" "ABC-1: refused a local review (review): the first one before this push found nothing that blocks"
 }
 test_nits_alone_are_closed_without_a_round() {
   local nits='.threads = [found("NIT"), (found("NIT") | .last.nodes[0] = by("owner"; "🤖 dispatch: No change: it is the style here.")), (found("NIT") | .isResolved = true)] | .comments = [outside]'
