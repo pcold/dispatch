@@ -18,7 +18,7 @@ setup() {
   export STUB="$T/stub" HOME="$T/home" PATH="$ROOT/tests/stubs:$PATH"
   export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com
   export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
-  unset GIT_CONFIG_COUNT DISPATCH_GIT_CONFIG_COUNT DISPATCH_PUSH_GUARD LINEAR_API_KEY DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET
+  unset GIT_CONFIG_COUNT DISPATCH_GIT_CONFIG_COUNT DISPATCH_PUSH_GUARD DISPATCH_LOCAL_REVIEW BASH_MAX_TIMEOUT_MS LINEAR_API_KEY DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET
   mkdir -p "$STUB/release" "$STUB/linear" "$HOME" "$T/d/tickets"
   printf '%s\n' usage example-plugin:poteto-mode my-mode > "$STUB/commands"
   printf '#!/bin/sh\necho "$@" >> "%s/notified"\n' "$T" > "$T/notify"
@@ -247,6 +247,124 @@ test_max_jobs() {
   eq "$(state 3 status)" ""
   finish 1; dispatch once; eventually started 3
   eq "$(state 1 status) $(state 2 status) $(state 3 status)" "done running running"
+}
+dispatch2() { "$BASH" "$ROOT/dispatch.sh" "$T/config2.sh" "$@"; }
+two_instances() { # <slots> <number...>; "dispatch" and "dispatch2" share the slots, and the second one gets these tickets
+  local n
+  config MAX_JOBS=3 "SLOT_DIR='$T/slots'" "MACHINE_MAX_JOBS=$1"
+  sed -e "s|$T/d\"|$T/d2\"|" -e "s|$T/wt|$T/wt2|" "$T/config.sh" > "$T/config2.sh"
+  mkdir -p "$T/d2/tickets"
+  for n in "${@:2}"; do echo "Fix: the Thing #$n" > "$T/d2/tickets/ABC-$n.md"; echo "$n" >> "$T/d2/queue.txt"; done
+}
+both_start() { # <number>; one pass of each instance at the same time, true if that many sessions have started so far
+  local first
+  dispatch once & first="$!"
+  dispatch2 once; wait "$first"
+  started "$1"
+}
+running() { cat "$T"/d*/state/ABC-*.state | grep -c '^status=running$'; }
+test_instances_share_the_slots_of_the_machine() {
+  local job n
+  two_instances 3 4 5
+  queue 1 2 3
+  eventually both_start 3
+  both_start 3; sleep 0.5; both_start 3 || fail "started a job without a free slot"
+  eq "$(running)" 3
+  dispatch status > "$T/out"; dispatch2 status >> "$T/out"
+  has "$T/out" "waits for a free slot in SLOT_DIR"
+  # The end of one job makes room for exactly one more.
+  n="$(head -n 1 "$STUB/order")"
+  job="$(cat "$T"/d*/state/"$n.state" | sed -n 's/^pid=//p')"
+  release "${n#ABC-}"; eventually gone "$job"
+  eventually both_start 4
+  both_start 4; sleep 0.5; both_start 4 || fail "started a job without a free slot"
+  eq "$(running)" 3
+}
+test_slot_is_free_when_the_job_ends() {
+  two_instances 1 2
+  queue 1
+  dispatch once; eventually started 1
+  dispatch2 once; dispatch2 once
+  eq "$(running) $(cat "$T/d2/queue.txt")" "1 2"
+  [ ! -e "$T/wt2/abc-2" ] || fail "prepared a worktree without a free slot"
+  finish 1; eventually gone "$(state 1 pid)"
+  # The first instance has not collected the result, and does not have to.
+  dispatch2 once; eventually started 2
+  eq "$(tail -n 1 "$STUB/order")" ABC-2
+}
+test_slot_of_a_killed_job_is_reclaimed() {
+  local session
+  two_instances 1 2
+  queue 1
+  dispatch once; eventually started 1; eventually test -s "$(state 1 log)"
+  dispatch hold 1
+  session="$(claude_pid 1)"
+  kill -9 "$(state 1 pid)"; eventually gone "$(state 1 pid)"
+  dispatch2 once
+  eq "$(running) $(cat "$T/d2/queue.txt")" "1 2" # not started next to the session that outlived its job
+  kill -9 "$session"; eventually gone "$session"
+  dispatch2 once; eventually started 2
+}
+resume_in_another_slot() { # ABC-2 ran in the second of two slots, and its resume takes the first one
+  queue 1 2
+  dispatch once; eventually started 2
+  finish 1; finish 2 0 ""
+  eventually gone "$(state 1 pid)"; eventually gone "$(state 2 pid)"
+  dispatch once; eventually started 3
+}
+test_leftover_session_uses_only_one_slot() {
+  local session
+  two_instances 2 3 4
+  resume_in_another_slot
+  session="$(claude_pid 2)"
+  kill -9 "$(state 2 pid)"; eventually gone "$(state 2 pid)"
+  ! gone "$session" || fail "the session has ended with its job"
+  dispatch2 once; eventually started 4
+  eq "$(running) $(cat "$T/d2/queue.txt")" "2 4"
+  kill -9 "$session"; eventually gone "$session"
+  dispatch2 once; eventually started 5
+}
+test_resume_in_another_slot_leaves_the_old_one_free() {
+  config 'MODE=""' # so the session id is the last argument of job.sh that is not empty, and ps on Linux ends with it
+  two_instances 2 3
+  resume_in_another_slot
+  dispatch2 once; eventually started 4
+  eq "$(running)" 2
+}
+test_max_jobs_applies_below_the_slots() {
+  two_instances 3 4 5
+  config MAX_JOBS=1
+  queue 1 2
+  dispatch once; dispatch once; eventually started 1
+  eq "$(cat "$T/d/queue.txt")" 2
+  dispatch2 once; eventually started 3
+}
+test_daemon_does_not_keep_the_slot() {
+  local daemon
+  two_instances 1 2
+  echo 'echo "$$" > "'"$T"'/daemon.session"; exec sleep 300' > "$STUB/build"
+  # Git runs this hook when the engine adds the worktree.
+  printf '#!/bin/sh\nsleep 300 > /dev/null 2>&1 &\necho "$!" > "%s/daemon.git"\n' "$T" > "$T/repo/.git/hooks/post-checkout"
+  chmod +x "$T/repo/.git/hooks/post-checkout"
+  queue 1
+  dispatch once; eventually test -s "$T/daemon.session"
+  rm "${STUB:?}/build" "$T/repo/.git/hooks/post-checkout"
+  finish 1; eventually gone "$(state 1 pid)"
+  for daemon in session git; do
+    ! gone "$(cat "$T/daemon.$daemon")" || fail "the daemon of the $daemon has ended"
+  done
+  dispatch2 once; eventually started 2
+  kill "$(cat "$T/daemon.session")" "$(cat "$T/daemon.git")"
+}
+test_running_loop_does_not_keep_a_slot() {
+  two_instances 1 2
+  queue 1 3
+  rm "$T/d/tickets/ABC-1.md" # so it gets no session
+  start_loop; eventually started 1
+  eq "$(state 1 status) $(cat "$STUB/order")" "stuck ABC-3"
+  release 3; eventually grep -q '^status=done' "$T/d/state/ABC-3.state"
+  dispatch2 once; eventually started 2
+  stop_loop
 }
 test_worktree_lifecycle() {
   queue 1
@@ -564,6 +682,14 @@ test_config_is_validated() {
     config "$key=5"
     dispatch status > /dev/null || fail "refused $key=5"
   done
+  config SLOT_DIR=slots
+  ! dispatch status 2> "$T/err" || fail "accepted a relative SLOT_DIR"
+  has "$T/err" "SLOT_DIR must be an absolute path"
+  config "SLOT_DIR='$T/slots'"
+  ! MACHINE_MAX_JOBS=3 dispatch status 2> "$T/err" || fail "accepted SLOT_DIR without MACHINE_MAX_JOBS"
+  has "$T/err" "MACHINE_MAX_JOBS must be a positive integer"
+  config MACHINE_MAX_JOBS=3
+  dispatch status > /dev/null || fail "refused MACHINE_MAX_JOBS=3"
   for value in my-mode "'/my-mode now'" "\$'/my-mode\\nmore'" /; do
     config "MODE=$value"
     ! dispatch status 2> "$T/err" || fail "accepted MODE=$value"
@@ -1097,6 +1223,7 @@ test_blocker_is_closed_in_linear() {
   done
   echo canceled > "$STUB/linear/ABC-12"
   touch "$STUB/linear-down"; stays_blocked "Linear is down"
+  has "$T/d/dispatch.log" "Linear refused a request with HTTP 500"
   rm "${STUB:?}/linear-down"
   (unset LINEAR_API_KEY; stays_blocked "no key") || exit 1
   dispatch once; eventually started 1
@@ -1562,6 +1689,271 @@ test_loop_of_an_older_engine_does_not_start_a_session() {
   has "$T/log.stderr" "Restart the dispatcher"
 }
 
+workflow() { # commits a review workflow to main, and serves a small copy of the shared review that it uses
+  local actions="$T/actions/claude-review"
+  mkdir -p "$actions/src"
+  git config --global "url.$T/actions.insteadOf" https://github.com/pcold/actions
+  cat > "$actions/action.yml" << 'END'
+name: Claude review
+inputs:
+  contract: { required: true, description: Path of the review contract }
+  instructions: { default: '', description: Text }
+  standard-model: { default: standard-model, description: Model ID }
+  high-risk-model: { default: risky-model, description: Model ID }
+  high-risk-paths:
+    description: Globs on a line each
+    default: |
+      **/auth/**
+      *.tf
+  max-turns: { default: '80', description: Turns }
+  timeout-minutes: { default: '25', description: Minutes }
+
+runs:
+  using: composite
+END
+  cat > "$actions/src/review.ts" << 'END'
+export const reviewPrompt = (e: NodeJS.ProcessEnv): string =>
+  `contract: ${e.CONTRACT}\nchanges: ${e.CHANGES_FILE}\npaths: ${e.HIGH_RISK_PATHS}\n${e.INSTRUCTIONS}`;
+export const reviewOptions = (e: NodeJS.ProcessEnv, model: string) => ({
+  model, maxTurns: Number(e.MAX_TURNS), effort: 'high', tools: ['Read', 'Grep'], allowedTools: ['Read', 'Grep'],
+  disallowedTools: ['Read(//proc/**)'], permissionMode: 'dontAsk', settingSources: [],
+  outputFormat: { schema: { type: 'object' } }, extraArgs: {},
+});
+export const prepareFindings = (findings: object[]) => findings;
+export const nitsBlockFrom = () => false;
+export const composeSummary = ({ findings }: { findings: { severity: string }[] }, head: string): string =>
+  `### Verdict: ${findings.some((f) => f.severity === 'DEFECT') ? 'BLOCK' : 'CLEAN'} at \`${head}\``;
+END
+  cat > "$actions/src/risk.ts" << 'END'
+import { execFileSync } from 'node:child_process';
+export const riskRulesFrom = (e: NodeJS.ProcessEnv) => e.HIGH_RISK_PATHS;
+export const highRiskReasons = (rules: string, base: string, head: string, cwd: string): string[] =>
+  execFileSync('git', ['diff', '--name-only', `${base}...${head}`], { cwd, encoding: 'utf8' }).split('\n').filter((f) => f.endsWith('.tf'));
+END
+  cat > "$actions/src/signIn.ts" << 'END'
+export const withInputs = ({ INPUTS }: { INPUTS: string }) =>
+  Object.fromEntries(Object.entries(JSON.parse(INPUTS)).map(([name, value]) => [name.toUpperCase().replaceAll('-', '_'), value]));
+export const required = (e: NodeJS.ProcessEnv, name: string): string => e[name] || (() => { throw new Error(`${name} is not set`); })();
+END
+  git -C "$T/actions" init -q -b main
+  git -C "$T/actions" add . && git -C "$T/actions" commit -q -m action
+  cat > "$T/repo/review.yml" << 'END'
+---
+"on": pull_request
+jobs:
+  inline: { runs-on: x }
+  status:
+    steps:
+    - run: x
+    uses: pcold/actions/.github/workflows/review-status.yml@main
+    with:
+      starting: true
+  review:
+    needs:
+    - status
+    with: # a comment
+      contract: docs/c#.md  # why
+  # A comment: with a colon
+      review-auth: sub
+      max-turns: '7' # fewer
+      standard-model: "the project's" # model
+      high-risk-model: 'it''s risky'
+      instructions: |
+        First line.
+
+          Second line.
+    uses: pcold/actions/.github/workflows/claude-review.yml@main
+  ready:
+    uses: pcold/actions/.github/workflows/mark-ready.yml@main
+    with:
+      contract: of-another-job
+END
+  mkdir "$T/repo/docs"; touch "$T/repo/docs/c#.md"
+  git -C "$T/repo" add review.yml docs && git -C "$T/repo" commit -q -m workflow && git -C "$T/repo" push -q origin main
+}
+reviewed_session() { # runs ABC-1 with the local review, and commits its first work
+  workflow
+  config LOCAL_REVIEW=review.yml
+  queue 1
+  dispatch once; eventually started 1
+  work first
+}
+work() { git -C "$T/wt/abc-1" commit -q --allow-empty -m "$1"; }
+finds() { # <severity...>; what the next local reviews find
+  jq -n '[$ARGS.positional[] | {path: "a.sh", line: 5, severity: ., body: "\(.) text"}]' --args "$@" > "$STUB/findings.json"
+}
+reviews() { wc -l 2> /dev/null < "$STUB/reviews" | tr -d ' ' | grep . || echo 0; }
+rounds() { jq -r '"\(.round) \(.verdict) \(.defects)"' "$T/d/state/ABC-1.reviews" | paste -s -d , -; }
+THING=dispatch/abc-1-fix-the-thing-1
+push_refused() { # <message>
+  local before; before="$(origin_ref "$THING")"
+  ! session_git push -q 2> "$T/err" || fail "the push was not refused"
+  has "$T/err" "$1"
+  eq "$(origin_ref "$THING")" "$before"
+}
+push_passes() {
+  session_git push -q 2> "$T/err" || fail "the push failed: $(cat "$T/err")"
+  eq "$(origin_ref "$THING")" "$(git -C "$T/wt/abc-1" rev-parse HEAD)"
+}
+test_local_review_blocks_every_push_with_a_defect() {
+  reviewed_session
+  has "$STUB/calls/ABC-1/stdin" "give the push command a timeout of 1800000 ms"
+  finds DEFECT NIT
+  push_refused "- DEFECT at a.sh:5: DEFECT text"
+  has "$T/err" "- NIT at a.sh:5: NIT text"
+  has "$T/err" "This is fix attempt 1 of 2."
+  # The same commit is not reviewed twice.
+  finds
+  push_refused "the local review found a DEFECT"
+  eq "$(reviews)" 1
+  work fixed; push_passes
+  # A later push is reviewed too, and gets all its fix attempts again.
+  finds DEFECT; work later
+  push_refused "This is fix attempt 1 of 2."
+  finds "NEEDS JUSTIFICATION" NIT; work fixed; push_passes
+  has "$T/err" "- NEEDS JUSTIFICATION at a.sh:5"
+  eq "$(rounds)" "1 BLOCK 1,2 CLEAN 0,1 BLOCK 1,2 CLEAN 0"
+  eq "$(reviews)" 4
+  # A push that deletes a branch or only sends a tag has nothing to review.
+  session_git push -q origin HEAD:refs/tags/x ":$THING" || fail "the push failed"
+  # The project's own hook comes first, and can refuse without paying for a review.
+  mkdir -p "$T/repo/.git/hooks"
+  printf '#!/bin/sh\necho "the project refuses" >&2\nexit 1\n' > "$T/repo/.git/hooks/pre-push"
+  chmod +x "$T/repo/.git/hooks/pre-push"
+  work more; push_refused "the project refuses"
+  eq "$(reviews)" 4
+}
+test_third_local_review_with_a_defect_parks() {
+  local third
+  reviewed_session
+  finds DEFECT DEFECT
+  push_refused "This is fix attempt 1 of 2."
+  work second; push_refused "This is fix attempt 2 of 2."
+  work third; push_refused "End with DISPATCH_RESULT: parked review-cap"
+  # Even a clean commit does not get out of it, and does not cost a review.
+  third="$(git -C "$T/wt/abc-1" rev-parse HEAD)"
+  finds; work fourth; push_refused "End with DISPATCH_RESULT: parked review-cap"
+  has "$T/err" "local review of $third: BLOCK"
+  grep -qx BASH_MAX_TIMEOUT_MS "$STUB/calls/ABC-1/env" || fail "the session cannot wait for a review"
+  eq "$(rounds) $(reviews)" "1 BLOCK 2,2 BLOCK 2,3 BLOCK 2 3"
+  # The engine parks the ticket, whatever the session says.
+  finish 1; dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
+  has "$T/d/dispatch.log" "ABC-1: the local review still finds DEFECTs, see state/ABC-1.reviews: a.sh:5, a.sh:5"
+  eq "$(jq -r '.findings[0].body' "$T/d/state/ABC-1.reviews" | sort -u)" "DEFECT text"
+  # The log outlives cleanup, and the rounds do not.
+  dispatch cleanup 1 > /dev/null
+  eq "$(jq -r .ticket "$T/d/local-reviews.jsonl" | paste -s -d , -)" "ABC-1,ABC-1,ABC-1"
+  echo 1 >> "$T/d/queue.txt"; dispatch once; eventually started 2
+  push_passes
+}
+test_local_review_that_does_not_finish_blocks() {
+  reviewed_session
+  push_refused "the local review did not finish"
+  [ ! -s "$T/d/state/ABC-1.reviews" ] || fail "counted a round"
+  finds
+  touch "$STUB/gh-down"; push_refused "the local review did not finish"; rm "$STUB/gh-down"
+  # An input that it cannot read must not be left out.
+  local form
+  for form in '${{ x }}' "'\${{ x }}'" 'two\n        lines' '\n        below' '|\n        ${{ x }}' '>-\n        folded' '[a]' '|\n          x\n        # y'; do
+    FORM="$form" perl -pe 's/docs.c#.md  # why/$ENV{FORM} =~ s{\\n}{\n}gr/e' "$T/repo/review.yml" > "$T/wt/abc-1/review.yml"
+    git -C "$T/wt/abc-1" commit -q -a -m broken
+    push_refused "cannot read"
+  done
+  # CI refuses a contract that is not there.
+  sed 's/docs.c#.md/moved.md/' "$T/repo/review.yml" > "$T/wt/abc-1/review.yml"
+  git -C "$T/wt/abc-1" add review.yml; work moved; push_refused "moved.md"
+  has "$T/err" "the local review did not finish"
+  # A review over its time limit, which is a third of a second here.
+  sed 's/max-turns: .*/timeout-minutes: 0.005/' "$T/repo/review.yml" > "$T/wt/abc-1/review.yml"
+  git -C "$T/wt/abc-1" add review.yml; work limited
+  touch "$STUB/slow-review"; push_refused ETIMEDOUT; rm "$STUB/slow-review"
+  has "$T/err" "the local review did not finish"
+  [ ! -s "$T/d/state/ABC-1.reviews" ] || fail "counted a round"
+  # A workflow with Windows line ends is a valid one.
+  perl -pe 's/\n/\r\n/' "$T/repo/review.yml" > "$T/wt/abc-1/review.yml"
+  git -C "$T/wt/abc-1" add review.yml; work repaired; push_passes
+}
+test_local_review_is_the_one_of_the_ci() {
+  export ANTHROPIC_API_KEY=x CLAUDE_CODE_USE_BEDROCK=1
+  reviewed_session
+  finds
+  echo '[{"title":"The title","body":"## Review"},{"title":"Of a fork","body":"","isCrossRepository":true}]' > "$STUB/prs.json"
+  # No git setting of the user or the clone changes what the review sees.
+  git config --global format.pretty oneline
+  git config --global color.ui always
+  git -C "$T/repo" config diff.noprefix true
+  git -C "$T/repo" config format.pretty oneline
+  export GIT_EXTERNAL_DIFF=false
+  touch "$T/wt/abc-1/committed"; git -C "$T/wt/abc-1" add committed; work "a subject
+
+a reason"
+  touch "$T/wt/abc-1/uncommitted"
+  push_passes
+  eq "$(paste -s -d ' ' "$STUB/review-files")" "committed docs review.yml"
+  eq "$(grep -v ^changes: "$STUB/review-stdin")" "contract: docs/c#.md
+paths: **/auth/**
+*.tf
+First line.
+
+  Second line."
+  eq "$(head -n 2 "$STUB/review-changes" | paste -s -d ' ' -)" "The title ## Review"
+  grep -qx "    a reason" "$STUB/review-changes" || fail "the review does not see the text of a commit"
+  grep -qx "diff --git a/committed b/committed" "$STUB/review-changes" || fail "the review does not see the diff"
+  ! grep -q "Of a fork" "$STUB/review-changes" || fail "read the pull request of a fork"
+  eq "$(paste -s -d ' ' "$STUB/review-args")" "-p --model the project's --max-turns 7 --effort high --tools Read,Grep --allowedTools Read,Grep --disallowedTools Read(//proc/**) --permission-mode dontAsk --setting-sources  --json-schema {\"type\":\"object\"} --output-format json --no-session-persistence --strict-mcp-config"
+  ! grep -E '^(ANTHROPIC_|CLAUDE_CODE_USE_)' "$STUB/review-env" || fail "billing variable reached the review"
+  # The attributes of the project count, as in CI, and so does an empty input.
+  echo '*.tf -diff' > "$T/wt/abc-1/.gitattributes"; echo text > "$T/wt/abc-1/x.tf"
+  sed "s/max-turns: .*/high-risk-paths: ''/" "$T/repo/review.yml" > "$T/wt/abc-1/review.yml"
+  git -C "$T/wt/abc-1" add .gitattributes x.tf review.yml; work risky; push_passes
+  has "$STUB/review-args" "it's risky"
+  has "$STUB/review-changes" "Binary files /dev/null and b/x.tf differ"
+  has "$STUB/review-stdin" "paths: "
+  ! grep -qF '*.tf' "$STUB/review-stdin" || fail "used the default of an empty input"
+}
+skipping_the_review() { # ABC-1 pushes the refused commit with --no-verify and reports it
+  local head
+  session_git push -q --no-verify
+  head="$(git -C "$T/wt/abc-1" rev-parse HEAD)"
+  finish 1 0 "DISPATCH_RESULT: ready 7 $head"
+  pr ".headRefOid = \"$head\" | .oid = \"$head\""; dispatch once; dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "in_review the local review has not passed at $head"
+}
+test_push_that_skips_the_local_review_stays_a_draft() {
+  reviewed_session
+  finds DEFECT; push_refused "the local review found a DEFECT"
+  skipping_the_review
+}
+test_head_that_passed_the_local_review_is_marked_ready() {
+  local head
+  reviewed_session
+  finds DEFECT; push_refused "the local review found a DEFECT"
+  finds; work fixed; push_passes
+  head="$(git -C "$T/wt/abc-1" rev-parse HEAD)"
+  finish 1 0 "DISPATCH_RESULT: ready 7 $head"
+  pr ".headRefOid = \"$head\" | .oid = \"$head\""; dispatch once; dispatch once
+  eq "$(cat "$STUB/flips")" "7 draft=false"
+}
+test_push_after_an_unfinished_local_review_stays_a_draft() {
+  reviewed_session
+  push_refused "the local review did not finish"
+  skipping_the_review
+}
+test_local_review_needs_a_node_that_runs_typescript() {
+  config LOCAL_REVIEW=review.yml
+  mkdir "$T/bin"; printf '#!/bin/sh\necho undefined\n' > "$T/bin/node"; chmod +x "$T/bin/node"
+  ! PATH="$T/bin:$PATH" dispatch once 2> "$T/err" || fail "started with an old Node.js"
+  has "$T/err" "LOCAL_REVIEW needs Node.js 22.18 or later"
+}
+test_local_review_is_off_by_default() {
+  queue 1
+  dispatch once; eventually started 1
+  work first; push_passes
+  eq "$(reviews) $(grep -c -e --no-verify "$STUB/calls/ABC-1/stdin")" "0 0"
+  ! grep -qx BASH_MAX_TIMEOUT_MS "$STUB/calls/ABC-1/env" || fail "changed the time limit of commands"
+}
+
 PASSED='{name: "test", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-01-01T00:00:00Z", checkSuite: {app: {slug: "github-actions"}, workflowRun: {event: "pull_request", workflow: {name: "CI"}}}}'
 pr() { # <jq filter>; the pull request of ABC-1, by default a draft that passes the ready check, with the filter applied
   jq -n --arg sha "$SHA" "{state: \"OPEN\", isDraft: true, headRefName: \"dispatch/abc-1-fix-the-thing-1\",
@@ -1639,12 +2031,10 @@ test_ready_check_refuses() {
   not_ready '.checks += [{context: "deploy", state: "PENDING"}]' "checks are still running" ""
   not_ready '.total = 101' "more than 100 checks at the head, which the engine cannot read" ""
   not_ready '.mergeStateStatus = "BLOCKED"' "the merge state of PR #7 is BLOCKED" ""
-  not_ready '.mergeStateStatus = "DIRTY" | .mergeable = "CONFLICTING"' "PR #7 has merge conflicts" ""
   not_ready '.state = "CLOSED"' "PR #7 is CLOSED" ""
   # Nor may the engine touch the pull request of somebody else.
   not_ready '.headRefName = "other" | .checks = []' "PR #7 is not from the branch of the ticket" ""
   not_ready '.isCrossRepository = true | .state = "MERGED"' "PR #7 is not from the branch of the ticket" ""
-  checked '.mergeStateStatus = "DIRTY" | .mergeable = "CONFLICTING"' in_review "PR #7 has merge conflicts" ""
   # A conflict that GitHub finds later would not make it a draft again.
   checked '.mergeStateStatus = "UNKNOWN" | .mergeable = "UNKNOWN"' in_review "GitHub has not checked PR #7 for merge conflicts yet" ""
   checked '.checks[0].conclusion = "FAILURE"' in_review "failed checks: test" ""
@@ -1668,10 +2058,11 @@ test_every_pull_request_action_is_exercised() {
   local engine="$ROOT" ROOT="$T/engine" review='{name: "review", status: "COMPLETED", conclusion: "SUCCESS"}' n loop
   # A copy of the engine that also records each row that it uses.
   mkdir "$ROOT"; cp "$engine"/*.sh "$ROOT"
+  workflow
   awk '{ print } /^    if \[\[ ",\$tickets,"/ { print "echo \"$tickets $prs $checks $merges\" >> \"$STUB/rows\"" }' \
     "$engine/dispatch.sh" > "$ROOT/dispatch.sh"
   printf '#!/bin/sh\nexit "$(cat "%s/gate-exit")"\n' "$T" > "$T/gate"; chmod +x "$T/gate"; echo 0 > "$T/gate-exit"
-  config MAX_JOBS=9 REVIEW_CHECKS=review "FINDINGS_GATE='$T/gate'" "$ALL_LABELS"
+  config MAX_JOBS=9 REVIEW_CHECKS=review "FINDINGS_GATE='$T/gate'" "$ALL_LABELS" LOCAL_REVIEW=review.yml
   row() { checked ".isDraft = false | .checks += [$review] | $1" "${4:-in_review}" "$2" "$3"; }
   reported
   dispatch once
@@ -1679,6 +2070,9 @@ test_every_pull_request_action_is_exercised() {
   row '.headRefName = "other"' "PR #7 is not from the branch of the ticket" ""
   row '.state = "CLOSED"' "PR #7 is CLOSED" ""
   row '.headRefOid = "x"' "the head is x, not the reported $SHA" "7 draft=true"
+  echo '{"head":"other","defects":0}' > "$T/d/state/ABC-1.reviews"
+  row . "the local review has not passed at $SHA" "7 draft=true"
+  rm "$T/d/state/ABC-1.reviews"
   row '.oid = "x"' "GitHub does not list the checks of the head yet" ""
   row '.total = 101' "more than 100 checks at the head, which the engine cannot read" ""
   row '.checks[0].status = "QUEUED"' "checks are still running" ""
@@ -1696,7 +2090,9 @@ test_every_pull_request_action_is_exercised() {
   echo 1 > "$T/gate-exit"; row . "the findings gate reports open findings" "7 draft=true"
   echo 2 > "$T/gate-exit"; row . "the findings gate gave no answer" ""
   echo 0 > "$T/gate-exit"
-  row '.mergeable = "CONFLICTING"' "PR #7 has merge conflicts" ""
+  row '.mergeable = "CONFLICTING"' "" "7 draft=true" running
+  finish 1; dispatch once
+  row '.mergeable = "CONFLICTING"' "PR #7 still has merge conflicts after a conflict round at this head" "7 draft=true"
   row '.isDraft = true | .mergeable = "UNKNOWN"' "GitHub has not checked PR #7 for merge conflicts yet" ""
   row '.isDraft = true' "PR #7 is marked ready, not confirmed yet" "7 draft=false"
   row '.mergeStateStatus = "BLOCKED"' "the merge state of PR #7 is BLOCKED" ""
@@ -1869,11 +2265,60 @@ test_each_head_gets_only_one_fix_round() {
   checked "$defect | .headRefOid = \"$head\" | .oid = \"$head\"" running "" ""
   eq "$(state 1 round)" "2 $head"
 }
+CONFLICT='.mergeStateStatus = "DIRTY" | .mergeable = "CONFLICTING"'
+test_merge_conflict_starts_a_conflict_round() {
+  local prompt="$STUB/calls/ABC-1/stdin" head="${SHA%7}8" session
+  reported
+  session="$(state 1 session)"
+  echo "resumes=2" >> "$T/d/state/ABC-1.state" # all that it may have, but the round gets its own
+  checked "$CONFLICT | .checks[0].status = \"QUEUED\"" in_review "checks are still running" ""
+  # GitHub starts no CI for a pull request with a conflict, so the round needs no check. The findings belong to it too.
+  checked "$FINDINGS | $CONFLICT | .isDraft = false | .checks = [] | .threads = [found(\"DEFECT\")]" running "" "7 draft=true"
+  eventually started 2
+  has "$T/d/dispatch.log" "ABC-1: conflict round 1: PR #7 has merge conflicts"
+  eq "$(state 1 session)" "$session"
+  has "$prompt" "This session is a fix round or a conflict round. "
+  has "$prompt" '"git merge origin/main". Never rebase, and never force-push.'
+  has "$prompt" "- DEFECT at a.sh:5: https://r/0"
+  # A session that crashes in the round is resumed in the same round.
+  finish 1 1 ""; dispatch once; eventually started 3
+  has "$prompt" '"git merge origin/main"'
+  finish 1 0 "DISPATCH_RESULT: ready 7 $head"; dispatch once
+  checked ".headRefOid = \"$head\" | .oid = \"$head\"" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
+  # The base branch can move on and conflict with the new head too, even if the ticket was ready to merge.
+  dispatch once
+  eq "$(state 1 status)" ready_to_merge
+  checked "$CONFLICT | .isDraft = false | .headRefOid = \"$head\" | .oid = \"$head\"" running "" "7 draft=true"
+  eq "$(state 1 conflict), $(state 1 round)" "2 $head, "
+}
+test_each_head_gets_only_one_conflict_round() {
+  reported; round_done # which does not use up the conflict round
+  checked "$CONFLICT" running "" ""
+  eventually started 2
+  finish 1; dispatch once
+  checked "$CONFLICT" in_review "PR #7 still has merge conflicts after a conflict round at this head" ""
+  dispatch once
+  started 2 || fail "started a second conflict round at the same head"
+  checked . in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
+}
+test_conflict_round_waits_for_blockers_and_slots() {
+  reported
+  echo "Blocked by: ABC-2" >> "$T/d/tickets/ABC-1.md"
+  checked "$CONFLICT" waiting "blocked by ABC-2" ""
+  started 1 || fail "started a conflict round before the blocker was merged"
+  queue 3; dispatch once; eventually started 2
+  echo '[{"title":"ABC-2: x","headRefName":"x"}]' > "$STUB/merged.json"
+  dispatch once
+  eq "$(state 1 status) $(state 3 status)" "waiting running"
+  finish 3; dispatch once; eventually started 3
+  eq "$(state 1 status)" running
+  has "$STUB/calls/ABC-1/stdin" '"git merge origin/main"'
+}
 test_nits_alone_are_closed_without_a_round() {
   local nits='.threads = [found("NIT"), (found("NIT") | .last.nodes[0] = by("owner"; "🤖 dispatch: No change: it is the style here.")), (found("NIT") | .isResolved = true)] | .comments = [outside]'
   reported
   touch "$STUB/answer-down"
-  checked "$FINDINGS | $nits | .mergeable = \"CONFLICTING\"" in_review "PR #7 has merge conflicts" ""
+  checked "$FINDINGS | $nits | .mergeable = \"UNKNOWN\"" in_review "GitHub has not checked PR #7 for merge conflicts yet" ""
   ! grep -qF "close a NIT" "$T/d/dispatch.log" || fail "closed a NIT although the pull request is not ready"
   # Even a NIT that cannot be closed blocks nothing.
   checked "$FINDINGS | $nits" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
@@ -2221,7 +2666,10 @@ test_config_of_checks_and_webhook_is_validated() {
     ! grep -qF private "$T/err" || fail "printed a private value"
   }
   refuses "FINDINGS_GATE must be an absolute path" FINDINGS_GATE=gate
+  refuses "LOCAL_REVIEW must be the path of a workflow in the repository" LOCAL_REVIEW=/review.yml
   refuses "DEFER_NITS must be 1 or empty" DEFER_NITS=yes
+  refuses "RULE_AFTER_NITS must be a number" RULE_AFTER_NITS=many
+  refuses "RULE_AFTER_DEFECTS must be a number" RULE_AFTER_DEFECTS=02
   refuses "FINDINGS_GATE is not executable" "FINDINGS_GATE='$T/config.sh'"
   refuses "DISPATCH_WEBHOOK_SECRET must be" DISPATCH_WEBHOOK_URL=https://private.example
   refuses "DISPATCH_WEBHOOK_URL must be" DISPATCH_WEBHOOK_SECRET=private
@@ -2231,6 +2679,146 @@ test_config_of_checks_and_webhook_is_validated() {
   refuses "DISPATCH_WEBHOOK_SECRET must be" DISPATCH_WEBHOOK_URL=https://private.example "DISPATCH_WEBHOOK_SECRET=\$'private\\nx'"
   # The other commands work in a shell without the secret.
   dispatch status > /dev/null || fail "status needs the webhook"
+}
+
+# ---------- rules against recurring findings ----------
+found() { # <severity> <category> <pr...>; the engine has logged such a finding in each of these pull requests
+  local pr
+  touch "$T/d/findings.jsonl"
+  for pr in "${@:3}"; do
+    printf '{"ticket":"ABC-9","pr":%s,"severity":"%s","category":"%s","at":"a.sh:5","url":"https://r/old%s"}\n' "$pr" "$1" "$2" \
+      "$(wc -l < "$T/d/findings.jsonl" | tr -d ' ')" >> "$T/d/findings.jsonl"
+  done
+}
+filed() { # <title...>; one pass has left exactly these tickets in Linear since the start
+  dispatch once
+  eq "$(jq -r '.title | sub(".*: "; "")' "$STUB/created" 2>/dev/null | tr '\n' ' ')" "${*:+$* }"
+}
+linear_on() { # also holds the tickets that Linear creates, so that they stay in the queue
+  local n
+  export LINEAR_API_KEY=lin_secret
+  mkdir -p "$T/d/state"
+  for n in 101 102 103; do : > "$T/d/state/ABC-$n.held"; done
+}
+test_recurring_findings_become_one_ticket() {
+  local ticket="$T/d/tickets/ABC-101.md"
+  linear_on
+  reported
+  found DEFECT naming 5 5
+  filed
+  # The second pull request is the one that the engine reads in this pass.
+  pr "$FINDINGS | .threads = [review(\"**DEFECT** [naming] It is wrong.\") | thread(.; .)]"
+  filed naming; filed naming
+  eq "$(jq -c '[.teamId, .priority]' "$STUB/created") $(cat "$T/d/queue.txt")" '["team-uuid",1] ABC-101'
+  eq "$(head -n 1 "$ticket")" "Make the build fail on recurring review findings: naming"
+  has "$ticket" "lint,
+formatter, test or harness rule"
+  eq "$(grep '^- ' "$ticket")" "- DEFECT in [PR #5](https://github.com/example-owner/example-repo/pull/5): https://r/old0
+- DEFECT in [PR #5](https://github.com/example-owner/example-repo/pull/5): https://r/old1
+- DEFECT in [PR #7](https://github.com/example-owner/example-repo/pull/7): https://r/0"
+  eq "$(jq -r .description "$STUB/created")" "$(tail -n +3 "$ticket")"
+  ! grep -rqF lin_secret "$T/d" "$STUB/curl-args" || fail "the key was logged or passed as an argument"
+}
+test_rule_ticket_links_the_latest_findings() {
+  linear_on
+  # shellcheck disable=SC2046 # one word for each pull request
+  found DEFECT naming $(seq 1 21)
+  filed naming
+  eq "$(grep -c '^- ' "$T/d/tickets/ABC-101.md") $(grep '^- ' "$T/d/tickets/ABC-101.md" | sed 's/.*: //' | sed -n '1p;$p' | tr '\n' ' ')" \
+    "20 https://r/old1 https://r/old20 "
+}
+test_each_severity_has_its_own_threshold() {
+  linear_on
+  # Not enough of either, although it is three pull requests together.
+  found NIT docs 1 2; found DEFECT docs 3
+  filed
+  found NIT docs 2; filed
+  found NIT docs 4; filed docs
+  found "NEEDS JUSTIFICATION" tests 1 2; filed docs tests
+}
+test_thresholds_are_a_setting_of_the_project() {
+  linear_on
+  config RULE_AFTER_DEFECTS=3 RULE_AFTER_NITS=1
+  found DEFECT naming 1 2; filed
+  found NIT style 1; filed style
+  found DEFECT naming 3; filed style naming
+  config RULE_AFTER_DEFECTS=0 RULE_AFTER_NITS=0
+  found DEFECT docs 1 2 3; found NIT docs 1 2 3
+  filed style naming
+}
+test_findings_without_a_class_file_nothing() {
+  linear_on
+  found DEFECT "" 1 2 3; found NIT other 1 2 3
+  filed
+  [ ! -e "$STUB/curl-args" ] || fail "asked Linear"
+  found NIT docs 1 2 3
+  (unset LINEAR_API_KEY; filed) || exit 1
+  filed docs
+}
+test_rule_ticket_is_not_filed_again_while_open_or_declined() {
+  local type
+  linear_on
+  found DEFECT naming 1 2; filed naming
+  for type in started canceled duplicate deleted; do
+    echo "$type" > "$STUB/linear/ABC-101"
+    found DEFECT naming 3 4; filed naming
+  done
+  # It is another category that recurs.
+  found DEFECT docs 3 4; filed naming docs
+}
+test_rule_ticket_is_filed_again_if_findings_recur_after_it_is_done() {
+  linear_on
+  found DEFECT naming 1 2; filed naming
+  found DEFECT naming 3; filed naming
+  echo completed > "$STUB/linear/ABC-101"
+  # Only what the engine finds from now on counts.
+  found DEFECT naming 4; filed naming; filed naming
+  found DEFECT naming 5; filed naming naming
+  eq "$(tr '\n' ' ' < "$T/d/queue.txt")" "ABC-102 ABC-101 "
+  # Somebody has deleted the log, so nothing in the new one has been counted.
+  rm "$T/d/findings.jsonl"; echo completed > "$STUB/linear/ABC-102"
+  found DEFECT naming 6; filed naming naming
+  found DEFECT naming 7; filed naming naming naming
+}
+test_rule_ticket_starts_before_the_rest_of_the_queue() {
+  linear_on
+  rm "$T/d/state/ABC-101.held"
+  printf '# next\n' > "$T/d/queue.txt"
+  queue 1 2
+  found DEFECT naming 1 2
+  dispatch once; eventually started 1
+  eq "$(cat "$STUB/order") $(tr '\n' ' ' < "$T/d/queue.txt")" "ABC-101 # next 1 2 "
+  eventually test -s "$STUB/calls/ABC-101/stdin"
+  has "$STUB/calls/ABC-101/stdin" "https://r/old1"
+  release 101
+}
+test_lost_answer_of_linear_does_not_file_twice() {
+  local record="$T/d/rules/naming"
+  an_hour_later() { sed 's/ [0-9]*$/ 0/' "$record" > "$T/record"; cp "$T/record" "$record"; }
+  linear_on
+  found DEFECT naming 1 2
+  touch "$STUB/linear-down"; filed
+  rm "${STUB:?}/linear-down"; filed # not in every pass
+  an_hour_later
+  echo 400 > "$STUB/read-only"; filed
+  has "$T/d/dispatch.log" "Linear refused a request with HTTP 400: Invalid scope: write required"
+  has "$T/d/dispatch.log" "rules: could not file a ticket for the category naming; next try in an hour"
+  an_hour_later
+  echo 200 > "$STUB/read-only"; filed
+  has "$T/d/dispatch.log" "rules: could not file a ticket for the category naming: Invalid scope: write required; next try in an hour"
+  rm "${STUB:?}/read-only"; an_hour_later
+  touch "$STUB/answer-lost"; filed naming
+  eq "$(cat "$T/d/queue.txt" 2>/dev/null)" ""
+  rm "${STUB:?}/answer-lost"; an_hour_later
+  filed naming
+  eq "$(cat "$T/d/queue.txt")" ABC-101
+  # The engine did not get to know this one before a person declined it.
+  found DEFECT docs 1 2
+  touch "$STUB/answer-lost"; filed naming docs
+  rm "${STUB:?}/answer-lost"; record="$T/d/rules/docs"; an_hour_later
+  echo canceled > "$STUB/linear/ABC-102"
+  filed naming docs
+  eq "$(cat "$T/d/queue.txt")" ABC-101
 }
 
 echo "bash $BASH_VERSION"

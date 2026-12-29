@@ -9,6 +9,8 @@ PROMPT_FILE="$CONFIG_DIR/prompt.md"
 GATES='"$DISPATCH_ENGINE/build-lock.sh" make test'
 
 MAX_JOBS=2
+# SLOT_DIR="$HOME/.dispatch-slots" # shares MACHINE_MAX_JOBS slots with the other projects on this machine
+# MACHINE_MAX_JOBS=3
 MODEL="opus"
 # MODE="/poteto-mode"  # skill that every session starts in, "" for none
 BUILD_LOCK="/tmp/example-build.lock"
@@ -17,3 +19,6 @@ PROGRESS_TIMEOUT=2400 # seconds without a new commit
 # MAX_TURNS=300       # no limit if unset
 # FINDING_LABELS=$'DEFECT\nNEEDS JUSTIFICATION\nNIT' # the last one requires zero findings, also no NITs
 # DEFER_NITS=1        # a session may defer a NIT to a follow-up ticket
+# RULE_AFTER_DEFECTS=2 # pull requests with a finding of the same category that lead to a ticket for a rule, 0 for never
+# RULE_AFTER_NITS=3    # the same for NITs
+# LOCAL_REVIEW=".github/workflows/claude-review.yml" # run the review of the CI before each push

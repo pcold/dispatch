@@ -6,6 +6,8 @@ set -u
 umask 077
 # Do not stop the session's background work 10 minutes after its last turn.
 export CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0
+# A push can run the local review, which can take longer than the 10 minutes that Claude allows a command by default.
+[ -z "${DISPATCH_LOCAL_REVIEW:-}" ] || export BASH_MAX_TIMEOUT_MS=1800000
 # build-lock.sh stops its command when this process is gone.
 export DISPATCH_JOB_PID="$$"
 
@@ -47,7 +49,8 @@ if [ -n "$mode" ]; then
   fi
 fi
 # dispatch.sh finds a leftover session by "-p <session flag> <session id>", so keep them first.
+# Descriptor 9 is the slot in SLOT_DIR. A daemon that the session starts must not keep it.
 claude -p "$session_flag" "$session" --model "$model" --permission-mode "$permission_mode" \
   --output-format stream-json --verbose ${max_turns:+--max-turns "$max_turns"} \
-  < "$base.prompt.md" > "$base.jsonl" 2> "$base.stderr"
+  < "$base.prompt.md" > "$base.jsonl" 2> "$base.stderr" 9>&-
 finish "$?"

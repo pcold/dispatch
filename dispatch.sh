@@ -17,7 +17,8 @@ load_config() { # <file>
   unset LINEAR_TEAM GH_REPO REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE GATES \
     BASE_BRANCH BRANCH_PREFIX MAX_JOBS MODEL MODE PERMISSION_MODE BUILD_LOCK LOOP_SLEEP \
     STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT MAX_TURNS MAX_RESUMES NOTIFY_CMD LINEAR_API_KEY \
-    REVIEW_CHECKS FINDINGS_GATE FINDING_LABELS DEFER_NITS
+    REVIEW_CHECKS FINDINGS_GATE FINDING_LABELS DEFER_NITS LOCAL_REVIEW RULE_AFTER_DEFECTS RULE_AFTER_NITS \
+    SLOT_DIR MACHINE_MAX_JOBS
   [ -f "$1" ] || die "config file not found: $1"
   CONFIG_DIR="$(cd "$(dirname "$1")" && pwd)"
   # shellcheck source=/dev/null
@@ -37,19 +38,26 @@ load_config() { # <file>
   : "${PERMISSION_MODE:=bypassPermissions}" "${BUILD_LOCK:=}" "${LOOP_SLEEP:=30}"
   : "${STALL_TIMEOUT:=1800}" "${MAX_RESUMES:=2}" "${NOTIFY_CMD:=}"
   : "${JOB_BUDGET:=3600}" "${PROGRESS_TIMEOUT:=2400}" "${MAX_TURNS:=}"
-  : "${REVIEW_CHECKS:=}" "${FINDINGS_GATE:=}" "${DEFER_NITS:=}" "${FINDING_LABELS:=DEFECT
+  : "${SLOT_DIR:=}"
+  : "${REVIEW_CHECKS:=}" "${FINDINGS_GATE:=}" "${DEFER_NITS:=}" "${LOCAL_REVIEW:=}" "${FINDING_LABELS:=DEFECT
 NEEDS JUSTIFICATION}"
+  : "${RULE_AFTER_DEFECTS:=2}" "${RULE_AFTER_NITS:=3}"
   : "${MODE=/poteto-mode}" # without a colon, because an empty value turns it off
   [[ "$MODE" =~ ^(/[^[:space:]]+)?$ ]] || die "config: MODE must be one slash command without arguments, or empty"
-  for key in REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE BUILD_LOCK NOTIFY_CMD FINDINGS_GATE; do
+  for key in REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE BUILD_LOCK NOTIFY_CMD FINDINGS_GATE SLOT_DIR; do
     case "${!key}" in /* | '') ;; *) die "config: $key must be an absolute path" ;; esac
   done
-  for key in MAX_JOBS LOOP_SLEEP STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT ${MAX_TURNS:+MAX_TURNS}; do
-    [[ "${!key}" =~ ^[1-9][0-9]*$ ]] || die "config: $key must be a positive integer"
+  for key in MAX_JOBS LOOP_SLEEP STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT ${MAX_TURNS:+MAX_TURNS} \
+    ${SLOT_DIR:+MACHINE_MAX_JOBS}; do
+    [[ "${!key:-}" =~ ^[1-9][0-9]*$ ]] || die "config: $key must be a positive integer"
+  done
+  for key in RULE_AFTER_DEFECTS RULE_AFTER_NITS; do
+    [[ "${!key}" =~ ^(0|[1-9][0-9]*)$ ]] || die "config: $key must be a number"
   done
   [[ "$MAX_RESUMES" =~ ^[0-9]+$ ]] || die "config: MAX_RESUMES must be a number"
   [[ "$LINEAR_TEAM" =~ ^[A-Z][A-Z0-9]*$ ]] || die "config: LINEAR_TEAM must be an uppercase team key"
   [[ "$DEFER_NITS" =~ ^1?$ ]] || die "config: DEFER_NITS must be 1 or empty"
+  [[ "$LOCAL_REVIEW" != /* ]] || die "config: LOCAL_REVIEW must be the path of a workflow in the repository"
   [ -z "$FINDINGS_GATE" ] || [ -x "$FINDINGS_GATE" ] || die "config: FINDINGS_GATE is not executable"
   [ -r "$PROMPT_FILE" ] || die "config: cannot read PROMPT_FILE $PROMPT_FILE"
   git -C "$REPO_DIR" rev-parse --git-dir > /dev/null 2>&1 || die "config: REPO_DIR is not a git repository"
@@ -59,6 +67,7 @@ NEEDS JUSTIFICATION}"
   STATE="$DISPATCH_HOME/state"
   LOGS="$DISPATCH_HOME/logs"
   EVENTS="$DISPATCH_HOME/events"
+  RULES="$DISPATCH_HOME/rules"
   PIDFILE="$DISPATCH_HOME/dispatch.pid"
 }
 
@@ -101,8 +110,8 @@ merged removed
 # the README shows this table. A cell is a list of values or a pattern. The columns are:
 #   ticket: its status, or what the engine is about to do with it
 #   pull request: the reported one, or "branch-..." for what a search by the ticket's branch found
-#   check: the result of ready_check or of FINDINGS_GATE
-#   merge: mergeStateStatus/mergeable of GitHub
+#   check: the result of ready_check, is_unreviewed or FINDINGS_GATE
+#   merge: mergeStateStatus/mergeable of GitHub, and "/again" after a conflict that is still there after its round
 #   action: see check_pr
 #   reason: the rest of the line
 PR_ACTIONS="
@@ -111,9 +120,12 @@ done,in_review,ready_to_merge unreadable * * leave could not read PR #<pr>; see 
 done,in_review,ready_to_merge other-branch * * wait PR #<pr> is not from the branch of the ticket
 done,in_review,ready_to_merge closed * * wait PR #<pr> is CLOSED
 done,in_review,ready_to_merge draft,ready other-head * draft the head is <detail>, not the reported <sha>
+done,in_review,ready_to_merge draft,ready unreviewed * draft the local review has not passed at <sha>
 done,in_review,ready_to_merge draft,ready unlisted * wait GitHub does not list the checks of the head yet
 done,in_review,ready_to_merge draft,ready too-many * wait more than 100 checks at the head, which the engine cannot read
 done,in_review,ready_to_merge draft,ready running * wait checks are still running
+done,in_review,ready_to_merge draft,ready * */CONFLICTING conflict PR #<pr> has merge conflicts
+done,in_review,ready_to_merge draft,ready * */CONFLICTING/again draft PR #<pr> still has merge conflicts after a conflict round at this head
 done,in_review,ready_to_merge draft,ready no-checks * draft no check has run at the head
 done,in_review,ready_to_merge draft,ready unaddressed * round unaddressed review findings: <detail>
 done,in_review,ready_to_merge draft,ready still-unaddressed * draft review findings are still open after a fix round at this head: <detail>
@@ -125,7 +137,6 @@ done,in_review,ready_to_merge draft,ready lost-findings * wait the AI review cou
 done,in_review,ready_to_merge draft,ready findings * draft the findings gate reports open findings
 done,in_review,ready_to_merge draft,ready findings-unknown * wait the findings gate gave no answer
 done,in_review,ready_to_merge draft,ready unknown * wait could not read the checks of PR #<pr>
-done,in_review,ready_to_merge draft,ready pass */CONFLICTING wait PR #<pr> has merge conflicts
 done,in_review,ready_to_merge draft pass */MERGEABLE ready the ready check passed
 done,in_review,ready_to_merge draft pass * wait GitHub has not checked PR #<pr> for merge conflicts yet
 done,in_review,ready_to_merge ready pass CLEAN/* confirm PR #<pr> is ready to merge at <sha>
@@ -230,6 +241,10 @@ drop_line() { # removes the first line equal to <line>
   LINE="$1" LC_ALL=C awk '!done && $0 == ENVIRON["LINE"] { done = 1; next } { print }' "$QUEUE" > "$QUEUE.tmp" &&
     mv -f "$QUEUE.tmp" "$QUEUE"
 }
+put_first() { # <ticket>; makes it the first line of the queue
+  { printf '%s\n' "$1" && { [ ! -f "$QUEUE" ] || LINE="$1" LC_ALL=C awk '$0 != ENVIRON["LINE"]' "$QUEUE"; }; } > "$QUEUE.tmp" &&
+    mv -f "$QUEUE.tmp" "$QUEUE"
+}
 running_count() {
   local t n=0
   for t in $(tickets_with_state); do [ "$(sget "$t" status)" != running ] || n=$((n + 1)); done
@@ -264,14 +279,28 @@ is_merged() { # <ticket>; 1 if not, 2 if GitHub does not answer
   [ -f "$recent" ] || return 2
   return 1
 }
-is_closed_in_linear() { # <ticket>; 0 if it is Done or Canceled, 1 if not, 2 without a key or an answer
-  local answer
-  [ -n "${LINEAR_API_KEY:-}" ] || return 2
+linear_error() { # <answer>; prints the reason that it gives, or nothing
+  printf '%s' "$1" | jq -r '.errors[0].message // empty | gsub("[[:cntrl:]]"; " ")' 2>/dev/null
+}
+linear() { # <request>; sends JSON to the Linear API and prints the answer, fails without a key or if it is not HTTP 2xx
+  local answer code why
+  [ -n "${LINEAR_API_KEY:-}" ] || return 1
   # The key goes through stdin, because ps shows arguments. -q ignores a .curlrc, which could log the key.
   answer="$(printf 'header = "Authorization: %s"\n' "$LINEAR_API_KEY" |
-    curl -q -sS --fail --max-time 10 -K - -H "Content-Type: application/json" \
-      --data "{\"query\":\"{ issue(id: \\\"$1\\\") { state { type } } }\"}" \
-      https://api.linear.app/graphql 2>> "$DISPATCH_HOME/dispatch.log")" || return 2
+    curl -q -sS --max-time 10 -K - -w '\n%{http_code}' -H "Content-Type: application/json" --data "$1" \
+      https://api.linear.app/graphql 2>> "$DISPATCH_HOME/dispatch.log")" || return 1
+  code="${answer##*$'\n'}" answer="${answer%$'\n'*}"
+  if [[ "$code" != 2* ]]; then
+    # Not with --fail of curl, which would drop the reason.
+    why="$(linear_error "$answer")"
+    log "Linear refused a request with HTTP $code${why:+: $why}"
+    return 1
+  fi
+  printf '%s' "$answer"
+}
+is_closed_in_linear() { # <ticket>; 0 if it is Done or Canceled, 1 if not, 2 without a key or an answer
+  local answer
+  answer="$(linear "{\"query\":\"{ issue(id: \\\"$1\\\") { state { type } } }\"}")" || return 2
   # The types are the same in every team, unlike the names of the states.
   case "$(printf '%s' "$answer" | jq -r '.data.issue.state.type' 2>/dev/null)" in
     completed | canceled) return 0 ;;
@@ -289,6 +318,31 @@ open_blocker() { # <ticket>; prints the first blocker that is neither merged nor
     if ! is_merged "$b" && ! is_closed_in_linear "$b"; then echo "$b"; break; fi
   done
 }
+claim_slot() { # <ticket>; locks a free slot in SLOT_DIR as descriptor 9; fails if there is none
+  # The job inherits the descriptor, so the kernel frees the slot when the job ends, also after a crash.
+  local n=1 session leftover=" "
+  [ -n "$SLOT_DIR" ] || return 0
+  while [ "$n" -le "$MACHINE_MAX_JOBS" ]; do
+    SLOT="$SLOT_DIR/slot.$n"
+    n=$((n + 1))
+    # shellcheck disable=SC2016
+    if { exec 9>> "$SLOT"; } 2>> "$DISPATCH_HOME/dispatch.log" && perl -MErrno=EWOULDBLOCK -MFcntl=:flock -e '
+      open(my $slot, ">>&=", 9) or die "slot: $!\n";
+      exit 0 if flock($slot, LOCK_EX | LOCK_NB);
+      die "slot: cannot lock: $!\n" if $! != EWOULDBLOCK;
+      exit 1' 2>> "$DISPATCH_HOME/dispatch.log"; then
+      # The session can outlive job.sh. Until it is stopped, it still uses the slot. If it has a job.sh, that is a resume,
+      # which holds a slot of its own. After a resume, more than one file can name the session, but it uses only one slot.
+      session="$(cat "$SLOT")"
+      if [ -z "$session" ] || [[ "$leftover" = *" $session "* ]] || [ -z "$(find_pids " -p --" " $session ")" ] ||
+        [ -n "$(find_pids "/job.sh " " $session")" ]; then return 0; fi
+      leftover="$leftover$session "
+    fi
+  done
+  exec 9>&-
+  because "$1" "waits for a free slot in SLOT_DIR"
+  return 1
+}
 start_ticket() { # <ticket>; 0 launched, finished or refused, 1 this ticket must wait, 2 no ticket can start now
   local t="$1" blocker
   # Every launch, retry and resume comes through here.
@@ -303,11 +357,16 @@ start_ticket() { # <ticket>; 0 launched, finished or refused, 1 this ticket must
     because "$t" "blocked by $blocker"
     return 1
   fi
+  claim_slot "$t" || return 2
+  # Only a check until the launch, because git can start a daemon, which would inherit the slot and keep it.
+  exec 9>&-
   prepare_worktree "$t"
   case "$?" in 1) return 0 ;; 2) return 2 ;; 3) return 1 ;; esac
   # The calls to GitHub and git take time, in which the ticket can be held.
   [ ! -e "$STATE/$t.held" ] || return 1
+  claim_slot "$t" || return 2
   launch "$t"
+  exec 9>&- # now only the job has the slot
   return 0
 }
 fill_slots() {
@@ -489,16 +548,29 @@ close_nits() { # <ticket> <pr> <pr info>; a NIT that no session closed must not 
     else log "$1: could not close a NIT of PR #$2; will retry"; fi
   done <<< "$(printf '%s' "$3" | jq -r '.nits[] | "\(.thread) \(.answered)"')"
 }
-start_round() { # <ticket> <sha> <pr info> <reason>; queues one session for all open findings
-  local n
-  read -r n _ <<< "$(sget "$1" round)"
+merge_task() { # the first item of a conflict round
+  cat << END
+- The pull request has merge conflicts with $BASE_BRANCH. If GitHub reports none any more, skip this item. Otherwise:
+  - Do not wait for checks first. None is running, and CI may not start while there is a conflict.
+  - Run "git fetch origin" and "git merge origin/$BASE_BRANCH". Never rebase, and never force-push.
+  - Resolve each conflict only with what $BASE_BRANCH and the branch already have, if that is enough. Commit the merge
+    without any other change. Fixes for findings and failed checks go into commits of their own after it.
+  - Then run this, and push once when it passes: $GATES
+  - Wait for the checks at the new head. Ask for a new review only if the last verdict was not carried to that head.
+END
+}
+start_round() { # <ticket> <round|conflict> <sha> <pr info> <reason>; queues one session for a conflict and all open findings
+  local n name="fix round"
+  [ "$2" = round ] || name="conflict round"
+  read -r n _ <<< "$(sget "$1" "$2")"
   n="$((${n:-0} + 1))"
-  printf '%s' "$3" | jq -r '.round[]' > "$STATE/$1.round" || { log "$1: could not save the findings; will retry"; return; }
+  { [ "$2" = round ] || merge_task; printf '%s' "$4" | jq -r '.round[]'; } > "$STATE/$1.round" ||
+    { log "$1: could not save the findings; will retry"; return; }
   sset "$1" resumes 0
-  because "$1" "fix round $n: $4"
+  because "$1" "$name $n: $5"
   set_status "$1" waiting
-  # Last, because a head has only one round, and a crash before this line must not use it up.
-  sset "$1" round "$n $2"
+  # Last, because a head has only one round of each kind, and a crash before this line must not use it up.
+  sset "$1" "$2" "$n $3"
 }
 ready_check() { # <pr info> <sha>; prints a value of the check column of PR_ACTIONS, and its <detail>
   printf '%s' "$1" | jq -r --arg sha "$2" --arg reviews "$REVIEW_CHECKS" '
@@ -526,6 +598,11 @@ ready_check() { # <pr info> <sha>; prints a value of the check column of PR_ACTI
     elif .lost then "lost-findings"
     else "pass" end | gsub("[[:cntrl:]]"; " ")' 2>> "$DISPATCH_HOME/dispatch.log"
 }
+is_unreviewed() { # <ticket> <sha>; true if a local review of the ticket has started, but none passed this head
+  # Before the first one, the head can be older than the setting.
+  [ -n "$LOCAL_REVIEW" ] && [ -f "$STATE/$1.reviews" ] &&
+    [ "$(jq -s --arg head "$2" 'any(.[]; .head == $head and .defects == 0)' "$STATE/$1.reviews" 2>> "$DISPATCH_HOME/dispatch.log")" != true ]
+}
 check_pr() { # <ticket>; its session reported a ready pull request
   local t="$1" pr sha info found=unreadable head="" merge="-" branch check="-" detail="" action reason
   [[ "$(sget "$t" result)" =~ ^ready\ ([0-9]+)\ ([0-9a-f]{40})$ ]] || { check_branch "$t"; return 0; }
@@ -546,8 +623,11 @@ check_pr() { # <ticket>; its session reported a ready pull request
     draft | ready)
       read -r check <<< "$(ready_check "$info" "$sha")"
       detail="${check#* }" check="${check%% *}"
+      # A push with --no-verify skips the hook that runs the local review.
+      if [ "$check" != other-head ] && is_unreviewed "$t" "$sha"; then check=unreviewed; fi
       # One round for each head. Another one would find the same, and only a push gives the review something new.
       if [ "$check" = unaddressed ] && [[ "$(sget "$t" round)" = *" $sha" ]]; then check=still-unaddressed; fi
+      if [[ "$merge" = */CONFLICTING && "$(sget "$t" conflict)" = *" $sha" ]]; then merge="$merge/again"; fi
       ;;
   esac
   if [ "$check" = pass ] && [ -n "$FINDINGS_GATE" ]; then
@@ -580,7 +660,7 @@ check_pr() { # <ticket>; its session reported a ready pull request
       set_status "$t" ready_to_merge
       return 0
       ;;
-    draft | round) [ "$found" = draft ] || set_draft "$t" draft "$pr" "$head" "$reason" ;; # if this fails, the next pass tries again
+    draft | round | conflict) [ "$found" = draft ] || set_draft "$t" draft "$pr" "$head" "$reason" ;; # if this fails, the next pass tries again
     ready)
       # The next pass reads the pull request again, so a push during the change cannot count as ready.
       # A draft can stay BLOCKED until it is marked ready, so its merge state cannot be a condition in the table.
@@ -591,7 +671,10 @@ check_pr() { # <ticket>; its session reported a ready pull request
   esac
   set_status "$t" in_review
   withdraw_ready "$t"
-  if [ "$action" = round ]; then start_round "$t" "$sha" "$info" "$reason"; else because "$t" "$reason"; fi
+  case "$action" in
+    round | conflict) start_round "$t" "$action" "$sha" "$info" "$reason" ;;
+    *) because "$t" "$reason" ;;
+  esac
 }
 # What a parked ticket waits for, as "<base> <label> <comment> <merged> <closed>", each 0 if there is none:
 #   base     the commit of BASE_BRANCH that its pull request is based on; a merge into BASE_BRANCH alone does not change it
@@ -673,6 +756,85 @@ check_prs() {
         [ "$(sget "$t" status)" != parked ] || check_inputs "$t"
         ;;
     esac
+  done
+}
+
+# ---------- rules against recurring findings ----------
+rule_ticket() { # <category>; reads its findings, prints a ticket if enough pull requests have one, or nothing
+  jq -rs --arg category "$1" --arg repo "$GH_REPO" --argjson defects "$RULE_AFTER_DEFECTS" --argjson nits "$RULE_AFTER_NITS" '
+    def recur($limit): $limit > 0 and (map(.pr) | unique | length >= $limit);
+    if (map(select(.severity == "NIT")) | recur($nits)) or (map(select(.severity != "NIT")) | recur($defects)) then
+      "Make the build fail on recurring review findings: \($category)", "",
+      "The AI review keeps finding problems of the category \"\($category)\" in different pull requests. Add a lint,",
+      "formatter, test or harness rule that makes the build fail on this class of problem, so that it cannot come back.",
+      "", "The latest findings:", "",
+      (.[-20:][] | "- \(.severity) in [PR #\(.pr)](https://github.com/\($repo)/pull/\(.pr)): \(.url)")
+    else empty end'
+}
+save_rule() { # <category> <lines> <issue> <ticket> <tried>; see file_rule
+  printf '%s\n' "$2 $3 $4 $5" > "$RULES/$1.tmp" && mv -f "$RULES/$1.tmp" "$RULES/$1"
+}
+file_rule() { # <category>; files a ticket if its findings recur, unless an earlier one is open or was declined
+  # The record of a category has the number of lines of findings.jsonl that do not count any more, the id of the Linear
+  # issue, its ticket, and the time of a request that has not succeeded. "-" stands for none.
+  local lines=0 issue=- ticket=- tried=0 total now new text="" team="" found="" type="" answer="" why
+  local file="$DISPATCH_HOME/findings.jsonl"
+  [ ! -s "$RULES/$1" ] || read -r lines issue ticket tried < "$RULES/$1"
+  total="$(wc -l < "$file" | tr -d ' ')" now="$(date +%s)"
+  [ "$lines" -le "$total" ] || lines=0 # somebody has shortened the file
+  new="$(tail -n "+$((lines + 1))" "$file" | jq -cR --arg category "$1" 'fromjson? | select(.category == $category)')"
+  [ -n "$new" ] || return 0
+  if [ "$ticket" = - ]; then
+    text="$(printf '%s' "$new" | rule_ticket "$1")"
+    [ -n "$text" ] || return 0
+  fi
+  [ "$((now - tried))" -ge 3600 ] || return 0
+  # The engine chooses the id and saves it first, so that a crash or a lost answer cannot lead to a second issue.
+  [ "$issue" != - ] || issue="$(new_uuid)"
+  save_rule "$1" "$lines" "$issue" "$ticket" "$now" || return 0
+  # shellcheck disable=SC2016
+  answer="$(linear "$(jq -cn --arg id "$issue" --arg team "$LINEAR_TEAM" '{
+    variables: {id: $id, team: $team}, query: "query($id: ID!, $team: String!) {
+      teams(filter: {key: {eq: $team}}) { nodes { id } }
+      issues(filter: {id: {eq: $id}}, includeArchived: true) { nodes { identifier state { type } } } }"}')")"
+  read -r team found type <<< "$(printf '%s' "$answer" |
+    jq -r '.data | [.teams.nodes[0].id // empty, (.issues.nodes[0] // empty | .identifier, .state.type)] | join(" ")' 2>/dev/null)"
+  if [ -z "$team" ]; then
+    why="$(linear_error "$answer")"
+    log "rules: could not ask Linear about the category $1 and the team $LINEAR_TEAM${why:+: $why}; next try in an hour"
+    return 0
+  fi
+  case "$ticket $type" in
+    # A person closed it before the engine got to know its ticket.
+    "- completed" | "- canceled" | "- duplicate") save_rule "$1" "$total" "$issue" "$found" 0; return 0 ;;
+    "- "*) ;;
+    # The rule exists, so the count starts again with the new findings.
+    *" completed") save_rule "$1" "$lines" - - 0; return 0 ;;
+    # It is open or was declined, so the new findings do not count.
+    *) save_rule "$1" "$total" "$issue" "$ticket" 0; return 0 ;;
+  esac
+  if [ -z "$found" ]; then
+    # shellcheck disable=SC2016
+    answer="$(linear "$(jq -cn --arg id "$issue" --arg team "$team" --arg text "$text" '{
+      variables: {input: ($text | split("\n") | {id: $id, teamId: $team, priority: 1, title: .[0], description: (.[2:] | join("\n"))})},
+      query: "mutation($input: IssueCreateInput!) { issueCreate(input: $input) { issue { identifier } } }"}')")"
+    found="$(printf '%s' "$answer" | jq -r '.data.issueCreate.issue.identifier // empty' 2>/dev/null)"
+  fi
+  found="$(norm_ticket "$found")"
+  if [ -z "$found" ] || ! printf '%s\n' "$text" > "$TICKETS/$found.md" || ! put_first "$found"; then
+    why="$(linear_error "$answer")"
+    log "rules: could not file a ticket for the category $1${why:+: $why}; next try in an hour"
+    return 0
+  fi
+  save_rule "$1" "$total" "$issue" "$found" 0
+  log "$found: filed and queued first, because review findings of the category $1 recur"
+}
+file_rules() {
+  local category
+  [ -n "$LINEAR_API_KEY" ] || return 0
+  # "other" is not one class of problem, so no rule could enforce it.
+  for category in $(jq -rR 'fromjson? | .category' "$DISPATCH_HOME/findings.jsonl" 2>/dev/null | sort -u); do
+    [ "$category" = other ] || file_rule "$category"
   done
 }
 
@@ -843,8 +1005,16 @@ comment on the pull request with the link to the comment with the finding. Start
 The engine does not mark the pull request ready while a finding that blocks has no such answer.
 
 END
+  [ -z "$LOCAL_REVIEW" ] || cat << 'END'
+Every push first runs the review of the CI on the pushed commit, and is refused if that finds a DEFECT. So run your other
+checks before it, and give the push command a timeout of 1800000 ms. A refused push prints the findings. Fix all of them
+and commit before you push again. If a DEFECT is wrong, give the reason in a commit message, which the review reads. The
+third commit in a row that is reviewed and has a DEFECT parks the ticket. Do not use --no-verify, because the pull request
+then stays a draft.
+
+END
   if [ -s "$STATE/$1.round" ]; then
-    echo "This session is a fix round. These findings were open when it was queued. Handle all of them in this round:"
+    echo "This session is a fix round or a conflict round. This was open when it was queued. Handle all of it in this round:"
     echo
     cat "$STATE/$1.round"
     echo
@@ -864,6 +1034,10 @@ Use parked if a rule stops you and another attempt would fail the same way. <rul
 Use stuck for every other problem.
 END
 }
+new_uuid() {
+  perl -e 'printf "%04x%04x-%04x-4%03x-a%03x-%04x%04x%04x",
+    map { int rand $_ } 65536, 65536, 65536, 4096, 4096, 65536, 65536, 65536'
+}
 launch() { # <ticket>
   local t="$1" n=1 base session flag=--resume
   while [ -e "$LOGS/$t-$n.prompt.md" ]; do n=$((n + 1)); done
@@ -875,8 +1049,7 @@ launch() { # <ticket>
   session="$(sget "$t" session)"
   if [ -z "$(sget "$t" began)" ]; then
     flag=--session-id
-    session="$(perl -e 'printf "%04x%04x-%04x-4%03x-a%03x-%04x%04x%04x",
-      map { int rand $_ } 65536, 65536, 65536, 4096, 4096, 65536, 65536, 65536')"
+    session="$(new_uuid)"
     sset "$t" session "$session"
   fi
   sset "$t" attempt "$n"
@@ -888,8 +1061,10 @@ launch() { # <ticket>
   stop_reason "$t" > /dev/null
   sset "$t" reason ""
   set_status "$t" running
+  [ -z "$SLOT_DIR" ] || echo "$session" > "$SLOT"
   # nohup and /dev/null: the job outlives the loop and never shares its stdin.
   DISPATCH_ENGINE="$ENGINE" BUILD_LOCK="$BUILD_LOCK" DISPATCH_BASE_BRANCH="$BASE_BRANCH" \
+    DISPATCH_LOCAL_REVIEW="$LOCAL_REVIEW" DISPATCH_REVIEWS="$STATE/$t.reviews" DISPATCH_GH_REPO="$GH_REPO" \
     DISPATCH_PUSH_GUARD="$DISPATCH_HOME/push-guard/$t" nohup "$BASH" "$ENGINE/job.sh" "$t" \
     "$(sget "$t" worktree)" "$base" "$STATE/$t.exit" "$MODEL" "$PERMISSION_MODE" \
     "$flag" "$session" "$MAX_TURNS" "$MODE" < /dev/null >> "$LOGS/job-wrapper.log" 2>&1 3<&- &
@@ -897,7 +1072,7 @@ launch() { # <ticket>
   log "$t: launched attempt $n, pid $!, $flag $session"
 }
 finish_job() { # <ticket> [why the engine stopped it]
-  local t="$1" file code result session block why n
+  local t="$1" file code result session block why n defects
   file="$(sget "$t" log)"
   code="$(cat "$STATE/$t.exit" 2>/dev/null)"
   result="$(jq -rR 'fromjson? | objects | select(.type == "result") | .result // empty' "$file" 2>/dev/null |
@@ -914,7 +1089,14 @@ finish_job() { # <ticket> [why the engine stopped it]
   sset "$t" exit_code "${code:-unknown}"
   sset "$t" result "$result"
   block="$(rule_block "$result")"
-  if [ "${code:-0}" = 0 ] && [[ "$result" =~ ^ready\ [0-9]+\ [0-9a-f]{40}$ ]]; then
+  # local-review.sh decides when the fix attempts are used up. That counts, whatever the session reported.
+  defects="$(tail -n 1 "$STATE/$t.reviews" 2>/dev/null | jq -r 'select(.parks) |
+    [.findings[] | select(.severity == "DEFECT") | "\(.path):\(.line)"] | join(", ") | gsub("[[:cntrl:]]"; " ")')"
+  if [ -n "$defects" ]; then
+    block=review-cap
+    log "$t: the local review still finds DEFECTs, see state/$t.reviews: $defects"
+  fi
+  if [ -z "$block" ] && [ "${code:-0}" = 0 ] && [[ "$result" =~ ^ready\ [0-9]+\ [0-9a-f]{40}$ ]]; then
     rm -f "${STATE:?}/${t:?}.round"
     set_status "$t" "done"
     log "$t: done: $result"
@@ -1078,9 +1260,11 @@ check_mode() { # stops the engine if claude does not have the skill of MODE; a s
 }
 run() { # <run|once>
   local tool pid stop="" retry="$1"
-  for tool in claude gh git jq perl ${LINEAR_API_KEY:+curl} ${DISPATCH_WEBHOOK_URL:+curl}; do
+  for tool in claude gh git jq perl ${LOCAL_REVIEW:+node} ${LINEAR_API_KEY:+curl} ${DISPATCH_WEBHOOK_URL:+curl}; do
     command -v "$tool" > /dev/null || die "$tool is not on PATH"
   done
+  # The shared review is written in TypeScript.
+  [ -z "$LOCAL_REVIEW" ] || [ "$(node -p process.features.typescript)" = strip ] || die "LOCAL_REVIEW needs Node.js 22.18 or later"
   if [ -n "$DISPATCH_WEBHOOK_URL$DISPATCH_WEBHOOK_SECRET" ]; then
     # Not in load_config, because the other commands must also work in a shell that does not have the secret.
     # Both go into a curl config or a pipe, where a quote or a line break would end them early.
@@ -1088,7 +1272,8 @@ run() { # <run|once>
     [[ "$DISPATCH_WEBHOOK_SECRET" =~ ^[^[:cntrl:]]+$ ]] || die "DISPATCH_WEBHOOK_SECRET must be one line of text"
     perl -MDigest::SHA -e 1 2> /dev/null || die "the webhook needs the perl module Digest::SHA"
   fi
-  mkdir -p "$TICKETS" "$STATE" "$LOGS" "$EVENTS" "$WORKTREE_ROOT" || die "could not create the state directories"
+  mkdir -p "$TICKETS" "$STATE" "$LOGS" "$EVENTS" "$RULES" "$WORKTREE_ROOT" ${SLOT_DIR:+"$SLOT_DIR"} ||
+    die "could not create the state directories"
   check_mode # can take minutes, so it must not come between the search for another dispatcher and the pid file
   pid="$(loop_pid)"
   [ -z "$pid" ] || die "already running as pid $pid"
@@ -1107,6 +1292,7 @@ run() { # <run|once>
       rm -f "${STATE:?}/merged-prs.json"
       check_prs
       reap
+      file_rules
       fill_slots
       send_events
     fi
@@ -1157,6 +1343,10 @@ cleanup() { # <ticket>; removes the worktree and forgets the ticket, never disca
   check_transition "$t" removed
   rm -rf "${DISPATCH_HOME:?}/push-guard/${t:?}"
   withdraw_ready "$t"
+  if [ -f "$STATE/$t.reviews" ]; then
+    # Kept outside the state, to compare it with findings.jsonl. If the ticket is queued again, it gets all its fix attempts.
+    cat "$STATE/$t.reviews" >> "$DISPATCH_HOME/local-reviews.jsonl" && rm -f "${STATE:?}/$t.reviews"
+  fi
   rm -f "${STATE:?}/${t:?}.state" "${STATE:?}/$t.round"
   log "$t: cleaned up"
 }
