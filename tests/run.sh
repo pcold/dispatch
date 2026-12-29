@@ -298,6 +298,14 @@ test_api_billing_never_reaches_child() {
   has "$STUB/calls/ABC-1/env" CLAUDE_CODE_OAUTH_TOKEN
   ! grep -E '^(ANTHROPIC_|CLAUDE_CODE_USE_)' "$STUB/asked-env" || fail "billing variable reached the check of MODE"
 }
+test_session_does_not_start_without_the_billing_list() {
+  mkdir "$T/engine"
+  cp "$ROOT/job.sh" "$T/engine/"
+  ! "$BASH" "$T/engine/job.sh" ABC-1 "$T/repo" "$T/log" "$T/exit" opus x --session-id x "" "" 2> /dev/null ||
+    fail "job.sh succeeded"
+  eq "$(cat "$T/exit")" 98
+  has "$T/log.stderr" "subscription-only.sh is missing"
+}
 first_line() { head -n 1 "$STUB/calls/ABC-$1/stdin"; }
 test_mode_is_the_first_line_of_every_prompt() {
   export MODE=/from-environment

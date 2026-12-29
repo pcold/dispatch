@@ -4,8 +4,6 @@
 # Runs one Claude session and records its exit code. Started by dispatch.sh.
 set -u
 umask 077
-# shellcheck source=/dev/null
-. "$(dirname "$0")/subscription-only.sh" || exit 97
 # Do not stop the session's background work 10 minutes after its last turn.
 export CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0
 # build-lock.sh stops its command when this process is gone.
@@ -19,6 +17,8 @@ not_started() { # <why, and what to do>
   finish 98
 }
 
+# shellcheck source=/dev/null
+. "$(dirname "$0")/subscription-only.sh" || not_started "subscription-only.sh is missing next to job.sh."
 # An older dispatch.sh passes no mode, and its session would run without one.
 [ "$#" -ge 10 ] || not_started "dispatch.sh was updated while it ran. Restart the dispatcher."
 cd "$worktree" || finish 97
