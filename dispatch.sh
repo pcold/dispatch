@@ -393,13 +393,13 @@ check_pr() { # <ticket>; its session reported a ready pull request
   elif [ "$state" = OPEN ]; then
     read -r verdict why <<< "$(ready_check "$info" "$sha")"
     if [ "$verdict" = pass ] && [ -n "$FINDINGS_GATE" ]; then
-      # At the time limit this stops the whole process group, so that a child of the gate does not stay behind.
+      # At the time limit, or if this is stopped, the whole process group ends, so that no child of the gate stays behind.
       # A gate can call claude, so it gets no variables for API billing either.
       # shellcheck source=/dev/null
       (. "$ENGINE/subscription-only.sh" || exit 2
         exec perl -e 'my $limit = shift; my $pid = fork // exit 126;
         if (!$pid) { setpgrp; exec @ARGV or exit 127 }
-        $SIG{ALRM} = sub { kill KILL => -$pid; exit 124 };
+        $SIG{ALRM} = $SIG{INT} = $SIG{TERM} = $SIG{HUP} = sub { kill KILL => -$pid; exit 124 };
         alarm $limit; waitpid $pid, 0; exit($? & 127 ? 125 : $? >> 8)' 60 "$FINDINGS_GATE" "$t" "$pr" "$sha" \
         < /dev/null > "$LOGS/$t.findings" 2>&1)
       case "$?" in

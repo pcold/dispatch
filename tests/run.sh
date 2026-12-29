@@ -1397,6 +1397,7 @@ second'"
   checked ".checks += [$review, {context: \"second\", state: \"SUCCESS\"}]" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
 }
 test_findings_gate() {
+  local pass parent child
   printf '#!/bin/sh\necho "$@" > "%s/asked"\nenv > "%s/gate-env"\necho finding\nexit "$(cat "%s/gate-exit")"\n' "$T" "$T" "$T" > "$T/gate"
   export ANTHROPIC_API_KEY=x
   chmod +x "$T/gate"
@@ -1417,6 +1418,15 @@ test_findings_gate() {
   printf '#!/bin/sh\nsleep 20 &\necho "$!" > "%s/child"\nwait\n' "$T" > "$T/gate"; echo 1 > "$STUB/limit"
   checked . in_review "the findings gate gave no answer" ""
   eventually gone "$(cat "$T/child")"
+  # The same if the gate is interrupted, for example with Ctrl-C.
+  rm "${STUB:?}/limit" "$T/child"
+  printf '#!/bin/sh\nsleep 20 &\necho "$PPID $!" > "%s/child"\nwait\n' "$T" > "$T/gate"
+  dispatch once & pass="$!"
+  eventually test -s "$T/child"
+  read -r parent child < "$T/child"
+  kill -INT "$parent"; wait "$pass"
+  eventually gone "$child"
+  eq "$(state 1 reason)" "the findings gate gave no answer"
 }
 test_failed_change_is_tried_again_without_an_event() {
   webhook
