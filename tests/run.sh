@@ -1649,6 +1649,7 @@ push_passes() {
 }
 test_local_review_blocks_every_push_with_a_defect() {
   reviewed_session
+  has "$STUB/calls/ABC-1/stdin" "give the push command a timeout of 1800000 ms"
   finds DEFECT NIT
   push_refused "- DEFECT at a.sh:5: DEFECT text"
   has "$T/err" "- NIT at a.sh:5: NIT text"

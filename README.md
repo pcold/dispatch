@@ -111,14 +111,14 @@ the subscription, also if the CI pays for its own with API credits.
   fix attempts again.
 - If a DEFECT is wrong, the session says so in a commit message. The review reads the commits, and also the title and the
   description of the open pull request.
-- A review that does not finish refuses the push too, but is not a round. This happens if GitHub or Claude does not answer,
-  or if the hook cannot read the workflow. As inputs it reads plain and quoted text on one line and `|` blocks, but no
+- A review that does not finish refuses the push too, but does not use a fix attempt. This happens if GitHub or Claude
+  does not answer, or if the hook cannot read the workflow. As inputs it reads plain and quoted text on one line and `|` blocks, but no
   expressions such as `${{ vars.MODEL }}`.
 - Each commit is reviewed once. If a push fails after its review, for example because an SSH connection was closed
   meanwhile, the next push of the same commit needs no new review.
 - A review can take as long as `timeout-minutes` of the workflow, by default 25 minutes and at most 28, without any output
   of the session. Keep `STALL_TIMEOUT` above that. It also counts for `PROGRESS_TIMEOUT` and `JOB_BUDGET`, so raise them
-  if a ticket needs more rounds. The engine raises the limit for one command of a session to 30 minutes. The whole push
+  if a ticket needs more fix attempts. The engine raises the limit for one command of a session to 30 minutes. The whole push
   must fit into that, with the project's own `pre-push` hook, or it is stopped and its review is lost.
 - `REPO_DIR` must be a full clone, neither shallow nor partial.
 - `git push --no-verify` skips the review. If the session then reports a head that has not passed, the
