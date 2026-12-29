@@ -15,7 +15,7 @@ load_config() { # <file>
   local key linear_key="${LINEAR_API_KEY:-}"
   # Clear the keys first so that only the config file can set them.
   unset LINEAR_TEAM GH_REPO REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE GATES \
-    BASE_BRANCH BRANCH_PREFIX MAX_JOBS MODEL PERMISSION_MODE BUILD_LOCK LOOP_SLEEP \
+    BASE_BRANCH BRANCH_PREFIX MAX_JOBS MODEL MODE PERMISSION_MODE BUILD_LOCK LOOP_SLEEP \
     STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT MAX_TURNS MAX_RESUMES NOTIFY_CMD LINEAR_API_KEY
   [ -f "$1" ] || die "config file not found: $1"
   CONFIG_DIR="$(cd "$(dirname "$1")" && pwd)"
@@ -33,6 +33,8 @@ load_config() { # <file>
   : "${PERMISSION_MODE:=bypassPermissions}" "${BUILD_LOCK:=}" "${LOOP_SLEEP:=30}"
   : "${STALL_TIMEOUT:=1800}" "${MAX_RESUMES:=2}" "${NOTIFY_CMD:=}"
   : "${JOB_BUDGET:=3600}" "${PROGRESS_TIMEOUT:=2400}" "${MAX_TURNS:=}"
+  : "${MODE=/poteto-mode}" # without a colon, because an empty value turns it off
+  [[ "$MODE" =~ ^(/[^[:space:]]+)?$ ]] || die "config: MODE must be one slash command without arguments, or empty"
   for key in REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE BUILD_LOCK NOTIFY_CMD; do
     case "${!key}" in /* | '') ;; *) die "config: $key must be an absolute path" ;; esac
   done
@@ -394,7 +396,7 @@ launch() { # <ticket>
   DISPATCH_ENGINE="$ENGINE" BUILD_LOCK="$BUILD_LOCK" DISPATCH_BASE_BRANCH="$BASE_BRANCH" \
     DISPATCH_PUSH_GUARD="$DISPATCH_HOME/push-guard/$t" nohup "$BASH" "$ENGINE/job.sh" "$t" \
     "$(sget "$t" worktree)" "$base" "$STATE/$t.exit" "$MODEL" "$PERMISSION_MODE" \
-    "$flag" "$session" "$MAX_TURNS" < /dev/null >> "$LOGS/job-wrapper.log" 2>&1 3<&- &
+    "$flag" "$session" "$MAX_TURNS" "$MODE" < /dev/null >> "$LOGS/job-wrapper.log" 2>&1 3<&- &
   sset "$t" pid "$!"
   log "$t: launched attempt $n, pid $!, $flag $session"
 }
@@ -520,12 +522,31 @@ cleanup_is_running() {
 }
 
 # ---------- commands ----------
+check_mode() { # stops the engine if claude does not have the skill of MODE; a session would only ignore the command
+  local commands
+  [ -n "$MODE" ] || return 0
+  # Asks claude itself, in REPO_DIR, because a project can have skills and plugins of its own. The first event of a
+  # session lists its commands. /usage needs no model, so this uses no tokens.
+  commands="$(
+    # shellcheck source=/dev/null
+    . "$ENGINE/subscription-only.sh" || exit
+    cd "$REPO_DIR" && echo /usage | perl -e 'alarm shift; exec @ARGV' 60 \
+      claude -p --no-session-persistence --settings '{"disableAllHooks":true}' \
+      --output-format stream-json --verbose 2>> "$DISPATCH_HOME/dispatch.log" |
+      jq -rR 'fromjson? | objects | select(.subtype == "init") | .slash_commands[]?'
+  )"
+  [ -n "$commands" ] || die "could not ask claude in $REPO_DIR for its skills, to check MODE; see dispatch.log"
+  # The skill of a plugin is listed as plugin:skill, and claude also accepts it without the plugin.
+  case $'\n'"$commands"$'\n' in *[$'\n':]"${MODE#/}"$'\n'*) return 0 ;; esac
+  die "claude has no skill for MODE $MODE in $REPO_DIR. Install it there or for the user, or set MODE in the config"
+}
 run() { # <run|once>
   local tool pid stop="" retry="$1"
   for tool in claude gh git jq perl ${LINEAR_API_KEY:+curl}; do
     command -v "$tool" > /dev/null || die "$tool is not on PATH"
   done
   mkdir -p "$TICKETS" "$STATE" "$LOGS" "$WORKTREE_ROOT" || die "could not create the state directories"
+  check_mode # takes seconds, so it must not come between the search for another dispatcher and the pid file
   pid="$(loop_pid)"
   [ -z "$pid" ] || die "already running as pid $pid"
   rm -f "${PIDFILE:?}"

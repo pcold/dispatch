@@ -10,6 +10,7 @@ GATES='"$DISPATCH_ENGINE/build-lock.sh" make test'
 
 MAX_JOBS=2
 MODEL="opus"
+# MODE="/poteto-mode"  # skill that every session starts in, "" for none
 BUILD_LOCK="/tmp/example-build.lock"
 JOB_BUDGET=3600       # seconds that one session attempt may run
 PROGRESS_TIMEOUT=2400 # seconds without a new commit

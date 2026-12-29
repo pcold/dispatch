@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
-# Stub perl: reads the clock from $STUB/clock (default 1000). Everything else runs in the real perl,
-# and so does a clock that goes on while the machine sleeps, which makes the tests of the timers fail.
+# Stub perl: reads the clock from $STUB/clock (default 1000), and the time limit of a command from $STUB/limit if that
+# exists. Everything else runs in the real perl, and so does a clock that goes on while the machine sleeps, which makes
+# the tests of the timers fail.
 case "$*" in
   *'clock_gettime($^O eq "darwin" ? 8 : 1)'*) if [ -f "$STUB/clock" ]; then cat "$STUB/clock"; else echo 1000; fi ;;
+  *'alarm shift; exec @ARGV'*)
+    if [ -f "$STUB/limit" ]; then set -- "$1" "$2" "$(cat "$STUB/limit")" "${@:4}"; fi
+    exec /usr/bin/perl "$@" ;;
   *) exec /usr/bin/perl "$@" ;;
 esac
