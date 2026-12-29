@@ -130,8 +130,8 @@ failed one, with the pull request, the direction, the reason and the SHA. A fail
 pass.
 
 The engine does not start a session for a pull request that fails the check. To do that, run `cleanup` and queue the
-ticket again. It also never accepts a head that the session did not report. It cannot read more than 100 check runs at
-one head, and such a pull request stays `in_review`.
+ticket again. It also never accepts a head that the session did not report. It cannot read more than 100 check runs
+and commit statuses at one head, and such a pull request stays `in_review`.
 
 A merge makes the ticket `merged` in the next pass, whatever the check says. If the reported pull request is closed, a
 merge of another one from the same branch counts. A ticket that is `waiting`, `stuck` or `parked` also becomes
