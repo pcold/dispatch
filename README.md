@@ -109,8 +109,9 @@ its state file is exactly one of these:
 | `blocked-by:ABC-10` | Another ticket must be finished first. |
 
 - The engine does not check these rules. It tells the session about the reasons, and your prompt says when they apply.
-- `DISPATCH_RESULT: stuck <reason>` also parks the ticket if the text after `stuck` starts with one of these reasons.
-  With any other text, the ticket is `stuck`.
+- `DISPATCH_RESULT: stuck <reason>` also parks the ticket if the text after `stuck` starts with one of these reasons,
+  and a space, `,`, `;`, `:` or the end of the line follows, with or without one `.` before it. With any other text, for
+  example `size-limit.txt is missing`, the ticket is `stuck`.
 - After `parked`, any other text counts as `awaiting-human`.
 - `blocked-by:` needs the full ID of a ticket of `LINEAR_TEAM`. Without one, it counts as other text.
   `result` in the state file keeps what the session reported.
