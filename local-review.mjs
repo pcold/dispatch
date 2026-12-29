@@ -1,13 +1,12 @@
-// local-review.mjs <action> <workflow> <changes> <tree> <base sha> <head sha>
-// Reviews <tree> as CI does: the prompt, options, risk rules and verdict are the code of pcold/actions in <action>, and
-// the inputs come from the project's <workflow>. Prints the result as JSON. local-review.sh starts it in a repository
-// that has both commits.
+// local-review.mjs <action> <workflow> <changes> <base sha> <head sha>
+// Reviews the checkout in the current directory as CI does: the prompt, options, risk rules and verdict are the code of
+// pcold/actions in <action>, and the inputs come from the project's <workflow>. Prints the result as JSON.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { accessSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-const [action, workflow, changes, tree, base, head] = process.argv.slice(2);
+const [action, workflow, changes, base, head] = process.argv.slice(2);
 const load = (file) => import(pathToFileURL(`${action}/claude-review/src/${file}`).href);
 const { composeSummary, nitsBlockFrom, prepareFindings, reviewOptions, reviewPrompt } = await load('review.ts');
 const { highRiskReasons, riskRulesFrom } = await load('risk.ts');
@@ -24,7 +23,7 @@ function mapping(lines) {
   for (const line of lines) {
     const depth = line.search(/\S/);
     // The items of a list can be as deep as its key.
-    if (depth === -1 || depth > indent || /^ *-( |$)/.test(line)) values[name]?.push(line);
+    if (depth === -1 || depth > indent || (depth === indent && /^ *-( |$)/.test(line))) values[name]?.push(line);
     else if (line[depth] === '#' || line === '---') continue;
     else if (depth < indent) break;
     else {
@@ -48,15 +47,15 @@ function scalar([first, ...rest]) {
     return rest.map((line) => line.slice(indent)).join('\n').trimEnd();
   }
   assert(rest.every((line) => /^\s*(#.*)?$/.test(line)), `cannot read a value of several lines: ${first}`);
-  const [, double, single, plain] =
-    /^(?:"([^"\\]*)"|'([^']*)'|([^'"|>&*!{[#].*?)?)(?:(?:^| +)#.*)?$/.exec(first) ?? assert.fail(`cannot read: ${first}`);
-  return double ?? single ?? plain ?? '';
+  const form = /^(?:"([^"\\]*)"|'((?:[^']|'')*)'|([^'"|>&*!{[#].*?)?)(?:(?:^| +)#.*)?$/;
+  const [, double, single, plain] = form.exec(first) ?? assert.fail(`cannot read: ${first}`);
+  return double ?? single?.replaceAll("''", "'") ?? plain ?? '';
 }
 
 const fileMapping = (file) => mapping(readFileSync(file, 'utf8').split(/\r?\n/));
 const inputs = below(fileMapping(`${action}/claude-review/action.yml`).inputs);
 const defaults = Object.entries(inputs).map(([name, value]) => {
-  const inline = /^\{(?:.*?\bdefault: *('[^']*'|[^,}]*))?.*\}$/.exec(value[0]);
+  const inline = /^\{(?:.*?\bdefault: *('(?:[^']|'')*'|[^,}]*))?.*\}$/.exec(value[0]);
   return [name, scalar(inline ? [inline[1]?.trim() ?? '', ...value.slice(1)] : (below(value).default ?? ['']))];
 });
 const uses = /^ *uses: *pcold\/actions\/\.github\/workflows\/claude-review\.yml@/;
@@ -68,7 +67,7 @@ const environment = {
   HEAD_SHA: head,
   CHANGES_FILE: changes,
 };
-required(environment, 'HIGH_RISK_PATHS');
+accessSync(required(environment, 'CONTRACT'));
 const risky = highRiskReasons(riskRulesFrom(environment), base, head, process.cwd()).length > 0;
 const model = required(environment, risky ? 'HIGH_RISK_MODEL' : 'STANDARD_MODEL');
 const options = reviewOptions(environment, model);
@@ -95,7 +94,6 @@ const args = Object.entries(flags).flatMap(([name, value]) => [
 // job.sh lets a command of the session run for 30 minutes. A push that is stopped there would leave no message.
 const minutes = Math.min(Number(required(environment, 'TIMEOUT_MINUTES')), 28);
 const { stdout, error } = spawnSync('claude', ['-p', ...args], {
-  cwd: tree,
   input: reviewPrompt(environment),
   encoding: 'utf8',
   stdio: ['pipe', 'pipe', 'inherit'],

@@ -8,8 +8,8 @@ sha="$1" branch="$2" engine="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fix_attempts=2 # a DEFECT after these parks the ticket
 refuse() { echo "dispatch: refused to push $branch: $*" >&2; exit 1; }
 
-plain_git() { # git in an empty repository that borrows the objects of the clone, so that no setting or variable applies
-  env -i PATH="$PATH" HOME=/dev/null GIT_CONFIG_NOSYSTEM=1 git --git-dir="$tmp/git" "$@"
+plain_git() { # git in a repository of its own, so that no setting of the clone, the user or the session applies
+  env -i PATH="$PATH" HOME=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$tmp/tree" "$@"
 }
 review() { # prints the result as JSON
   local base prs ref objects
@@ -19,11 +19,10 @@ review() { # prints the result as JSON
   # shellcheck source=/dev/null
   . "$engine/subscription-only.sh" || return
   base="$(git rev-parse -q --verify "refs/remotes/origin/$DISPATCH_BASE_BRANCH")" || return
-  # The files of the commit, because those in the worktree can differ.
-  GIT_INDEX_FILE="$tmp/index" git read-tree "$sha" &&
-    GIT_INDEX_FILE="$tmp/index" git checkout-index -q -a --prefix="$tmp/tree/" || return
-  objects="$(git rev-parse --path-format=absolute --git-path objects)" && plain_git init -q --bare &&
-    printf '%s\n' "$objects" > "$tmp/git/objects/info/alternates" || return
+  # A checkout of the commit, as in CI, because the files in the worktree can differ. It uses the objects of the clone.
+  objects="$(git rev-parse --path-format=absolute --git-path objects)" && mkdir "$tmp/tree" && plain_git init -q &&
+    printf '%s\n' "$objects" > "$tmp/tree/.git/objects/info/alternates" &&
+    plain_git checkout -q --detach "$sha" || return
   # The same text as in CI. Before the pull request exists, that is only the commits and the diff.
   prs="$(gh pr list -R "$DISPATCH_GH_REPO" --head "$branch" --state open --json title,body,isCrossRepository)" || return
   { printf '%s' "$prs" | jq -r '.[] | select(.isCrossRepository != true) | .title, .body' &&
@@ -33,8 +32,8 @@ review() { # prints the result as JSON
   [ -n "$ref" ] || { echo "$DISPATCH_LOCAL_REVIEW does not use the review of pcold/actions" >&2; return 1; }
   git init -q "$tmp/action" && git -C "$tmp/action" fetch -q --depth 1 https://github.com/pcold/actions "$ref" &&
     git -C "$tmp/action" checkout -q FETCH_HEAD || return
-  cd "$tmp/git" && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 node "$engine/local-review.mjs" "$tmp/action" \
-    "$tmp/tree/$DISPATCH_LOCAL_REVIEW" "$tmp/changes" "$tmp/tree" "$base" "$sha"
+  cd "$tmp/tree" && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 node "$engine/local-review.mjs" "$tmp/action" \
+    "$DISPATCH_LOCAL_REVIEW" "$tmp/changes" "$base" "$sha"
 }
 
 # A head keeps its result, so that a push that failed afterwards does not pay for another review.

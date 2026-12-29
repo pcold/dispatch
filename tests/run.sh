@@ -1611,6 +1611,7 @@ jobs:
       review-auth: sub
       max-turns: '7' # fewer
       standard-model: "the project's" # model
+      high-risk-model: 'it''s risky'
       instructions: |
         First line.
 
@@ -1621,7 +1622,8 @@ jobs:
     with:
       contract: of-another-job
 END
-  git -C "$T/repo" add review.yml && git -C "$T/repo" commit -q -m workflow && git -C "$T/repo" push -q origin main
+  mkdir "$T/repo/docs"; touch "$T/repo/docs/c#.md"
+  git -C "$T/repo" add review.yml docs && git -C "$T/repo" commit -q -m workflow && git -C "$T/repo" push -q origin main
 }
 reviewed_session() { # runs ABC-1 with the local review, and commits its first work
   workflow
@@ -1712,6 +1714,10 @@ test_local_review_that_does_not_finish_blocks() {
     git -C "$T/wt/abc-1" commit -q -a -m broken
     push_refused "cannot read"
   done
+  # CI refuses a contract that is not there.
+  sed 's/docs.c#.md/moved.md/' "$T/repo/review.yml" > "$T/wt/abc-1/review.yml"
+  git -C "$T/wt/abc-1" add review.yml; work moved; push_refused "moved.md"
+  has "$T/err" "the local review did not finish"
   # A review over its time limit, which is a third of a second here.
   sed 's/max-turns: .*/timeout-minutes: 0.005/' "$T/repo/review.yml" > "$T/wt/abc-1/review.yml"
   git -C "$T/wt/abc-1" add review.yml; work limited
@@ -1738,8 +1744,7 @@ test_local_review_is_the_one_of_the_ci() {
 a reason"
   touch "$T/wt/abc-1/uncommitted"
   push_passes
-  eq "$(cat "$STUB/review-files")" "committed
-review.yml"
+  eq "$(paste -s -d ' ' "$STUB/review-files")" "committed docs review.yml"
   eq "$(grep -v ^changes: "$STUB/review-stdin")" "contract: docs/c#.md
 paths: **/auth/**
 *.tf
@@ -1752,8 +1757,14 @@ First line.
   ! grep -q "Of a fork" "$STUB/review-changes" || fail "read the pull request of a fork"
   eq "$(paste -s -d ' ' "$STUB/review-args")" "-p --model the project's --max-turns 7 --effort high --tools Read,Grep --allowedTools Read,Grep --disallowedTools Read(//proc/**) --permission-mode dontAsk --setting-sources  --json-schema {\"type\":\"object\"} --output-format json --no-session-persistence --strict-mcp-config"
   ! grep -E '^(ANTHROPIC_|CLAUDE_CODE_USE_)' "$STUB/review-env" || fail "billing variable reached the review"
-  touch "$T/wt/abc-1/x.tf"; git -C "$T/wt/abc-1" add x.tf; work risky; push_passes
-  has "$STUB/review-args" risky-model
+  # The attributes of the project count, as in CI, and so does an empty input.
+  echo '*.tf -diff' > "$T/wt/abc-1/.gitattributes"; echo text > "$T/wt/abc-1/x.tf"
+  sed "s/max-turns: .*/high-risk-paths: ''/" "$T/repo/review.yml" > "$T/wt/abc-1/review.yml"
+  git -C "$T/wt/abc-1" add .gitattributes x.tf review.yml; work risky; push_passes
+  has "$STUB/review-args" "it's risky"
+  has "$STUB/review-changes" "Binary files /dev/null and b/x.tf differ"
+  has "$STUB/review-stdin" "paths: "
+  ! grep -qF '*.tf' "$STUB/review-stdin" || fail "used the default of an empty input"
 }
 skipping_the_review() { # ABC-1 pushes the refused commit with --no-verify and reports it
   local head

@@ -112,8 +112,8 @@ the subscription, also if the CI pays for its own with API credits.
 - If a DEFECT is wrong, the session says so in a commit message. The review reads the commits, and also the title and the
   description of the open pull request.
 - A review that does not finish refuses the push too, but does not use a fix attempt. This happens if GitHub or Claude
-  does not answer, or if the hook cannot read the workflow. As inputs it reads plain and quoted text on one line and `|` blocks, but no
-  expressions such as `${{ vars.MODEL }}`.
+  does not answer, if the contract does not exist, or if the hook cannot read the workflow. As inputs it reads `|` blocks
+  and plain or quoted text on one line. It reads no expressions such as `${{ vars.MODEL }}`, and no `\` in double quotes.
 - Each commit is reviewed once. If a push fails after its review, for example because an SSH connection was closed
   meanwhile, the next push of the same commit needs no new review.
 - A review can take as long as `timeout-minutes` of the workflow, by default 25 minutes and at most 28, without any output
