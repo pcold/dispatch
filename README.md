@@ -52,7 +52,8 @@ The statuses `done`, `in_review` and `ready_to_merge` are not enough, because th
 mention such as `Closes ABC-10` in a description is not enough either.
 
 Text in parentheses is ignored, and `Blocked by: none` blocks nothing. A line that the engine cannot read blocks the
-ticket, and `status` shows why. Tickets that are blocked or held do not delay the ones after them.
+ticket. `status` shows what blocks a ticket after a pass has tried to start it. Tickets that are blocked or held do not
+delay the ones after them.
 
 A ticket runs on branch `<BRANCH_PREFIX>/abc-12-<title>` in `$WORKTREE_ROOT/abc-12`. If GitHub or
 `git fetch` fails, the ticket stays queued and the next pass retries it. If the branch already exists locally
@@ -369,6 +370,8 @@ key](#linear-api-key) and the [webhook](#webhook), settings come only from this 
 | `BASE_BRANCH` | `main` | Branch on `origin` that new ticket branches start from. |
 | `BRANCH_PREFIX` | `dispatch` | First part of ticket branch names. |
 | `MAX_JOBS` | `1` | Maximum number of sessions at a time. |
+| `SLOT_DIR` | unset | Directory of the [shared job limit](#shared-job-limit) of the machine. |
+| `MACHINE_MAX_JOBS` | required with `SLOT_DIR` | Maximum number of sessions at a time of all projects with the same `SLOT_DIR`. |
 | `MODEL` | `opus` | Model for every session. |
 | `MODE` | `/poteto-mode` | Slash command of the skill that every session starts in. `MODE=""` turns it off. See [Mode](#mode). |
 | `PERMISSION_MODE` | `bypassPermissions` | Claude permission mode. The default runs every tool without asking. |
@@ -393,6 +396,23 @@ and `@@GATES@@`. The engine adds the ticket text and the `DISPATCH_RESULT` instr
 Sessions run builds under the lock with `"$DISPATCH_ENGINE/build-lock.sh" <command>`. Without `BUILD_LOCK`
 the command runs directly. The lock is `flock(2)`, so it also works with `flock <file>` on Linux. When the
 session's job ends for any reason, `build-lock.sh` stops the command and releases the lock.
+
+### Shared job limit
+
+Projects on one machine share a job limit if their configs have the same `SLOT_DIR` and `MACHINE_MAX_JOBS`. A session
+then starts only if its own project is below `MAX_JOBS`, and if one of the `MACHINE_MAX_JOBS` slots is free. If no slot
+is free, the pass starts no more sessions, and the next pass tries again. `status` then shows
+`waits for a free slot in SLOT_DIR` for the ticket at which the pass stopped, but not for the tickets behind it, which it
+did not try. The slots have no order between projects, so a project can use all of them if its `MAX_JOBS` allows it.
+
+A slot is a `flock(2)` lock on a file in `SLOT_DIR` that the session's job holds. It is free again when the job ends,
+also after a crash or a restart of the machine. If a job is killed and its session goes on without it, the slot stays in
+use until that session ends. The project's engine stops such a session in its next pass.
+
+- All dispatchers must run as the same user, and `SLOT_DIR` must be on a local disk.
+- Do not delete the files in it while a session runs, and do not use a directory that the system cleans, such as `/tmp`.
+- A session that started before its project had a `SLOT_DIR` has no slot. After you lower `MACHINE_MAX_JOBS`, sessions in
+  the slots above it continue. In both cases, more sessions can run than the limit allows until these have ended.
 
 ### Mode
 
