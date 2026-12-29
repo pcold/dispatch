@@ -1610,6 +1610,7 @@ jobs:
   # A comment: with a colon
       review-auth: sub
       max-turns: '7' # fewer
+      standard-model: "the project's" # model
       instructions: |
         First line.
 
@@ -1666,6 +1667,11 @@ test_local_review_blocks_every_push_with_a_defect() {
   eq "$(reviews)" 4
   # A push that deletes a branch or only sends a tag has nothing to review.
   session_git push -q origin HEAD:refs/tags/x ":$THING" || fail "the push failed"
+  # The project's own hook comes first, and can refuse without paying for a review.
+  mkdir -p "$T/repo/.git/hooks"
+  printf '#!/bin/sh\necho "the project refuses" >&2\nexit 1\n' > "$T/repo/.git/hooks/pre-push"
+  chmod +x "$T/repo/.git/hooks/pre-push"
+  work more; push_refused "the project refuses"
   eq "$(reviews)" 4
 }
 test_third_local_review_with_a_defect_parks() {
@@ -1743,7 +1749,7 @@ First line.
   grep -qx "    a reason" "$STUB/review-changes" || fail "the review does not see the text of a commit"
   grep -qx "diff --git a/committed b/committed" "$STUB/review-changes" || fail "the review does not see the diff"
   ! grep -q "Of a fork" "$STUB/review-changes" || fail "read the pull request of a fork"
-  eq "$(paste -s -d ' ' "$STUB/review-args")" "-p --model standard-model --max-turns 7 --effort high --tools Read,Grep --allowedTools Read,Grep --disallowedTools Read(//proc/**) --permission-mode dontAsk --setting-sources  --json-schema {\"type\":\"object\"} --output-format json --no-session-persistence --strict-mcp-config"
+  eq "$(paste -s -d ' ' "$STUB/review-args")" "-p --model the project's --max-turns 7 --effort high --tools Read,Grep --allowedTools Read,Grep --disallowedTools Read(//proc/**) --permission-mode dontAsk --setting-sources  --json-schema {\"type\":\"object\"} --output-format json --no-session-persistence --strict-mcp-config"
   ! grep -E '^(ANTHROPIC_|CLAUDE_CODE_USE_)' "$STUB/review-env" || fail "billing variable reached the review"
   touch "$T/wt/abc-1/x.tf"; git -C "$T/wt/abc-1" add x.tf; work risky; push_passes
   has "$STUB/review-args" risky-model

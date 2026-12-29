@@ -47,9 +47,9 @@ function scalar([first, ...rest]) {
     return rest.map((line) => line.slice(indent)).join('\n').trimEnd();
   }
   assert(rest.every((line) => /^\s*(#.*)?$/.test(line)), `cannot read a value of several lines: ${first}`);
-  const [, , quoted, plain] =
-    /^(?:(['"])([^'"\\]*)\1|([^'"|>&*!{[#].*?)?)(?:(?:^| +)#.*)?$/.exec(first) ?? assert.fail(`cannot read: ${first}`);
-  return quoted ?? plain ?? '';
+  const [, double, single, plain] =
+    /^(?:"([^"\\]*)"|'([^']*)'|([^'"|>&*!{[#].*?)?)(?:(?:^| +)#.*)?$/.exec(first) ?? assert.fail(`cannot read: ${first}`);
+  return double ?? single ?? plain ?? '';
 }
 
 const fileMapping = (file) => mapping(readFileSync(file, 'utf8').split(/\r?\n/));
