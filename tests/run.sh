@@ -382,6 +382,7 @@ test_config_is_validated() {
   config LINEAR_API_KEY=lin_secret
   ! dispatch status 2> "$T/err" || fail "accepted LINEAR_API_KEY in the config"
   has "$T/err" "LINEAR_API_KEY must come from the environment"
+  ! LINEAR_API_KEY=lin_secret dispatch status 2> /dev/null || fail "accepted the key of the environment in the config"
 }
 test_build_lock() {
   local lock="$ROOT/build-lock.sh" i
