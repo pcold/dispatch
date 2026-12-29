@@ -97,8 +97,10 @@ The engine tells sessions to open pull requests as drafts. When a session report
 checks it. The check passes if all of this is true:
 
 - The pull request is open, comes from the ticket's branch, and its head is the full SHA that the session reported.
-- At least one check ran at the head, and all are green. Only the newest run of a check counts. Skipped runs do not
-  count, so your CI must also run on drafts.
+- At least one check ran at the head, and all are green. Skipped runs do not count, so your CI must also run on drafts.
+- Only the newest run of a check counts. Jobs with the same name in the same workflow, or in two workflows with the
+  same name, are one check, as in `gh pr checks`, so an earlier failure of one can be hidden. Give the jobs of a
+  matrix different names.
 - Each check in `REVIEW_CHECKS` succeeded at the head. Leave it unset if the repository has no AI review.
 - No review thread is unresolved.
 - `FINDINGS_GATE`, if it is set, exits with 0.
@@ -106,7 +108,9 @@ checks it. The check passes if all of this is true:
 
 The engine then marks the draft ready. The next pass reads the pull request again. If it still passes, is not a draft
 and its merge state is `CLEAN`, the ticket becomes `ready_to_merge`. The merge state is not a condition for marking it
-ready, because branch protection can keep a draft `BLOCKED`.
+ready, because branch protection can keep a draft `BLOCKED`. If the protection requires an approval, the ticket stays
+`in_review` until somebody approves, and only then does the `ready` event go out. The event does not ask for that
+approval.
 
 If the check fails, the engine makes the pull request a draft again, also after a person marked it ready. It does not
 do so while checks run, or because of the merge state. It also marks a draft ready again that a person made a draft,
@@ -127,9 +131,9 @@ the names. The page of the pull request can also show the name of the workflow a
 it. Name a check that succeeds only if the review is clean at the head, and that also runs on drafts.
 
 **Findings gate.** The engine runs `FINDINGS_GATE <ticket> <pr> <sha>` in every pass in which the rest of the check
-passes. Exit code 0 means that all findings are addressed, 1 that some are open. Any other code, or no end within 60
-seconds, means that it could not tell, and the next pass asks again. As in a session, the variables for API billing are
-removed. `logs/ABC-12.findings` has its last output.
+passes, whether or not there is a merge conflict. Exit code 0 means that all findings are addressed, 1 that some are
+open. Any other code, or no end within 60 seconds, means that it could not tell, and the next pass asks again. As in a
+session, the variables for API billing are removed. `logs/ABC-12.findings` has its last output.
 
 ## Webhook
 

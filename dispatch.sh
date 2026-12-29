@@ -313,7 +313,7 @@ branch_pr() { # <branch>; prints "open", "merged <pr> <sha>" or "none", or nothi
     jq -r 'map(select(.isCrossRepository != true)) | if any(.[]; .state == "OPEN") then "open"
       else ([.[] | select(.state == "MERGED") | "merged \(.number) \(.headRefOid)"][0] // "none") end'
 }
-check_branch() { # <ticket>; for a ticket without a reported pull request
+check_branch() { # <ticket>; looks by the branch for a merge, or for an open pull request that must be a draft
   local branch pr
   branch="$(sget "$1" branch)"
   # For a merge that it found before a launch, an older engine saved the branch only in this reason.
