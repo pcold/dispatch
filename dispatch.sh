@@ -255,7 +255,7 @@ claim_slot() { # <ticket>; locks a free slot in SLOT_DIR as descriptor 9; fails 
       # which holds a slot of its own.
       session="$(cat "$SLOT")"
       if [ -z "$session" ] || [ -z "$(find_pids " -p --" " $session ")" ] ||
-        [ -n "$(find_pids "/job.sh " " $session ")" ]; then return 0; fi
+        [ -n "$(find_pids "/job.sh " " $session")" ]; then return 0; fi
     fi
   done
   exec 9>&-

@@ -305,6 +305,7 @@ test_slot_of_a_killed_job_is_reclaimed() {
   dispatch2 once; eventually started 2
 }
 test_resume_in_another_slot_leaves_the_old_one_free() {
+  config 'MODE=""' # so the session id is the last argument of job.sh that is not empty, and ps on Linux ends with it
   two_instances 2 3
   queue 1 2
   dispatch once; eventually started 2
