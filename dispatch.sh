@@ -251,9 +251,11 @@ claim_slot() { # <ticket>; locks a free slot in SLOT_DIR as descriptor 9; fails 
       exit 0 if flock($slot, LOCK_EX | LOCK_NB);
       die "slot: cannot lock: $!\n" if $! != EWOULDBLOCK;
       exit 1' 2>> "$DISPATCH_HOME/dispatch.log"; then
-      # The session can outlive job.sh. Until it is stopped, it still uses the slot.
+      # The session can outlive job.sh. Until it is stopped, it still uses the slot. If it has a job.sh, that is a resume,
+      # which holds a slot of its own.
       session="$(cat "$SLOT")"
-      if [ -z "$session" ] || [ -z "$(find_pids " -p --" " $session ")" ]; then return 0; fi
+      if [ -z "$session" ] || [ -z "$(find_pids " -p --" " $session ")" ] ||
+        [ -n "$(find_pids "/job.sh " " $session ")" ]; then return 0; fi
     fi
   done
   exec 9>&-

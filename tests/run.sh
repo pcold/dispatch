@@ -304,6 +304,16 @@ test_slot_of_a_killed_job_is_reclaimed() {
   kill -9 "$session"; eventually gone "$session"
   dispatch2 once; eventually started 2
 }
+test_resume_in_another_slot_leaves_the_old_one_free() {
+  two_instances 2 3
+  queue 1 2
+  dispatch once; eventually started 2
+  finish 1; finish 2 0 ""
+  eventually gone "$(state 1 pid)"; eventually gone "$(state 2 pid)"
+  dispatch once; eventually started 3 # ABC-2 ran in the second slot, and its resume takes the first one
+  dispatch2 once; eventually started 4
+  eq "$(running)" 2
+}
 test_max_jobs_applies_below_the_slots() {
   two_instances 3 4 5
   config MAX_JOBS=1
