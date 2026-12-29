@@ -1341,7 +1341,7 @@ test_ready_check_refuses() {
   local back="7 draft=true" old='.startedAt = "2025-01-01T00:00:00Z"' new='.startedAt = "2027-01-01T00:00:00Z"'
   reported
   not_ready() { checked ".isDraft = false | $1" in_review "$2" "$3"; }
-  not_ready '.oid = "x"' "the head is $SHA, not the reported $SHA" "$back"
+  not_ready '.oid = "x"' "GitHub does not list the checks of the head yet" ""
   not_ready '.checks = null' "no check has run at the head" "$back"
   not_ready '.checks = []' "no check has run at the head" "$back"
   not_ready '.checks[0].conclusion = "SKIPPED"' "no check has run at the head" "$back"

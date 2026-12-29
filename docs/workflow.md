@@ -89,10 +89,10 @@ flowchart TD
 - **Draft.** Before the engine queues or starts a session, it makes the open pull request of the ticket a draft. If that
   fails, the session does not start.
 - **Merged.** Only `cleanup` removes a merged ticket for now. Automatic cleanup is planned.
-- **Hold and blockers.** Neither is a status, and a `Blocked by:` line in the ticket does not park it. They
-  only stop the engine from starting or resuming a ticket, until `release` or until each blocker has a pull
-  request that is merged into `BASE_BRANCH`, or its Linear issue is Done or Canceled. A blocker that is only
-  `done` still blocks. A running session continues.
+- **Hold and blockers.** Neither is a status, and a `Blocked by:` line in the ticket does not park it. They only stop
+  the engine from starting or resuming a ticket, until `release` or until each blocker has a pull request that is
+  merged into `BASE_BRANCH`, or its Linear issue is Done or Canceled. A blocker that is only `done`, `in_review` or
+  `ready_to_merge` still blocks. A running session continues.
 - **Local gate.** The engine puts `GATES` in the prompt, and the session runs it. The engine does not check it.
 - **Push.** The session pushes the ticket branch to the branch of the same name on `origin`. A git hook refuses a
   push to the base branch or the default branch.

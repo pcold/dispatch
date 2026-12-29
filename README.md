@@ -48,8 +48,8 @@ finished, and then starts without further action. A blocker is finished in one o
   [Linear API key](#linear-api-key). It counts even if nothing was merged into `BASE_BRANCH`, so if Linear closes issues
   on its own, let it do so only for merges into that branch.
 
-The status `done` is not enough, because the pull request can still be open. A mention such as `Closes ABC-10` in a
-description is not enough either.
+The statuses `done`, `in_review` and `ready_to_merge` are not enough, because the pull request is still open. A
+mention such as `Closes ABC-10` in a description is not enough either.
 
 Text in parentheses is ignored, and `Blocked by: none` blocks nothing. A line that the engine cannot read blocks the
 ticket, and `status` shows why. Tickets that are blocked or held do not delay the ones after them.

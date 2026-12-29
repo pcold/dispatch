@@ -357,7 +357,8 @@ ready_check() { # <pr info> <sha>; prints "pass", "wait <why>", or "draft <why>"
     [$last[] | select(.result != "SUCCESS" and .result != "NEUTRAL") | .name] as $failed |
     [$reviews | split("\n")[] | select(. != "") | . as $review |
       select(any($last[]; .name == $review and .result == "SUCCESS") | not)] as $missing |
-    if .headRefOid != $sha or $commit.oid != $sha then "draft the head is \(.headRefOid), not the reported \($sha)"
+    if .headRefOid != $sha then "draft the head is \(.headRefOid), not the reported \($sha)"
+    elif $commit.oid != $sha then "wait GitHub does not list the checks of the head yet"
     elif $all.totalCount > ($runs | length) then "wait more than 100 checks at the head, which the engine cannot read"
     elif any($runs[]; .result == "PENDING" or .result == "EXPECTED") then "wait checks are still running"
     elif $last == [] then "draft no check has run at the head"
