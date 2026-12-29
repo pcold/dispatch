@@ -18,7 +18,7 @@ setup() {
   export STUB="$T/stub" HOME="$T/home" PATH="$ROOT/tests/stubs:$PATH"
   export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com
   export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
-  unset GIT_CONFIG_COUNT DISPATCH_GIT_CONFIG_COUNT DISPATCH_PUSH_GUARD LINEAR_API_KEY
+  unset GIT_CONFIG_COUNT DISPATCH_GIT_CONFIG_COUNT DISPATCH_PUSH_GUARD LINEAR_API_KEY DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET
   mkdir -p "$STUB/release" "$STUB/linear" "$HOME" "$T/d/tickets"
   printf '%s\n' usage example-plugin:poteto-mode my-mode > "$STUB/commands"
   printf '#!/bin/sh\necho "$@" >> "%s/notified"\n' "$T" > "$T/notify"
@@ -201,11 +201,11 @@ test_waiting_ticket_can_end_without_a_session() {
   dispatch cleanup 2
   [ ! -e "$T/d/state/ABC-2.state" ] || fail "kept the state of a waiting ticket"
   queue 1
-  echo '[{"state":"MERGED"}]' > "$STUB/prs.json"
+  echo '[{"number":7,"state":"MERGED"}]' > "$STUB/prs.json"
   dispatch once
-  eq "$(state 1 status)" "done"
+  eq "$(state 1 status) $(state 1 reason)" "merged PR #7 is merged"
 }
-test_waiting_ticket_is_done_when_merged() {
+test_waiting_ticket_ends_when_merged() {
   queue 1
   dispatch once; eventually started 1
   dispatch hold 1
@@ -213,7 +213,7 @@ test_waiting_ticket_is_done_when_merged() {
   eq "$(state 1 status)" waiting
   echo '[{"state":"MERGED"}]' > "$STUB/prs.json"
   dispatch release 1; dispatch once
-  eq "$(state 1 status)" "done"
+  eq "$(state 1 status)" merged
 }
 test_cleanup_of_a_blocked_ticket() {
   queue 1
@@ -421,13 +421,13 @@ test_temporary_failure_keeps_ticket_queued() {
   eq "$(cat "$T/d/queue.txt")" 1
   mv "$T/away" "$T/origin.git"; dispatch once; eventually started 1
 }
-test_missing_ticket_is_stuck_and_merged_pr_is_done() {
+test_missing_ticket_is_stuck_and_merged_pr_is_merged() {
   queue 1 2
   rm "${T:?}/d/tickets/ABC-1.md"
   echo '[{"state":"CLOSED"},{"state":"MERGED"}]' > "$STUB/prs.json"
   dispatch once
   eq "$(state 1 status) $(state 1 reason)" "stuck no ticket file"
-  eq "$(state 2 status)" "done"
+  eq "$(state 2 status)" merged
   [ ! -e "$STUB/order" ] || fail "launched a session"
 }
 test_jobs_survive_a_loop_restart() {
@@ -937,7 +937,8 @@ test_cleanup_and_a_pass_exclude_each_other() {
   dispatch once; eventually started 1
   finish 1 0 ""
   mkdir "$T/bin"
-  printf '#!/bin/sh\ntouch "%s"\nsleep 1.5\necho "[]"\n' "$T/asked" > "$T/bin/gh"
+  # The list of all pull requests is the last question before a launch.
+  printf '#!/bin/sh\ncase "$*" in *"--state all"*) touch "%s"; sleep 1.5 ;; esac\necho "[]"\n' "$T/asked" > "$T/bin/gh"
   chmod +x "$T/bin/gh"
   # cleanup waits for a pass that is starting the ticket.
   PATH="$T/bin:$PATH" dispatch once & pass="$!"
@@ -1314,6 +1315,402 @@ test_loop_of_an_older_engine_does_not_start_a_session() {
     fail "job.sh succeeded without a mode"
   eq "$(cat "$T/exit")" 98
   has "$T/log.stderr" "Restart the dispatcher"
+}
+
+PASSED='{name: "test", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-01-01T00:00:00Z", checkSuite: {app: {slug: "github-actions"}, workflowRun: {event: "pull_request", workflow: {name: "CI"}}}}'
+pr() { # <jq filter>; the pull request of ABC-1, by default a draft that passes the ready check, with the filter applied
+  jq -n --arg sha "$SHA" "{state: \"OPEN\", isDraft: true, headRefName: \"dispatch/abc-1-fix-the-thing-1\",
+    headRefOid: \$sha, oid: \$sha, mergeStateStatus: \"CLEAN\", mergeable: \"MERGEABLE\", threads: [true, true], checks: [$PASSED]} | $1" > "$STUB/pr.json"
+}
+reported() { # ABC-1 has reported pull request 7 as ready, and nothing has checked it yet
+  queue 1
+  dispatch once; eventually started 1
+  finish 1; dispatch once
+  eq "$(state 1 status)" "done"
+}
+checked() { # <jq filter> <status> <reason> <flips>; what one pass makes of the pull request
+  rm -f "${STUB:?}/flips"
+  pr "$1"; dispatch once
+  eq "$1: $(state 1 status), $(state 1 reason), $(cat "$STUB/flips" 2>/dev/null)" "$1: $2, $3, $4"
+}
+webhook() { # turns the webhook on
+  config 'DISPATCH_WEBHOOK_URL=https://hooks.example/private-path' "DISPATCH_WEBHOOK_SECRET='hook secret'"
+}
+sent() { cat "$STUB"/webhook/*.body 2>/dev/null | jq -r "${1:-.event}" | tr '\n' ' '; }
+
+test_draft_is_marked_ready_then_reported_once() {
+  webhook
+  reported
+  checked . in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
+  has "$T/d/dispatch.log" "ABC-1: PR #7 -> ready at $SHA: the ready check passed"
+  eq "$(sent)" ""
+  dispatch once
+  eq "$(state 1 status)" ready_to_merge
+  eq "$(sent '"\(.event) \(.ticket) \(.pr) \(.sha)"')" "ready ABC-1 7 $SHA "
+  dispatch once
+  # Not again after the ticket was not ready for a while either.
+  checked '.isDraft = false | .mergeStateStatus = "UNKNOWN"' in_review "the merge state of PR #7 is UNKNOWN" ""
+  checked '.isDraft = false' ready_to_merge "PR #7 is ready to merge at $SHA" ""
+  eq "$(sent)" "ready "
+  echo 1 >> "$T/d/queue.txt"; dispatch once
+  started 1 || fail "launched a ticket that is ready to merge"
+}
+test_head_that_moves_during_the_change_is_not_ready() {
+  local other="${SHA%7}8"
+  webhook
+  reported
+  checked . in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
+  checked ".isDraft = false | .headRefOid = \"$other\" | .oid = \"$other\"" in_review \
+    "the head is $other, not the reported $SHA" "7 draft=true"
+  has "$T/d/dispatch.log" "ABC-1: PR #7 -> draft at $other: the head is $other"
+  eq "$(sent)" ""
+}
+test_ready_check_refuses() {
+  local back="7 draft=true" old='.startedAt = "2025-01-01T00:00:00Z"' new='.startedAt = "2027-01-01T00:00:00Z"'
+  reported
+  not_ready() { checked ".isDraft = false | $1" in_review "$2" "$3"; }
+  not_ready '.oid = "x"' "GitHub does not list the checks of the head yet" ""
+  not_ready '.checks = null' "no check has run at the head" "$back"
+  not_ready '.checks = []' "no check has run at the head" "$back"
+  not_ready '.checks[0].conclusion = "SKIPPED"' "no check has run at the head" "$back"
+  not_ready '.checks[0].conclusion = "FAILURE"' "failed checks: test" "$back"
+  not_ready '.checks[0].conclusion = "CANCELLED"' "failed checks: test" "$back"
+  not_ready '.checks += [{context: "deploy", state: "ERROR"}]' "failed checks: deploy" "$back"
+  # A skipped run does not hide a failure, a failed push run is not a passed pull request run, and the newest run counts.
+  not_ready ".checks[0].conclusion = \"FAILURE\" | .checks += [$PASSED | $new | .conclusion = \"SKIPPED\"]" "failed checks: test" "$back"
+  not_ready ".checks += [$PASSED | $old | .conclusion = \"FAILURE\" | .checkSuite.workflowRun.event = \"push\"]" "failed checks: test" "$back"
+  not_ready ".checks += [$PASSED | $new | .conclusion = \"FAILURE\"]" "failed checks: test" "$back"
+  # Another app can use the same name for its check, and so can a commit status.
+  not_ready ".checks += [$PASSED | $old | .conclusion = \"FAILURE\" | .checkSuite = {app: {slug: \"other\"}},
+    {context: \"test\", state: \"SUCCESS\", createdAt: \"2028-01-01T00:00:00Z\"}]" "failed checks: test" "$back"
+  not_ready '.threads = [true, false]' "unresolved review threads: 1" "$back"
+  # None of these needs a change of the code, so the pull request stays as it is.
+  not_ready '.checks += [{name: "lint", status: "QUEUED"}]' "checks are still running" ""
+  not_ready '.checks += [{context: "deploy", state: "PENDING"}]' "checks are still running" ""
+  not_ready '.total = 101' "more than 100 checks at the head, which the engine cannot read" ""
+  not_ready '.mergeStateStatus = "BLOCKED"' "the merge state of PR #7 is BLOCKED" ""
+  not_ready '.mergeStateStatus = "DIRTY" | .mergeable = "CONFLICTING"' "PR #7 has merge conflicts" ""
+  not_ready '.state = "CLOSED"' "PR #7 is CLOSED" ""
+  # Nor may the engine touch the pull request of somebody else.
+  not_ready '.headRefName = "other" | .checks = []' "PR #7 is not from the branch of the ticket" ""
+  not_ready '.isCrossRepository = true | .state = "MERGED"' "PR #7 is not from the branch of the ticket" ""
+  checked '.mergeStateStatus = "DIRTY" | .mergeable = "CONFLICTING"' in_review "PR #7 has merge conflicts" ""
+  # A conflict that GitHub finds later would not make it a draft again.
+  checked '.mergeStateStatus = "UNKNOWN" | .mergeable = "UNKNOWN"' in_review "GitHub has not checked PR #7 for merge conflicts yet" ""
+  checked '.checks[0].conclusion = "FAILURE"' in_review "failed checks: test" ""
+  checked ".isDraft = false | .checks += [$PASSED | $old | .conclusion = \"FAILURE\"]" ready_to_merge "PR #7 is ready to merge at $SHA" ""
+  checked '.isDraft = false | .checks[0].conclusion = "FAILURE"' in_review "failed checks: test" "$back"
+}
+test_draft_of_a_protected_branch_is_marked_ready() {
+  reported
+  checked '.mergeStateStatus = "BLOCKED"' in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
+}
+test_unreadable_pull_request_changes_nothing() {
+  reported
+  dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "done could not read PR #7; see dispatch.log"
+  checked '.isDraft = false' ready_to_merge "PR #7 is ready to merge at $SHA" ""
+  rm "${STUB:?}/pr.json"; dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "ready_to_merge could not read PR #7; see dispatch.log"
+  checked '.isDraft = false' ready_to_merge "PR #7 is ready to merge at $SHA" ""
+}
+test_review_checks_are_required_if_configured() {
+  local review='{name: "review / AI review", status: "COMPLETED", conclusion: "SUCCESS"}' missing="review checks without a success at the head"
+  config "REVIEW_CHECKS='review / AI review
+second'"
+  reported
+  checked . in_review "$missing: review / AI review, second" ""
+  checked ".checks += [$review, ($review | .name = \"second\" | .conclusion = \"SKIPPED\")]" in_review "$missing: second" ""
+  checked ".isDraft = false | .checks += [$review, ($review | .name = \"second\" | .conclusion = \"NEUTRAL\")]" in_review "$missing: second" "7 draft=true"
+  checked ".checks += [$review, {context: \"second\", state: \"SUCCESS\"}]" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
+}
+test_findings_gate() {
+  local pass parent child
+  printf '#!/bin/sh\necho "$@" > "%s/asked"\nenv > "%s/gate-env"\necho finding\nexit "$(cat "%s/gate-exit")"\n' "$T" "$T" "$T" > "$T/gate"
+  export ANTHROPIC_API_KEY=x
+  chmod +x "$T/gate"
+  config "FINDINGS_GATE='$T/gate'"
+  reported
+  echo 1 > "$T/gate-exit"
+  checked . in_review "the findings gate reports open findings" ""
+  eq "$(cat "$T/asked") $(cat "$T/d/logs/ABC-1.findings")" "ABC-1 7 $SHA finding"
+  ! grep '^ANTHROPIC_' "$T/gate-env" || fail "billing variable reached the gate"
+  checked '.isDraft = false' in_review "the findings gate reports open findings" "7 draft=true"
+  echo 2 > "$T/gate-exit"
+  checked '.isDraft = false' in_review "the findings gate gave no answer" ""
+  echo 0 > "$T/gate-exit"
+  checked . in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
+  # Neither a gate that cannot start nor one that hangs passes.
+  printf '#!/nonexistent\n' > "$T/gate"
+  checked . in_review "the findings gate gave no answer" ""
+  printf '#!/bin/sh\nsleep 20 &\necho "$!" > "%s/child"\nwait\n' "$T" > "$T/gate"; echo 1 > "$STUB/limit"
+  checked . in_review "the findings gate gave no answer" ""
+  eventually gone "$(cat "$T/child")"
+  # The same if the gate is interrupted, for example with Ctrl-C.
+  rm "${STUB:?}/limit" "$T/child"
+  printf '#!/bin/sh\nsleep 20 &\necho "$PPID $!" > "%s/child"\nwait\n' "$T" > "$T/gate"
+  dispatch once & pass="$!"
+  eventually test -s "$T/child"
+  read -r parent child < "$T/child"
+  kill -INT "$parent"; wait "$pass"
+  eventually gone "$child"
+  eq "$(state 1 reason)" "the findings gate gave no answer"
+}
+test_failed_change_is_tried_again_without_an_event() {
+  webhook
+  reported
+  touch "$STUB/flip-down"
+  checked . in_review "could not mark PR #7 ready" ""
+  has "$T/d/dispatch.log" "ABC-1: could not change PR #7 to ready at $SHA: the ready check passed"
+  checked '.isDraft = false | .threads = [false]' in_review "unresolved review threads: 1" ""
+  has "$T/d/dispatch.log" "ABC-1: could not change PR #7 to draft at $SHA: unresolved review threads: 1"
+  eq "$(sent)" ""
+  rm "${STUB:?}/flip-down"
+  dispatch once
+  eq "$(cat "$STUB/flips")" "7 draft=true"
+  checked . in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
+  dispatch once
+  eq "$(state 1 status) $(sent)" "ready_to_merge ready "
+}
+test_merge_closes_the_ticket() {
+  webhook
+  config MAX_JOBS=2
+  reported
+  checked '.isDraft = false' ready_to_merge "PR #7 is ready to merge at $SHA" ""
+  checked '.state = "MERGED"' merged "PR #7 is merged" ""
+  dispatch once
+  eq "$(sent)" "ready merged "
+  echo 1 >> "$T/d/queue.txt"; dispatch once
+  started 1 || fail "launched a merged ticket"
+  dispatch cleanup 1
+  # Also without the ready check, and in each status that has a pull request.
+  queue 1; dispatch once; eventually started 2; finish 1; dispatch once
+  checked '.state = "MERGED" | .checks = []' merged "PR #7 is merged" ""
+  dispatch cleanup 1
+  queue 1; dispatch once; eventually started 3; finish 1; dispatch once
+  checked '.checks = []' in_review "no check has run at the head" ""
+  dispatch cleanup 1
+  queue 1; dispatch once; eventually started 4; finish 1; dispatch once
+  checked '.isDraft = false' ready_to_merge "PR #7 is ready to merge at $SHA" ""
+  dispatch cleanup 1
+  eq "$(sent)" "ready merged "
+}
+test_merge_closes_a_ticket_without_a_reported_pull_request() {
+  local n
+  webhook
+  config MAX_JOBS=4
+  queue 1 2 3 4
+  dispatch once; eventually started 4
+  dispatch hold 3
+  finish 1 0 "DISPATCH_RESULT: parked awaiting-human"; finish 2 0 "DISPATCH_RESULT: stuck x"; finish 3 0 ""; finish 4
+  dispatch once
+  eq "$(for n in 1 2 3 4; do state "$n" status; done | tr '\n' ' ')" "parked stuck waiting done "
+  # An older engine set "done" for a merged pull request that no session had reported.
+  sed 's/^result=.*/result=/' "$T/d/state/ABC-4.state" > "$T/state"; cp -f "$T/state" "$T/d/state/ABC-4.state"
+  printf '%s\n' 'reason=the pull request for dispatch/abc-5-x is merged' 'status=done' > "$T/d/state/ABC-5.state"
+  echo '[{"number":7,"state":"MERGED"}]' > "$STUB/prs.json"
+  dispatch once
+  eq "$(for n in 1 2 3 4 5; do state "$n" status; done | tr '\n' ' ')" "merged merged merged merged merged "
+  eq "$(sent)" "stuck merged merged merged merged merged "
+}
+test_pull_request_of_a_fork_does_not_count() {
+  queue 1
+  dispatch once; eventually started 1
+  finish 1 0 "DISPATCH_RESULT: parked awaiting-human"; dispatch once
+  echo '[{"number":8,"state":"MERGED","isCrossRepository":true}]' > "$STUB/prs.json"
+  dispatch once
+  eq "$(state 1 status)" parked
+  echo '[{"number":8,"state":"OPEN","isCrossRepository":true},{"number":7,"state":"MERGED","isCrossRepository":false}]' > "$STUB/prs.json"
+  dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "merged PR #7 is merged"
+}
+open_pr() { # an open pull request that is ready for review
+  jq -n --arg sha "$SHA" '[{number: 7, state: "OPEN", isDraft: false, headRefOid: $sha},
+    {number: 8, state: "OPEN", isDraft: false, isCrossRepository: true, headRefOid: $sha}]' > "$STUB/prs.json"
+}
+test_pull_request_is_a_draft_before_a_resume_is_queued() {
+  queue 1
+  dispatch once; eventually started 1
+  dispatch hold 1
+  open_pr
+  finish 1 0 ""; dispatch once
+  eq "$(state 1 status) $(cat "$STUB/flips")" "waiting 7 draft=true"
+  has "$T/d/dispatch.log" "ABC-1: PR #7 -> draft at $SHA: a resume is queued: exit code 0"
+}
+test_failed_draft_of_a_held_ticket_is_tried_again() {
+  queue 1
+  dispatch once; eventually started 1
+  dispatch hold 1
+  open_pr; touch "$STUB/flip-down"
+  finish 1 0 ""; dispatch once
+  [ ! -e "$STUB/flips" ] || fail "changed the pull request"
+  rm "${STUB:?}/flip-down"; dispatch once
+  eq "$(state 1 status) $(cat "$STUB/flips")" "waiting 7 draft=true"
+}
+test_session_does_not_start_before_the_pull_request_is_a_draft() {
+  config MAX_JOBS=2 MAX_RESUMES=1
+  queue 1
+  dispatch once; eventually started 1
+  open_pr; touch "$STUB/flip-down"
+  finish 1 0 ""; dispatch once
+  eq "$(state 1 status)" waiting
+  started 1 || fail "resumed while the pull request was ready for review"
+  has "$T/d/dispatch.log" "ABC-1: could not change PR #7 to draft"
+  eq "$(state 1 reason)" "could not make its pull request a draft; see dispatch.log"
+  rm "${STUB:?}/flip-down"
+  dispatch once; eventually started 2
+  eq "$(cat "$STUB/flips")" "7 draft=true"
+  # The same for a retry from the queue. Only this ticket waits, and it stays in the queue.
+  finish 1 0 ""; dispatch once
+  eq "$(state 1 status)" stuck
+  open_pr; touch "$STUB/flip-down"
+  echo 1 >> "$T/d/queue.txt"; dispatch once
+  eq "$(state 1 status) $(cat "$T/d/queue.txt")" "stuck 1"
+  rm "${STUB:?}/flip-down"
+  dispatch once; eventually started 3
+  eq "$(wc -l < "$STUB/flips" | tr -d ' ')" 2
+}
+test_retry_after_a_restart_makes_a_draft_first() {
+  local loop
+  queue 1
+  dispatch once; eventually started 1
+  finish 1 0 "DISPATCH_RESULT: stuck x"; dispatch once
+  open_pr
+  start_loop; eventually started 2; stop_loop
+  has "$T/d/dispatch.log" "ABC-1: PR #7 -> draft at $SHA: a retry is queued"
+}
+test_sessions_are_told_to_open_a_draft() {
+  queue 1
+  dispatch once; eventually started 1
+  has "$STUB/calls/ABC-1/stdin" "gh pr create --draft"
+}
+test_webhook_is_signed_and_private() {
+  local body config signed
+  # From the environment, and exported, as a service manager would set them.
+  export DISPATCH_WEBHOOK_URL=https://hooks.example/private-path DISPATCH_WEBHOOK_SECRET="hook secret"
+  queue 1
+  dispatch once; eventually started 1
+  finish 1 0 "DISPATCH_RESULT: stuck \"quoted\" ghp_abc123"; dispatch once
+  eq "$(sent '"\(.event) \(.ticket) \(.note)"')" 'stuck ABC-1 "quoted" [redacted] '
+  [ "$(sent .time)" -gt 1700000000 ] || fail "no time"
+  body="$(cat "$STUB/webhook/0.body")" config="$STUB/webhook/0.config"
+  has "$config" 'url = "https://hooks.example/private-path"'
+  signed="$(sed -n 's/.*Signature: t=\([0-9]*\),v1=.*/\1/p' "$config").$body"
+  # openssl as a second implementation
+  has "$config" ",v1=$(printf '%s' "$signed" | openssl dgst -sha256 -hmac "hook secret" | sed 's/.* //')\""
+  webhook; dispatch status > "$T/out" 2>&1
+  ! grep -rlF -e "hook secret" -e hooks.example -e private-path "$T/d" "$T/out" "$STUB/curl-args" || fail "leaked the URL or the secret"
+  ! grep DISPATCH_WEBHOOK "$STUB/calls/ABC-1/env" "$STUB/asked-env" "$STUB/curl-env" || fail "passed on the URL or the secret"
+}
+test_event_is_kept_until_it_is_accepted() {
+  webhook
+  echo 1 > "$T/d/queue.txt"
+  echo 500 0.1 > "$STUB/webhook-code"; dispatch once
+  has "$T/d/dispatch.log" "was not accepted, HTTP 500; will retry"
+  # One that is always refused does not hold up the next.
+  echo 2 > "$T/d/queue.txt"; dispatch once
+  eq "$(sent .ticket)" "ABC-1 ABC-1 ABC-2 "
+  rm "${STUB:?}/webhook-code"; echo 0.000000 > "$STUB/webhook-fails"; dispatch once
+  has "$T/d/dispatch.log" "was not accepted, HTTP 000; will retry"
+  rm "${STUB:?}/webhook-fails"; dispatch once; dispatch once
+  eq "$(sent .id | tr ' ' '\n' | grep . | sort | uniq -c | awk '{ print $1 }' | tr '\n' ' ')" "4 2 "
+  ! grep -rqF hooks.example "$T/d" || fail "logged the host"
+  # The same problem again is a new event.
+  echo 1 > "$T/d/queue.txt"; dispatch once
+  eq "$(sent .ticket | wc -w | tr -d ' ')" 7
+}
+test_event_that_may_have_arrived_is_not_sent_again() {
+  webhook
+  echo 1 > "$T/d/queue.txt"
+  echo 0.05 > "$STUB/webhook-fails"; dispatch once
+  has "$T/d/dispatch.log" "not sent again, because it may have arrived"
+  rm "${STUB:?}/webhook-fails"; dispatch once
+  eq "$(sent)" "stuck "
+  # Ctrl-C can end curl while it waits for the answer.
+  echo 2 > "$T/d/queue.txt"
+  touch "$STUB/webhook-killed"; dispatch once
+  rm "${STUB:?}/webhook-killed"; dispatch once
+  eq "$(sent .ticket)" "ABC-1 ABC-2 "
+}
+test_status_waits_until_its_event_is_saved() {
+  webhook
+  reported
+  mkdir "$T/d/events/ABC-1-ready-7-$SHA.tmp" "$T/d/events/ABC-1-merged-7.tmp"
+  checked '.isDraft = false' in_review "PR #7 is ready to merge at $SHA" ""
+  has "$T/d/dispatch.log" "ABC-1: could not save the event ready"
+  rmdir "$T/d/events/ABC-1-ready-7-$SHA.tmp"; dispatch once
+  eq "$(state 1 status) $(sent)" "ready_to_merge ready "
+  checked '.state = "MERGED"' ready_to_merge "PR #7 is merged" ""
+  rmdir "$T/d/events/ABC-1-merged-7.tmp"; dispatch once
+  eq "$(state 1 status) $(sent)" "merged ready merged "
+  # Also for a merge that an older engine recorded only in the reason.
+  printf '%s\n' 'reason=the pull request for dispatch/abc-5-x is merged' 'status=done' > "$T/d/state/ABC-5.state"
+  echo '[{"number":9,"state":"MERGED"}]' > "$STUB/prs.json"
+  mkdir "$T/d/events/ABC-5-merged-9.tmp"; dispatch once
+  eq "$(state 5 status)" "done"
+  rmdir "$T/d/events/ABC-5-merged-9.tmp"; dispatch once
+  eq "$(state 5 status) $(sent .pr)" "merged 7 7 9 "
+}
+test_outdated_ready_event_is_not_sent() {
+  webhook
+  reported
+  echo 500 0.1 > "$STUB/webhook-code"
+  checked '.isDraft = false' ready_to_merge "PR #7 is ready to merge at $SHA" ""
+  rm "${STUB:?}/webhook-code" "${STUB:?}"/webhook/*
+  checked '.isDraft = false | .threads = [false]' in_review "unresolved review threads: 1" "7 draft=true"
+  eq "$(sent)" ""
+  checked '.isDraft = false' ready_to_merge "PR #7 is ready to merge at $SHA" ""
+  eq "$(sent)" "ready "
+}
+test_cleanup_withdraws_a_ready_event() {
+  webhook
+  reported
+  echo 500 0.1 > "$STUB/webhook-code"
+  checked '.isDraft = false' ready_to_merge "PR #7 is ready to merge at $SHA" ""
+  rm "${STUB:?}/webhook-code" "${STUB:?}"/webhook/*
+  dispatch cleanup 1; dispatch once
+  eq "$(sent)" ""
+}
+test_merge_of_another_pull_request_of_the_branch_counts() {
+  local filter
+  config MAX_JOBS=9
+  for filter in '.state = "CLOSED"' '.headRefName = "other"' unreadable; do
+    rm -f "${STUB:?}/prs.json" "${STUB:?}/pr.json" "${STUB:?}/order"
+    reported
+    [ "$filter" = unreadable ] || pr "$filter"
+    dispatch once
+    [ "$(state 1 status)" != merged ] || fail "$filter: merged without a merge"
+    echo '[{"number":9,"state":"MERGED"},{"number":7,"state":"CLOSED"}]' > "$STUB/prs.json"
+    dispatch once
+    eq "$filter: $(state 1 status) $(state 1 reason)" "$filter: merged PR #9 is merged"
+    dispatch cleanup 1
+  done
+}
+test_no_webhook_without_a_setting() {
+  echo 1 > "$T/d/queue.txt"
+  dispatch once
+  eq "$(state 1 status) $(ls "$T/d/events")" "stuck "
+  [ ! -e "$STUB/curl-args" ] || fail "called curl"
+}
+test_config_of_checks_and_webhook_is_validated() {
+  local url
+  cp "$T/config.sh" "$T/plain.sh"
+  refuses() { # <message> <line...>
+    cp -f "$T/plain.sh" "$T/config.sh"; config "${@:2}"
+    ! dispatch once 2> "$T/err" || fail "accepted ${*:2}"
+    has "$T/err" "$1"
+    ! grep -qF private "$T/err" || fail "printed a private value"
+  }
+  refuses "FINDINGS_GATE must be an absolute path" FINDINGS_GATE=gate
+  refuses "FINDINGS_GATE is not executable" "FINDINGS_GATE='$T/config.sh'"
+  refuses "DISPATCH_WEBHOOK_SECRET must be" DISPATCH_WEBHOOK_URL=https://private.example
+  refuses "DISPATCH_WEBHOOK_URL must be" DISPATCH_WEBHOOK_SECRET=private
+  for url in http://private.example "'https://private.example/ x'" "'https://private.example/\"x'" "'https://private.example/\\x'"; do
+    refuses "DISPATCH_WEBHOOK_URL must be" DISPATCH_WEBHOOK_SECRET=x "DISPATCH_WEBHOOK_URL=$url"
+  done
+  refuses "DISPATCH_WEBHOOK_SECRET must be" DISPATCH_WEBHOOK_URL=https://private.example "DISPATCH_WEBHOOK_SECRET=\$'private\\nx'"
+  # The other commands work in a shell without the secret.
+  dispatch status > /dev/null || fail "status needs the webhook"
 }
 
 echo "bash $BASH_VERSION"
