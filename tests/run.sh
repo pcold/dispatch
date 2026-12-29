@@ -817,6 +817,17 @@ test_push_to_the_default_branch_is_refused() {
   refused main -c push.default=upstream
   session_git push -q origin HEAD:refs/heads/feature/main HEAD:refs/tags/main || fail "refused another ref named main"
 }
+test_push_is_refused_if_the_default_branch_is_unknown() {
+  local ref="refs/heads/dispatch/abc-1-fix-the-thing-1"
+  queue 1
+  dispatch once; eventually started 1
+  (
+    while IFS= read -r line; do export "${line?}"; done < "$STUB/calls/ABC-1/git-env"
+    cd "$T/wt/abc-1" || exit 0
+    echo "HEAD $SHA $ref $SHA" | "$T/d/push-guard/ABC-1/hooks/pre-push" origin "$T/missing.git" 2> "$T/err"
+  ) && fail "not refused"
+  has "$T/err" "dispatch: refused to push to origin: could not read its default branch"
+}
 test_push_to_base_and_default_branch_is_refused() {
   host_tracks_main
   git -C "$T/repo" push -q origin main:develop
