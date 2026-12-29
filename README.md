@@ -118,9 +118,9 @@ The engine makes the reported pull request a draft again, also after a person ma
 - At the reported head, all checks have ended, and one failed, none ran, or one of `REVIEW_CHECKS` did not succeed.
 - All checks are green, and a review thread is unresolved or the findings gate reports open findings.
 
-It leaves a reported pull request that is ready for review as it is while checks run at the reported head, if there is
-a merge conflict, and if it cannot tell. It also marks a draft ready again that a person made a draft, even if the
-ticket is held. To prevent that, leave a review thread unresolved.
+It leaves a reported pull request that is ready for review as it is while checks run at the reported head, if a merge
+conflict is the only problem, and if it cannot tell. It also marks a draft ready again that a person made a draft,
+even if the ticket is held. To prevent that, leave a review thread unresolved.
 
 Before it queues or starts another session for a ticket, it makes the ticket's open pull request a draft too, and the
 session does not start until that succeeds. While the ticket is `waiting`, also if it is held or blocked, each pass
