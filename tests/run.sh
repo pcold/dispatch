@@ -286,6 +286,7 @@ test_slot_is_free_when_the_job_ends() {
   dispatch once; eventually started 1
   dispatch2 once; dispatch2 once
   eq "$(running) $(cat "$T/d2/queue.txt")" "1 2"
+  [ ! -e "$T/wt2/abc-2" ] || fail "prepared a worktree without a free slot"
   finish 1; eventually gone "$(state 1 pid)"
   # The first instance has not collected the result, and does not have to.
   dispatch2 once; eventually started 2
