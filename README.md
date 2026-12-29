@@ -188,12 +188,19 @@ for its commands first, and stop with a message if the skill is missing. They al
 commands within 60 seconds, and `dispatch.log` then has its error output. The check takes a few seconds and uses no
 tokens.
 
-The default skill is in the `pstack` plugin of [cursor/plugins](https://github.com/cursor/plugins). Without it, set
+If the skill is missing, the engine first installs the plugins that `.claude/settings.json` in `REPO_DIR` enables. It adds
+the marketplace of a plugin from `extraKnownMarketplaces`, installs the plugin and asks `claude` again, one plugin at a
+time until the skill is there. If `MODE` names a plugin, it only tries that one. It installs for the project, which
+includes the ticket worktrees, and not for the user's other projects. `dispatch.log` has the output. The sessions run
+with the plugin, so only enable plugins that you trust.
+
+The default skill is in the `pstack` plugin of [cursor/plugins](https://github.com/cursor/plugins). This repository's
+[.claude/settings.json](.claude/settings.json) enables it and is an example for other projects. Without the plugin, set
 `MODE` to a skill of your own or to `""`.
 
-It is best to install the skill for the user. A skill of the project must be on `origin/<BASE_BRANCH>`, because new
-worktrees start from there. The check sees the files that are checked out in `REPO_DIR`, so it does not notice a skill
-that is only there. A ticket branch that is older than the skill does not have it either.
+A skill or a `.claude/settings.json` of the project must be on `origin/<BASE_BRANCH>`, because new worktrees start from
+there. The check sees the files that are checked out in `REPO_DIR`, so it does not notice a file that is only there. A
+ticket branch that is older than the file does not have it either.
 
 ### Linear API key
 
@@ -233,8 +240,8 @@ The engine also runs the tickets of its own repository, with [self/config.sh](se
 ```
 
 Run it from a clone that is only used for this. That clone is both the engine and `REPO_DIR`, and the queue is in
-`~/dispatch-self`. The gate needs `shellcheck`, and the sessions need the skill of the default [mode](#mode). To update
-the engine, stop the loop, pull and start it again.
+`~/dispatch-self`. The gate needs `shellcheck`, and the engine installs the skill of the default [mode](#mode) if it is
+missing. To update the engine, stop the loop, pull and start it again.
 
 There is no list of tickets in the repository. A ticket that changes the same files as an earlier one, which is most
 often `dispatch.sh`, gets a `Blocked by:` line that names it. It then starts once the earlier one is merged, and other

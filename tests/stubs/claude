@@ -3,6 +3,20 @@
 # and removes it. The file holds the exit code on line 1 and the final message after it.
 # $STUB/no-session makes it fail before the session begins, with the text of that file on stderr. $STUB/build is a command to run under the lock.
 # $STUB/commands lists the slash commands that it has, one per line. While $STUB/slow exists, it lists them after 10 seconds.
+# It records each plugin command in $STUB/plugin-calls. $STUB/plugins/<plugin> has the commands that installing the plugin adds. A plugin
+# without that file, or whose marketplace was not added in this project, fails to install.
+if [ "$1" = plugin ]; then
+  cat > /dev/null # like a command that reads its input
+  echo "$PWD: $*" >> "$STUB/plugin-calls"
+  env | cut -d= -f1 > "$STUB/plugin-env"
+  case "$2" in
+    marketplace) : > "$STUB/marketplace" ;;
+    install)
+      if [ ! -f "$STUB/marketplace" ] || [ ! -f "$STUB/plugins/$3" ]; then echo "stub: cannot install $3" >&2; exit 1; fi
+      cat "$STUB/plugins/$3" >> "$STUB/commands" ;;
+  esac
+  exit
+fi
 case " $* " in *" --no-session-persistence "*) # the question of the engine for its commands
   printf '%s\n' "$@" > "$STUB/asked-args"
   pwd > "$STUB/asked"

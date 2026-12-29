@@ -522,23 +522,48 @@ cleanup_is_running() {
 }
 
 # ---------- commands ----------
-check_mode() { # stops the engine if claude does not have the skill of MODE; a session would only ignore the command
-  local commands
-  [ -n "$MODE" ] || return 0
-  # Asks claude itself, in REPO_DIR, because a project can have skills and plugins of its own. The first event of a
-  # session lists its commands. /usage needs no model, so this uses no tokens.
-  commands="$(
+repo_claude() { # <seconds> <args...>; runs claude in REPO_DIR, because a project can have skills and plugins of its own
+  (
     # shellcheck source=/dev/null
     . "$ENGINE/subscription-only.sh" || exit
-    cd "$REPO_DIR" && echo /usage | perl -e 'alarm shift; exec @ARGV' 60 \
-      claude -p --no-session-persistence --settings '{"disableAllHooks":true}' \
-      --output-format stream-json --verbose 2>> "$DISPATCH_HOME/dispatch.log" |
-      jq -rR 'fromjson? | objects | select(.subtype == "init") | .slash_commands[]?'
-  )"
+    cd "$REPO_DIR" && exec perl -e 'alarm shift; exec @ARGV' "$1" claude "${@:2}" 2>> "$DISPATCH_HOME/dispatch.log"
+  )
+}
+has_mode() { # whether claude has the skill of MODE; stops the engine if claude does not answer
+  local commands
+  # The first event of a session lists its commands. /usage needs no model, so this uses no tokens.
+  commands="$(echo /usage | repo_claude 60 -p --no-session-persistence --settings '{"disableAllHooks":true}' \
+    --output-format stream-json --verbose |
+    jq -rR 'fromjson? | objects | select(.subtype == "init") | .slash_commands[]?')"
   [ -n "$commands" ] || die "could not ask claude in $REPO_DIR for its skills, to check MODE; see dispatch.log"
   # The skill of a plugin is listed as plugin:skill, and claude also accepts it without the plugin.
   case $'\n'"$commands"$'\n' in *[$'\n':]"${MODE#/}"$'\n'*) return 0 ;; esac
-  die "claude has no skill for MODE $MODE in $REPO_DIR. Install it there or for the user, or set MODE in the config"
+  return 1
+}
+mode_plugins() { # prints "plugin@marketplace<tab>source" for each enabled plugin of the project that can have the skill of MODE
+  local settings="$REPO_DIR/.claude/settings.json"
+  [ -f "$settings" ] || return 0
+  # Without the ref of the source, claude would change the settings file.
+  jq -r --arg mode "${MODE#/}" '
+    .extraKnownMarketplaces as $markets | .enabledPlugins // {} | to_entries[] | select(.value) | .key
+    | split("@") as [$plugin, $market] | select(($mode | contains(":") | not) or ($mode | startswith($plugin + ":")))
+    | ($markets[$market // ""].source // {}) as $source
+    | [., ($source.repo // $source.url // $source.path // "") + ($source.ref // "" | if . == "" then . else "#" + . end)]
+    | @tsv' "$settings" 2>> "$DISPATCH_HOME/dispatch.log"
+}
+check_mode() { # stops the engine if claude does not have the skill of MODE; a session would only ignore the command
+  local plugin source
+  if [ -z "$MODE" ] || has_mode; then return 0; fi
+  # Claude enables the plugins of a project's settings, but does not install them. The project scope covers the
+  # worktrees too, and changes nothing for the other projects of the user.
+  while IFS=$'\t' read -r plugin source; do
+    log "MODE $MODE is missing: installing plugin $plugin"
+    [ -z "$source" ] || repo_claude 300 plugin marketplace add "$source" --scope project < /dev/null
+    repo_claude 300 plugin install "$plugin" --scope project < /dev/null
+    if has_mode; then return 0; fi
+  done < <(mode_plugins) >> "$DISPATCH_HOME/dispatch.log"
+  die "claude has no skill for MODE $MODE in $REPO_DIR. Install it there or for the user, enable its plugin in" \
+    ".claude/settings.json there (dispatch.log has the errors of an install), or set MODE in the config"
 }
 run() { # <run|once>
   local tool pid stop="" retry="$1"

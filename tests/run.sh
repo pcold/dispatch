@@ -382,6 +382,82 @@ test_missing_mode_stops_the_engine() {
   echo poteto-mode > "$STUB/commands"
   dispatch once; eventually started 1
 }
+project_settings() { # <json>; commits it as the Claude settings of the project
+  mkdir -p "$T/repo/.claude"
+  echo "$1" > "$T/repo/.claude/settings.json"
+  git -C "$T/repo" add .claude
+  git -C "$T/repo" commit -q -m settings
+}
+mode_is_missing() { # <plugin that has it>
+  echo usage > "$STUB/commands"
+  mkdir "$STUB/plugins"
+  echo "${1%@*}:poteto-mode" > "$STUB/plugins/$1"
+}
+test_missing_mode_is_installed_from_the_project_settings() {
+  export ANTHROPIC_API_KEY=x
+  mode_is_missing second@market
+  echo first:other > "$STUB/plugins/first@market"
+  project_settings '{
+    "extraKnownMarketplaces": {
+      "market": {"source": {"source": "github", "repo": "example-owner/market"}},
+      "pinned": {"source": {"source": "git", "url": "https://example.com/pinned.git", "ref": "v1"}}
+    },
+    "enabledPlugins": {
+      "disabled@market": false, "broken@pinned": true, "known@elsewhere": true,
+      "first@market": true, "second@market": true, "unneeded@market": true
+    }
+  }'
+  queue 1
+  dispatch once || fail "did not start"
+  eventually started 1
+  eq "$(first_line 1)" /poteto-mode
+  eq "$(cat "$STUB/plugin-calls")" "$(sed "s|^|$T/repo: plugin |" << 'END'
+marketplace add https://example.com/pinned.git#v1 --scope project
+install broken@pinned --scope project
+install known@elsewhere --scope project
+marketplace add example-owner/market --scope project
+install first@market --scope project
+marketplace add example-owner/market --scope project
+install second@market --scope project
+END
+)"
+  has "$T/d/dispatch.log" "stub: cannot install broken@pinned"
+  ! grep '^ANTHROPIC_' "$STUB/plugin-env" || fail "billing variable reached the install"
+  finish 1
+  dispatch once
+  eq "$(wc -l < "$STUB/plugin-calls" | tr -d ' ')" 7
+}
+test_mode_that_names_its_plugin_installs_only_that_one() {
+  config MODE=/second:poteto-mode
+  mode_is_missing second@market
+  project_settings '{
+    "extraKnownMarketplaces": {"market": {"source": {"source": "github", "repo": "example-owner/market"}}},
+    "enabledPlugins": {"first@market": true, "second@market": true}
+  }'
+  queue 1
+  dispatch once || fail "did not start"
+  eventually started 1
+  ! grep -F first@market "$STUB/plugin-calls" || fail "installed a plugin that cannot have the skill"
+}
+test_missing_mode_that_no_plugin_has_stops_the_engine() {
+  mode_is_missing unlisted@market
+  queue 1
+  project_settings '{"enabledPlugins": {"unlisted@market": false}}'
+  ! dispatch once 2> "$T/err" || fail "started without the skill"
+  [ ! -e "$STUB/plugin-calls" ] || fail "installed a disabled plugin"
+  project_settings '{"enabledPlugins": {"example@market": true}}'
+  ! dispatch once 2> "$T/err" || fail "started without the skill"
+  has "$STUB/plugin-calls" "install example@market"
+  has "$T/err" "claude has no skill for MODE /poteto-mode in $T/repo"
+  has "$T/d/dispatch.log" "stub: cannot install example@market"
+  [ ! -e "$STUB/order" ] || fail "started a session"
+}
+test_settings_of_this_repository_enable_the_default_mode() {
+  local settings="$ROOT/.claude/settings.json"
+  [ -f "$settings" ] || fail "no $settings"
+  eq "$(jq -r '.enabledPlugins["pstack@cursor-plugins"]' "$settings")" true
+  eq "$(jq -c '.extraKnownMarketplaces["cursor-plugins"].source' "$settings")" '{"source":"github","repo":"cursor/plugins"}'
+}
 test_model_and_prompt() {
   export MODEL=from-environment
   queue 1
