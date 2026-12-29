@@ -44,6 +44,7 @@ function scalar([first, ...rest]) {
   assert(![first, ...rest].join().includes('${{'), `cannot read an expression: ${first}`);
   if (/^\|-?$/.test(first)) {
     const indent = rest.find((line) => line.trim())?.search(/\S/) ?? 0;
+    assert(!rest.some((line) => line.trim() && line.search(/\S/) < indent), 'cannot read a comment after a | block');
     return rest.map((line) => line.slice(indent)).join('\n').trimEnd();
   }
   assert(rest.every((line) => /^\s*(#.*)?$/.test(line)), `cannot read a value of several lines: ${first}`);

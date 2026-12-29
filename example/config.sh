@@ -19,3 +19,4 @@ PROGRESS_TIMEOUT=2400 # seconds without a new commit
 # MAX_TURNS=300       # no limit if unset
 # FINDING_LABELS=$'DEFECT\nNEEDS JUSTIFICATION\nNIT' # the last one requires zero findings, also no NITs
 # DEFER_NITS=1        # a session may defer a NIT to a follow-up ticket
+# LOCAL_REVIEW=".github/workflows/claude-review.yml" # run the review of the CI before each push

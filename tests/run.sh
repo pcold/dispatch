@@ -1706,7 +1706,7 @@ test_local_review_that_does_not_finish_blocks() {
   touch "$STUB/gh-down"; push_refused "the local review did not finish"; rm "$STUB/gh-down"
   # An input that it cannot read must not be left out.
   local form
-  for form in '${{ x }}' "'\${{ x }}'" 'two\n        lines' '\n        below' '|\n        ${{ x }}' '>-\n        folded' '[a]'; do
+  for form in '${{ x }}' "'\${{ x }}'" 'two\n        lines' '\n        below' '|\n        ${{ x }}' '>-\n        folded' '[a]' '|\n          x\n        # y'; do
     FORM="$form" perl -pe 's/docs.c#.md  # why/$ENV{FORM} =~ s{\\n}{\n}gr/e' "$T/repo/review.yml" > "$T/wt/abc-1/review.yml"
     git -C "$T/wt/abc-1" commit -q -a -m broken
     push_refused "cannot read"
