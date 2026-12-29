@@ -143,9 +143,10 @@ module `Digest::SHA`. The engine never logs the two values or passes them on to 
 | `merged` | The pull request is merged. |
 | `stuck` | The ticket became `stuck`. `note` has the reason, which can contain text from the session. |
 
-The body is JSON with the strings `id`, `event`, `ticket`, `pr`, `sha` and `note`. The header
-`X-Dispatch-Signature: t=<unix time>,v1=<signature>` has the hex HMAC-SHA256 of `<unix time>.<body>` with the secret as
-the key. Compare it before you trust the body, and refuse an old time.
+The body is JSON with the strings `id`, `event`, `ticket`, `pr`, `sha` and `note`, and the number `time`, the Unix
+time of the event. After a failure, events can arrive in another order, so compare `time`. The header
+`X-Dispatch-Signature: t=<unix time>,v1=<signature>` has the hex HMAC-SHA256 of `<unix time>.<body>` with the secret
+as the key. Compare it before you trust the body, and refuse an old time.
 
 An event that is refused, or that finds no connection, is sent again in the next pass, except for a `ready` event
 whose pull request is not ready any more. It counts as sent after a `2xx` answer, and also if the connection ends

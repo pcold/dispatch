@@ -1365,6 +1365,7 @@ test_ready_check_refuses() {
   not_ready '.state = "CLOSED"' "PR #7 is CLOSED" ""
   # Nor may the engine touch the pull request of somebody else.
   not_ready '.headRefName = "other" | .checks = []' "PR #7 is not from the branch of the ticket" ""
+  not_ready '.isCrossRepository = true | .state = "MERGED"' "PR #7 is not from the branch of the ticket" ""
   checked '.mergeStateStatus = "DIRTY"' in_review "PR #7 has merge conflicts" ""
   checked '.checks[0].conclusion = "FAILURE"' in_review "failed checks: test" ""
   checked ".isDraft = false | .checks += [$PASSED | $old | .conclusion = \"FAILURE\"]" ready_to_merge "PR #7 is ready to merge at $SHA" ""
@@ -1472,6 +1473,17 @@ test_merge_closes_a_ticket_without_a_reported_pull_request() {
   eq "$(for n in 1 2 3 4 5; do state "$n" status; done | tr '\n' ' ')" "merged merged merged merged merged "
   eq "$(sent)" "stuck merged merged merged merged merged "
 }
+test_pull_request_of_a_fork_does_not_count() {
+  queue 1
+  dispatch once; eventually started 1
+  finish 1 0 "DISPATCH_RESULT: parked awaiting-human"; dispatch once
+  echo '[{"number":8,"state":"MERGED","isCrossRepository":true}]' > "$STUB/prs.json"
+  dispatch once
+  eq "$(state 1 status)" parked
+  echo '[{"number":8,"state":"OPEN","isCrossRepository":true},{"number":7,"state":"MERGED","isCrossRepository":false}]' > "$STUB/prs.json"
+  dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "merged PR #7 is merged"
+}
 open_pr() { # an open pull request that is ready for review
   jq -n --arg sha "$SHA" '[{number: 7, state: "OPEN", isDraft: false, headRefOid: $sha},
     {number: 8, state: "OPEN", isDraft: false, isCrossRepository: true, headRefOid: $sha}]' > "$STUB/prs.json"
@@ -1540,6 +1552,7 @@ test_webhook_is_signed_and_private() {
   dispatch once; eventually started 1
   finish 1 0 "DISPATCH_RESULT: stuck \"quoted\" ghp_abc123"; dispatch once
   eq "$(sent '"\(.event) \(.ticket) \(.note)"')" 'stuck ABC-1 "quoted" [redacted] '
+  [ "$(sent .time)" -gt 1700000000 ] || fail "no time"
   body="$(cat "$STUB/webhook/0.body")" config="$STUB/webhook/0.config"
   has "$config" 'url = "https://hooks.example/private-path"'
   signed="$(sed -n 's/.*Signature: t=\([0-9]*\),v1=.*/\1/p' "$config").$body"

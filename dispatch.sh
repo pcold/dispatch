@@ -307,9 +307,10 @@ draft_branch_prs() { # <ticket> <branch> <reason>; must succeed before a session
     jq -r '.[] | select(.isDraft == false and .isCrossRepository != true) | "\(.number) \(.headRefOid)"')"
 }
 branch_pr() { # <branch>; prints "open", "merged <pr> <sha>" or "none", or nothing if GitHub does not answer
-  gh pr list -R "$GH_REPO" --head "$1" --state all --json number,state,headRefOid \
+  # GitHub compares only the name, and anyone can open a pull request from a fork that has a branch of the same name.
+  gh pr list -R "$GH_REPO" --head "$1" --state all --json number,state,headRefOid,isCrossRepository \
     < /dev/null 2>> "$DISPATCH_HOME/dispatch.log" |
-    jq -r 'if any(.[]; .state == "OPEN") then "open"
+    jq -r 'map(select(.isCrossRepository != true)) | if any(.[]; .state == "OPEN") then "open"
       else ([.[] | select(.state == "MERGED") | "merged \(.number) \(.headRefOid)"][0] // "none") end'
 }
 check_branch() { # <ticket>; for a ticket without a reported pull request
@@ -333,7 +334,7 @@ pr_info() { # <pr>; one query, so that the head, its checks and the threads belo
   pages="$(gh api graphql --paginate -f owner="${GH_REPO%%/*}" -f repo="${GH_REPO#*/}" -F pr="$1" -f query='
     query($owner: String!, $repo: String!, $pr: Int!, $endCursor: String) {
       repository(owner: $owner, name: $repo) { pullRequest(number: $pr) {
-        state isDraft headRefName headRefOid mergeStateStatus
+        state isDraft headRefName headRefOid isCrossRepository mergeStateStatus
         reviewThreads(first: 100, after: $endCursor) { nodes { isResolved } pageInfo { hasNextPage endCursor } }
         commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { totalCount nodes {
           ... on CheckRun { name status conclusion startedAt checkSuite { app { slug } workflowRun { event workflow { name } } } }
@@ -376,7 +377,7 @@ check_pr() { # <ticket>; its session reported a ready pull request
   }
   [ "$(sget "$t" status)" != "done" ] || set_status "$t" in_review
   read -r state draft head merge branch <<< "$(printf '%s' "$info" |
-    jq -r '"\(.state) \(.isDraft) \(.headRefOid) \(.mergeStateStatus) \(.headRefName)"')"
+    jq -r '"\(.state) \(.isDraft) \(.headRefOid) \(.mergeStateStatus) \(.headRefName)" + if .isCrossRepository then " of a fork" else "" end')"
   if [ "$branch" != "$(sget "$t" branch)" ] || [ "$state" = CLOSED ]; then
     # Another pull request from the branch can be the one that is merged.
     check_branch "$t"
@@ -445,7 +446,7 @@ queue_event() { # <event> <ticket> <pr> <sha> <note> <key>; the same event and k
   if [ -z "$DISPATCH_WEBHOOK_URL" ] || [ -e "$EVENTS/$id.json" ] || [ -e "$EVENTS/$id.sent" ]; then return 0; fi
   # The note can contain text of a session, so remove what looks like a token.
   if ! jq -cn --arg id "$id" --arg event "$1" --arg ticket "$2" --arg pr "$3" --arg sha "$4" --arg note "$5" '
-    {id: $id, event: $event, ticket: $ticket, pr: $pr, sha: $sha,
+    {id: $id, time: (now | floor), event: $event, ticket: $ticket, pr: $pr, sha: $sha,
       note: ($note | gsub("(sk-ant-|gh[a-z]_|github_pat_)[A-Za-z0-9_-]+"; "[redacted]") | .[0:300])}' \
     > "$EVENTS/$id.tmp" || ! mv -f "$EVENTS/$id.tmp" "$EVENTS/$id.json"; then
     log "$2: could not save the event $1"
