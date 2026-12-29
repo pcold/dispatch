@@ -714,17 +714,17 @@ test_blocked_ticket_waits_for_every_blocker() {
 }
 test_blocker_is_merged_by_branch_name() {
   blocked_ticket
-  merged pedro/abc-121-x; stays_blocked "another ticket"
-  merged pedro/xabc-12-x; stays_blocked "another team"
+  merged someone/abc-121-x; stays_blocked "another ticket"
+  merged someone/xabc-12-x; stays_blocked "another team"
   merged abc-12-x; stays_blocked "no prefix"
-  merged pedro/ABC-12-x; dispatch once; eventually started 1
+  merged someone/ABC-12-x; dispatch once; eventually started 1
 }
 test_blocker_is_merged_by_title() {
   blocked_ticket
   merged other "ABC-121: x"; stays_blocked "another ticket"
   merged other "Revert ABC-12: x"; stays_blocked "not at the start"
   merged other "x" "Closes ABC-12"; stays_blocked "only in the description"
-  merged other "ABC-12: x" "" "pedro/abc-11-y"; stays_blocked "not merged into the base branch"
+  merged other "ABC-12: x" "" "someone/abc-11-y"; stays_blocked "not merged into the base branch"
   merged other "ABC-12: x"; dispatch once; eventually started 1
 }
 test_blocker_with_an_old_merge_is_found() {
