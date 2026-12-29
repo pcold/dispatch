@@ -1901,7 +1901,7 @@ test_unparked_ticket_gets_its_fix_attempts_again() {
   work fourth; push_refused "This is fix attempt 1 of 2."
   finds; work fifth; push_passes
   finish 1 0 "DISPATCH_RESULT: ready 7 $(git -C "$T/wt/abc-1" rev-parse HEAD)"; dispatch once
-  eq "$(state 1 status)" "done"
+  eq "$(state 1 status) $(state 1 unparked)" "done "
 }
 test_local_review_that_does_not_finish_blocks() {
   reviewed_session

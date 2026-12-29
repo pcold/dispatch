@@ -415,7 +415,7 @@ the session say which one it was: `base`, `labels`, `comments` or `blocker`.
 | Input | What is new |
 | --- | --- |
 | Base | The pull request is based on another commit of `BASE_BRANCH`, because that branch was merged into it or it was rebased. A merge into `BASE_BRANCH` alone does not count, unless it contains commits of the pull request. The first pull request of the branch counts too. |
-| Labels | A person added or removed a label. |
+| Labels | A person added or removed a label of the pull request. |
 | Comments | A person commented on the pull request, submitted a review with comments or requested changes, or answered in a review thread. |
 | Blocker | The ticket in `blocked-by:` is finished, by the same rules as for a [`Blocked by:` line](#queue-a-ticket). |
 
