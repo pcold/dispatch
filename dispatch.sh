@@ -17,7 +17,7 @@ load_config() { # <file>
   unset LINEAR_TEAM GH_REPO REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE GATES \
     BASE_BRANCH BRANCH_PREFIX MAX_JOBS MODEL MODE PERMISSION_MODE BUILD_LOCK LOOP_SLEEP \
     STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT MAX_TURNS MAX_RESUMES NOTIFY_CMD LINEAR_API_KEY \
-    REVIEW_CHECKS FINDINGS_GATE FINDING_LABELS DEFER_NITS SLOT_DIR MACHINE_MAX_JOBS
+    REVIEW_CHECKS FINDINGS_GATE FINDING_LABELS DEFER_NITS RULE_AFTER_DEFECTS RULE_AFTER_NITS SLOT_DIR MACHINE_MAX_JOBS
   [ -f "$1" ] || die "config file not found: $1"
   CONFIG_DIR="$(cd "$(dirname "$1")" && pwd)"
   # shellcheck source=/dev/null
@@ -40,6 +40,7 @@ load_config() { # <file>
   : "${SLOT_DIR:=}"
   : "${REVIEW_CHECKS:=}" "${FINDINGS_GATE:=}" "${DEFER_NITS:=}" "${FINDING_LABELS:=DEFECT
 NEEDS JUSTIFICATION}"
+  : "${RULE_AFTER_DEFECTS:=2}" "${RULE_AFTER_NITS:=3}"
   : "${MODE=/poteto-mode}" # without a colon, because an empty value turns it off
   [[ "$MODE" =~ ^(/[^[:space:]]+)?$ ]] || die "config: MODE must be one slash command without arguments, or empty"
   for key in REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE BUILD_LOCK NOTIFY_CMD FINDINGS_GATE SLOT_DIR; do
@@ -48,6 +49,9 @@ NEEDS JUSTIFICATION}"
   for key in MAX_JOBS LOOP_SLEEP STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT ${MAX_TURNS:+MAX_TURNS} \
     ${SLOT_DIR:+MACHINE_MAX_JOBS}; do
     [[ "${!key:-}" =~ ^[1-9][0-9]*$ ]] || die "config: $key must be a positive integer"
+  done
+  for key in RULE_AFTER_DEFECTS RULE_AFTER_NITS; do
+    [[ "${!key}" =~ ^(0|[1-9][0-9]*)$ ]] || die "config: $key must be a number"
   done
   [[ "$MAX_RESUMES" =~ ^[0-9]+$ ]] || die "config: MAX_RESUMES must be a number"
   [[ "$LINEAR_TEAM" =~ ^[A-Z][A-Z0-9]*$ ]] || die "config: LINEAR_TEAM must be an uppercase team key"
@@ -61,6 +65,7 @@ NEEDS JUSTIFICATION}"
   STATE="$DISPATCH_HOME/state"
   LOGS="$DISPATCH_HOME/logs"
   EVENTS="$DISPATCH_HOME/events"
+  RULES="$DISPATCH_HOME/rules"
   PIDFILE="$DISPATCH_HOME/dispatch.pid"
 }
 
@@ -229,6 +234,10 @@ drop_line() { # removes the first line equal to <line>
   LINE="$1" LC_ALL=C awk '!done && $0 == ENVIRON["LINE"] { done = 1; next } { print }' "$QUEUE" > "$QUEUE.tmp" &&
     mv -f "$QUEUE.tmp" "$QUEUE"
 }
+put_first() { # <ticket>; makes it the first line of the queue
+  { printf '%s\n' "$1" && { [ ! -f "$QUEUE" ] || LINE="$1" LC_ALL=C awk '$0 != ENVIRON["LINE"]' "$QUEUE"; }; } > "$QUEUE.tmp" &&
+    mv -f "$QUEUE.tmp" "$QUEUE"
+}
 running_count() {
   local t n=0
   for t in $(tickets_with_state); do [ "$(sget "$t" status)" != running ] || n=$((n + 1)); done
@@ -261,14 +270,28 @@ is_merged() { # <ticket>; false if GitHub cannot answer
   prs="$(merged_prs 100 "(\"$1\" OR head:$BRANCH_PREFIX/$key-)")" || return 1
   printf '%s' "$prs" | has_pr_of "$1"
 }
-is_closed_in_linear() { # <ticket>; true if it is Done or Canceled, false without a key or an answer
-  local answer
+linear_error() { # <answer>; prints the reason that it gives, or nothing
+  printf '%s' "$1" | jq -r '.errors[0].message // empty | gsub("[[:cntrl:]]"; " ")' 2>/dev/null
+}
+linear() { # <request>; sends JSON to the Linear API and prints the answer, fails without a key or if it is not HTTP 2xx
+  local answer code why
   [ -n "${LINEAR_API_KEY:-}" ] || return 1
   # The key goes through stdin, because ps shows arguments. -q ignores a .curlrc, which could log the key.
   answer="$(printf 'header = "Authorization: %s"\n' "$LINEAR_API_KEY" |
-    curl -q -sS --fail --max-time 10 -K - -H "Content-Type: application/json" \
-      --data "{\"query\":\"{ issue(id: \\\"$1\\\") { state { type } } }\"}" \
+    curl -q -sS --max-time 10 -K - -w '\n%{http_code}' -H "Content-Type: application/json" --data "$1" \
       https://api.linear.app/graphql 2>> "$DISPATCH_HOME/dispatch.log")" || return 1
+  code="${answer##*$'\n'}" answer="${answer%$'\n'*}"
+  if [[ "$code" != 2* ]]; then
+    # Not with --fail of curl, which would drop the reason.
+    why="$(linear_error "$answer")"
+    log "Linear refused a request with HTTP $code${why:+: $why}"
+    return 1
+  fi
+  printf '%s' "$answer"
+}
+is_closed_in_linear() { # <ticket>; true if it is Done or Canceled, false without a key or an answer
+  local answer
+  answer="$(linear "{\"query\":\"{ issue(id: \\\"$1\\\") { state { type } } }\"}")" || return 1
   # The types are the same in every team, unlike the names of the states.
   case "$(printf '%s' "$answer" | jq -r '.data.issue.state.type' 2>/dev/null)" in
     completed | canceled) return 0 ;;
@@ -647,6 +670,85 @@ check_prs() {
   done
 }
 
+# ---------- rules against recurring findings ----------
+rule_ticket() { # <category>; reads its findings, prints a ticket if enough pull requests have one, or nothing
+  jq -rs --arg category "$1" --arg repo "$GH_REPO" --argjson defects "$RULE_AFTER_DEFECTS" --argjson nits "$RULE_AFTER_NITS" '
+    def recur($limit): $limit > 0 and (map(.pr) | unique | length >= $limit);
+    if (map(select(.severity == "NIT")) | recur($nits)) or (map(select(.severity != "NIT")) | recur($defects)) then
+      "Make the build fail on recurring review findings: \($category)", "",
+      "The AI review keeps finding problems of the category \"\($category)\" in different pull requests. Add a lint,",
+      "formatter, test or harness rule that makes the build fail on this class of problem, so that it cannot come back.",
+      "", "The latest findings:", "",
+      (.[-20:][] | "- \(.severity) in [PR #\(.pr)](https://github.com/\($repo)/pull/\(.pr)): \(.url)")
+    else empty end'
+}
+save_rule() { # <category> <lines> <issue> <ticket> <tried>; see file_rule
+  printf '%s\n' "$2 $3 $4 $5" > "$RULES/$1.tmp" && mv -f "$RULES/$1.tmp" "$RULES/$1"
+}
+file_rule() { # <category>; files a ticket if its findings recur, unless an earlier one is open or was declined
+  # The record of a category has the number of lines of findings.jsonl that do not count any more, the id of the Linear
+  # issue, its ticket, and the time of a request that has not succeeded. "-" stands for none.
+  local lines=0 issue=- ticket=- tried=0 total now new text="" team="" found="" type="" answer="" why
+  local file="$DISPATCH_HOME/findings.jsonl"
+  [ ! -s "$RULES/$1" ] || read -r lines issue ticket tried < "$RULES/$1"
+  total="$(wc -l < "$file" | tr -d ' ')" now="$(date +%s)"
+  [ "$lines" -le "$total" ] || lines=0 # somebody has shortened the file
+  new="$(tail -n "+$((lines + 1))" "$file" | jq -cR --arg category "$1" 'fromjson? | select(.category == $category)')"
+  [ -n "$new" ] || return 0
+  if [ "$ticket" = - ]; then
+    text="$(printf '%s' "$new" | rule_ticket "$1")"
+    [ -n "$text" ] || return 0
+  fi
+  [ "$((now - tried))" -ge 3600 ] || return 0
+  # The engine chooses the id and saves it first, so that a crash or a lost answer cannot lead to a second issue.
+  [ "$issue" != - ] || issue="$(new_uuid)"
+  save_rule "$1" "$lines" "$issue" "$ticket" "$now" || return 0
+  # shellcheck disable=SC2016
+  answer="$(linear "$(jq -cn --arg id "$issue" --arg team "$LINEAR_TEAM" '{
+    variables: {id: $id, team: $team}, query: "query($id: ID!, $team: String!) {
+      teams(filter: {key: {eq: $team}}) { nodes { id } }
+      issues(filter: {id: {eq: $id}}, includeArchived: true) { nodes { identifier state { type } } } }"}')")"
+  read -r team found type <<< "$(printf '%s' "$answer" |
+    jq -r '.data | [.teams.nodes[0].id // empty, (.issues.nodes[0] // empty | .identifier, .state.type)] | join(" ")' 2>/dev/null)"
+  if [ -z "$team" ]; then
+    why="$(linear_error "$answer")"
+    log "rules: could not ask Linear about the category $1 and the team $LINEAR_TEAM${why:+: $why}; next try in an hour"
+    return 0
+  fi
+  case "$ticket $type" in
+    # A person closed it before the engine got to know its ticket.
+    "- completed" | "- canceled" | "- duplicate") save_rule "$1" "$total" "$issue" "$found" 0; return 0 ;;
+    "- "*) ;;
+    # The rule exists, so the count starts again with the new findings.
+    *" completed") save_rule "$1" "$lines" - - 0; return 0 ;;
+    # It is open or was declined, so the new findings do not count.
+    *) save_rule "$1" "$total" "$issue" "$ticket" 0; return 0 ;;
+  esac
+  if [ -z "$found" ]; then
+    # shellcheck disable=SC2016
+    answer="$(linear "$(jq -cn --arg id "$issue" --arg team "$team" --arg text "$text" '{
+      variables: {input: ($text | split("\n") | {id: $id, teamId: $team, priority: 1, title: .[0], description: (.[2:] | join("\n"))})},
+      query: "mutation($input: IssueCreateInput!) { issueCreate(input: $input) { issue { identifier } } }"}')")"
+    found="$(printf '%s' "$answer" | jq -r '.data.issueCreate.issue.identifier // empty' 2>/dev/null)"
+  fi
+  found="$(norm_ticket "$found")"
+  if [ -z "$found" ] || ! printf '%s\n' "$text" > "$TICKETS/$found.md" || ! put_first "$found"; then
+    why="$(linear_error "$answer")"
+    log "rules: could not file a ticket for the category $1${why:+: $why}; next try in an hour"
+    return 0
+  fi
+  save_rule "$1" "$total" "$issue" "$found" 0
+  log "$found: filed and queued first, because review findings of the category $1 recur"
+}
+file_rules() {
+  local category
+  [ -n "$LINEAR_API_KEY" ] || return 0
+  # "other" is not one class of problem, so no rule could enforce it.
+  for category in $(jq -rR 'fromjson? | .category' "$DISPATCH_HOME/findings.jsonl" 2>/dev/null | sort -u); do
+    [ "$category" = other ] || file_rule "$category"
+  done
+}
+
 # ---------- webhook ----------
 queue_event() { # <event> <ticket> <pr> <sha> <note> <key>; the same event and key are sent only once
   local id="$2-$1-$6"
@@ -835,6 +937,10 @@ Use parked if a rule stops you and another attempt would fail the same way. <rul
 Use stuck for every other problem.
 END
 }
+new_uuid() {
+  perl -e 'printf "%04x%04x-%04x-4%03x-a%03x-%04x%04x%04x",
+    map { int rand $_ } 65536, 65536, 65536, 4096, 4096, 65536, 65536, 65536'
+}
 launch() { # <ticket>
   local t="$1" n=1 base session flag=--resume
   while [ -e "$LOGS/$t-$n.prompt.md" ]; do n=$((n + 1)); done
@@ -846,8 +952,7 @@ launch() { # <ticket>
   session="$(sget "$t" session)"
   if [ -z "$(sget "$t" began)" ]; then
     flag=--session-id
-    session="$(perl -e 'printf "%04x%04x-%04x-4%03x-a%03x-%04x%04x%04x",
-      map { int rand $_ } 65536, 65536, 65536, 4096, 4096, 65536, 65536, 65536')"
+    session="$(new_uuid)"
     sset "$t" session "$session"
   fi
   sset "$t" attempt "$n"
@@ -1058,7 +1163,7 @@ run() { # <run|once>
     [[ "$DISPATCH_WEBHOOK_SECRET" =~ ^[^[:cntrl:]]+$ ]] || die "DISPATCH_WEBHOOK_SECRET must be one line of text"
     perl -MDigest::SHA -e 1 2> /dev/null || die "the webhook needs the perl module Digest::SHA"
   fi
-  mkdir -p "$TICKETS" "$STATE" "$LOGS" "$EVENTS" "$WORKTREE_ROOT" ${SLOT_DIR:+"$SLOT_DIR"} ||
+  mkdir -p "$TICKETS" "$STATE" "$LOGS" "$EVENTS" "$RULES" "$WORKTREE_ROOT" ${SLOT_DIR:+"$SLOT_DIR"} ||
     die "could not create the state directories"
   check_mode # can take minutes, so it must not come between the search for another dispatcher and the pid file
   pid="$(loop_pid)"
@@ -1077,6 +1182,7 @@ run() { # <run|once>
       retry=""
       check_prs
       reap
+      file_rules
       fill_slots
       send_events
     fi

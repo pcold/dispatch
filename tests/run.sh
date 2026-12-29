@@ -1078,6 +1078,7 @@ test_blocker_is_closed_in_linear() {
   done
   echo canceled > "$STUB/linear/ABC-12"
   touch "$STUB/linear-down"; stays_blocked "Linear is down"
+  has "$T/d/dispatch.log" "Linear refused a request with HTTP 500"
   rm "${STUB:?}/linear-down"
   (unset LINEAR_API_KEY; stays_blocked "no key") || exit 1
   dispatch once; eventually started 1
@@ -2252,6 +2253,8 @@ test_config_of_checks_and_webhook_is_validated() {
   }
   refuses "FINDINGS_GATE must be an absolute path" FINDINGS_GATE=gate
   refuses "DEFER_NITS must be 1 or empty" DEFER_NITS=yes
+  refuses "RULE_AFTER_NITS must be a number" RULE_AFTER_NITS=many
+  refuses "RULE_AFTER_DEFECTS must be a number" RULE_AFTER_DEFECTS=02
   refuses "FINDINGS_GATE is not executable" "FINDINGS_GATE='$T/config.sh'"
   refuses "DISPATCH_WEBHOOK_SECRET must be" DISPATCH_WEBHOOK_URL=https://private.example
   refuses "DISPATCH_WEBHOOK_URL must be" DISPATCH_WEBHOOK_SECRET=private
@@ -2261,6 +2264,146 @@ test_config_of_checks_and_webhook_is_validated() {
   refuses "DISPATCH_WEBHOOK_SECRET must be" DISPATCH_WEBHOOK_URL=https://private.example "DISPATCH_WEBHOOK_SECRET=\$'private\\nx'"
   # The other commands work in a shell without the secret.
   dispatch status > /dev/null || fail "status needs the webhook"
+}
+
+# ---------- rules against recurring findings ----------
+found() { # <severity> <category> <pr...>; the engine has logged such a finding in each of these pull requests
+  local pr
+  touch "$T/d/findings.jsonl"
+  for pr in "${@:3}"; do
+    printf '{"ticket":"ABC-9","pr":%s,"severity":"%s","category":"%s","at":"a.sh:5","url":"https://r/old%s"}\n' "$pr" "$1" "$2" \
+      "$(wc -l < "$T/d/findings.jsonl" | tr -d ' ')" >> "$T/d/findings.jsonl"
+  done
+}
+filed() { # <title...>; one pass has left exactly these tickets in Linear since the start
+  dispatch once
+  eq "$(jq -r '.title | sub(".*: "; "")' "$STUB/created" 2>/dev/null | tr '\n' ' ')" "${*:+$* }"
+}
+linear_on() { # also holds the tickets that Linear creates, so that they stay in the queue
+  local n
+  export LINEAR_API_KEY=lin_secret
+  mkdir -p "$T/d/state"
+  for n in 101 102 103; do : > "$T/d/state/ABC-$n.held"; done
+}
+test_recurring_findings_become_one_ticket() {
+  local ticket="$T/d/tickets/ABC-101.md"
+  linear_on
+  reported
+  found DEFECT naming 5 5
+  filed
+  # The second pull request is the one that the engine reads in this pass.
+  pr "$FINDINGS | .threads = [review(\"**DEFECT** [naming] It is wrong.\") | thread(.; .)]"
+  filed naming; filed naming
+  eq "$(jq -c '[.teamId, .priority]' "$STUB/created") $(cat "$T/d/queue.txt")" '["team-uuid",1] ABC-101'
+  eq "$(head -n 1 "$ticket")" "Make the build fail on recurring review findings: naming"
+  has "$ticket" "lint,
+formatter, test or harness rule"
+  eq "$(grep '^- ' "$ticket")" "- DEFECT in [PR #5](https://github.com/example-owner/example-repo/pull/5): https://r/old0
+- DEFECT in [PR #5](https://github.com/example-owner/example-repo/pull/5): https://r/old1
+- DEFECT in [PR #7](https://github.com/example-owner/example-repo/pull/7): https://r/0"
+  eq "$(jq -r .description "$STUB/created")" "$(tail -n +3 "$ticket")"
+  ! grep -rqF lin_secret "$T/d" "$STUB/curl-args" || fail "the key was logged or passed as an argument"
+}
+test_rule_ticket_links_the_latest_findings() {
+  linear_on
+  # shellcheck disable=SC2046 # one word for each pull request
+  found DEFECT naming $(seq 1 21)
+  filed naming
+  eq "$(grep -c '^- ' "$T/d/tickets/ABC-101.md") $(grep '^- ' "$T/d/tickets/ABC-101.md" | sed 's/.*: //' | sed -n '1p;$p' | tr '\n' ' ')" \
+    "20 https://r/old1 https://r/old20 "
+}
+test_each_severity_has_its_own_threshold() {
+  linear_on
+  # Not enough of either, although it is three pull requests together.
+  found NIT docs 1 2; found DEFECT docs 3
+  filed
+  found NIT docs 2; filed
+  found NIT docs 4; filed docs
+  found "NEEDS JUSTIFICATION" tests 1 2; filed docs tests
+}
+test_thresholds_are_a_setting_of_the_project() {
+  linear_on
+  config RULE_AFTER_DEFECTS=3 RULE_AFTER_NITS=1
+  found DEFECT naming 1 2; filed
+  found NIT style 1; filed style
+  found DEFECT naming 3; filed style naming
+  config RULE_AFTER_DEFECTS=0 RULE_AFTER_NITS=0
+  found DEFECT docs 1 2 3; found NIT docs 1 2 3
+  filed style naming
+}
+test_findings_without_a_class_file_nothing() {
+  linear_on
+  found DEFECT "" 1 2 3; found NIT other 1 2 3
+  filed
+  [ ! -e "$STUB/curl-args" ] || fail "asked Linear"
+  found NIT docs 1 2 3
+  (unset LINEAR_API_KEY; filed) || exit 1
+  filed docs
+}
+test_rule_ticket_is_not_filed_again_while_open_or_declined() {
+  local type
+  linear_on
+  found DEFECT naming 1 2; filed naming
+  for type in started canceled duplicate deleted; do
+    echo "$type" > "$STUB/linear/ABC-101"
+    found DEFECT naming 3 4; filed naming
+  done
+  # It is another category that recurs.
+  found DEFECT docs 3 4; filed naming docs
+}
+test_rule_ticket_is_filed_again_if_findings_recur_after_it_is_done() {
+  linear_on
+  found DEFECT naming 1 2; filed naming
+  found DEFECT naming 3; filed naming
+  echo completed > "$STUB/linear/ABC-101"
+  # Only what the engine finds from now on counts.
+  found DEFECT naming 4; filed naming; filed naming
+  found DEFECT naming 5; filed naming naming
+  eq "$(tr '\n' ' ' < "$T/d/queue.txt")" "ABC-102 ABC-101 "
+  # Somebody has deleted the log, so nothing in the new one has been counted.
+  rm "$T/d/findings.jsonl"; echo completed > "$STUB/linear/ABC-102"
+  found DEFECT naming 6; filed naming naming
+  found DEFECT naming 7; filed naming naming naming
+}
+test_rule_ticket_starts_before_the_rest_of_the_queue() {
+  linear_on
+  rm "$T/d/state/ABC-101.held"
+  printf '# next\n' > "$T/d/queue.txt"
+  queue 1 2
+  found DEFECT naming 1 2
+  dispatch once; eventually started 1
+  eq "$(cat "$STUB/order") $(tr '\n' ' ' < "$T/d/queue.txt")" "ABC-101 # next 1 2 "
+  eventually test -s "$STUB/calls/ABC-101/stdin"
+  has "$STUB/calls/ABC-101/stdin" "https://r/old1"
+  release 101
+}
+test_lost_answer_of_linear_does_not_file_twice() {
+  local record="$T/d/rules/naming"
+  an_hour_later() { sed 's/ [0-9]*$/ 0/' "$record" > "$T/record"; cp "$T/record" "$record"; }
+  linear_on
+  found DEFECT naming 1 2
+  touch "$STUB/linear-down"; filed
+  rm "${STUB:?}/linear-down"; filed # not in every pass
+  an_hour_later
+  echo 400 > "$STUB/read-only"; filed
+  has "$T/d/dispatch.log" "Linear refused a request with HTTP 400: Invalid scope: write required"
+  has "$T/d/dispatch.log" "rules: could not file a ticket for the category naming; next try in an hour"
+  an_hour_later
+  echo 200 > "$STUB/read-only"; filed
+  has "$T/d/dispatch.log" "rules: could not file a ticket for the category naming: Invalid scope: write required; next try in an hour"
+  rm "${STUB:?}/read-only"; an_hour_later
+  touch "$STUB/answer-lost"; filed naming
+  eq "$(cat "$T/d/queue.txt" 2>/dev/null)" ""
+  rm "${STUB:?}/answer-lost"; an_hour_later
+  filed naming
+  eq "$(cat "$T/d/queue.txt")" ABC-101
+  # The engine did not get to know this one before a person declined it.
+  found DEFECT docs 1 2
+  touch "$STUB/answer-lost"; filed naming docs
+  rm "${STUB:?}/answer-lost"; record="$T/d/rules/docs"; an_hour_later
+  echo canceled > "$STUB/linear/ABC-102"
+  filed naming docs
+  eq "$(cat "$T/d/queue.txt")" ABC-101
 }
 
 echo "bash $BASH_VERSION"
