@@ -17,7 +17,7 @@ load_config() { # <file>
   unset LINEAR_TEAM GH_REPO REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE GATES \
     BASE_BRANCH BRANCH_PREFIX MAX_JOBS MODEL MODE PERMISSION_MODE BUILD_LOCK LOOP_SLEEP \
     STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT MAX_TURNS MAX_RESUMES NOTIFY_CMD LINEAR_API_KEY \
-    REVIEW_CHECKS FINDINGS_GATE
+    REVIEW_CHECKS FINDINGS_GATE SLOT_DIR MACHINE_MAX_JOBS
   [ -f "$1" ] || die "config file not found: $1"
   CONFIG_DIR="$(cd "$(dirname "$1")" && pwd)"
   # shellcheck source=/dev/null
@@ -37,14 +37,15 @@ load_config() { # <file>
   : "${PERMISSION_MODE:=bypassPermissions}" "${BUILD_LOCK:=}" "${LOOP_SLEEP:=30}"
   : "${STALL_TIMEOUT:=1800}" "${MAX_RESUMES:=2}" "${NOTIFY_CMD:=}"
   : "${JOB_BUDGET:=3600}" "${PROGRESS_TIMEOUT:=2400}" "${MAX_TURNS:=}"
-  : "${REVIEW_CHECKS:=}" "${FINDINGS_GATE:=}"
+  : "${REVIEW_CHECKS:=}" "${FINDINGS_GATE:=}" "${SLOT_DIR:=}"
   : "${MODE=/poteto-mode}" # without a colon, because an empty value turns it off
   [[ "$MODE" =~ ^(/[^[:space:]]+)?$ ]] || die "config: MODE must be one slash command without arguments, or empty"
-  for key in REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE BUILD_LOCK NOTIFY_CMD FINDINGS_GATE; do
+  for key in REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE BUILD_LOCK NOTIFY_CMD FINDINGS_GATE SLOT_DIR; do
     case "${!key}" in /* | '') ;; *) die "config: $key must be an absolute path" ;; esac
   done
-  for key in MAX_JOBS LOOP_SLEEP STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT ${MAX_TURNS:+MAX_TURNS}; do
-    [[ "${!key}" =~ ^[1-9][0-9]*$ ]] || die "config: $key must be a positive integer"
+  for key in MAX_JOBS LOOP_SLEEP STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT ${MAX_TURNS:+MAX_TURNS} \
+    ${SLOT_DIR:+MACHINE_MAX_JOBS}; do
+    [[ "${!key:-}" =~ ^[1-9][0-9]*$ ]] || die "config: $key must be a positive integer"
   done
   [[ "$MAX_RESUMES" =~ ^[0-9]+$ ]] || die "config: MAX_RESUMES must be a number"
   [[ "$LINEAR_TEAM" =~ ^[A-Z][A-Z0-9]*$ ]] || die "config: LINEAR_TEAM must be an uppercase team key"
@@ -237,6 +238,28 @@ open_blocker() { # <ticket>; prints the first blocker that is neither merged nor
     if ! is_merged "$b" && ! is_closed_in_linear "$b"; then echo "$b"; break; fi
   done
 }
+claim_slot() { # <ticket>; locks a free slot in SLOT_DIR as descriptor 9; fails if there is none
+  # The job inherits the descriptor, so the kernel frees the slot when the job ends, also after a crash.
+  local n=1 session
+  [ -n "$SLOT_DIR" ] || return 0
+  while [ "$n" -le "$MACHINE_MAX_JOBS" ]; do
+    SLOT="$SLOT_DIR/slot.$n"
+    n=$((n + 1))
+    # shellcheck disable=SC2016
+    if { exec 9>> "$SLOT"; } 2>> "$DISPATCH_HOME/dispatch.log" && perl -MErrno=EWOULDBLOCK -MFcntl=:flock -e '
+      open(my $slot, ">>&=", 9) or die "slot: $!\n";
+      exit 0 if flock($slot, LOCK_EX | LOCK_NB);
+      die "slot: cannot lock: $!\n" if $! != EWOULDBLOCK;
+      exit 1' 2>> "$DISPATCH_HOME/dispatch.log"; then
+      # The session can outlive job.sh. Until it is stopped, it still uses the slot.
+      session="$(cat "$SLOT")"
+      if [ -z "$session" ] || [ -z "$(find_pids " -p --" " $session ")" ]; then return 0; fi
+    fi
+  done
+  exec 9>&-
+  because "$1" "waits for a free slot in SLOT_DIR"
+  return 1
+}
 start_ticket() { # <ticket>; 0 launched, finished or refused, 1 this ticket must wait, 2 no ticket can start now
   local t="$1" blocker
   # Every launch, retry and resume comes through here.
@@ -251,11 +274,16 @@ start_ticket() { # <ticket>; 0 launched, finished or refused, 1 this ticket must
     because "$t" "blocked by $blocker"
     return 1
   fi
+  claim_slot "$t" || return 2
+  # Only a check until the launch, because git can start a daemon, which would inherit the slot and keep it.
+  exec 9>&-
   prepare_worktree "$t"
   case "$?" in 1) return 0 ;; 2) return 2 ;; 3) return 1 ;; esac
   # The calls to GitHub and git take time, in which the ticket can be held.
   [ ! -e "$STATE/$t.held" ] || return 1
+  claim_slot "$t" || return 2
   launch "$t"
+  exec 9>&- # now only the job has the slot
   return 0
 }
 fill_slots() {
@@ -626,6 +654,7 @@ launch() { # <ticket>
   stop_reason "$t" > /dev/null
   sset "$t" reason ""
   set_status "$t" running
+  [ -z "$SLOT_DIR" ] || echo "$session" > "$SLOT"
   # nohup and /dev/null: the job outlives the loop and never shares its stdin.
   DISPATCH_ENGINE="$ENGINE" BUILD_LOCK="$BUILD_LOCK" DISPATCH_BASE_BRANCH="$BASE_BRANCH" \
     DISPATCH_PUSH_GUARD="$DISPATCH_HOME/push-guard/$t" nohup "$BASH" "$ENGINE/job.sh" "$t" \
@@ -824,7 +853,8 @@ run() { # <run|once>
     [[ "$DISPATCH_WEBHOOK_SECRET" =~ ^[^[:cntrl:]]+$ ]] || die "DISPATCH_WEBHOOK_SECRET must be one line of text"
     perl -MDigest::SHA -e 1 2> /dev/null || die "the webhook needs the perl module Digest::SHA"
   fi
-  mkdir -p "$TICKETS" "$STATE" "$LOGS" "$EVENTS" "$WORKTREE_ROOT" || die "could not create the state directories"
+  mkdir -p "$TICKETS" "$STATE" "$LOGS" "$EVENTS" "$WORKTREE_ROOT" ${SLOT_DIR:+"$SLOT_DIR"} ||
+    die "could not create the state directories"
   check_mode # can take minutes, so it must not come between the search for another dispatcher and the pid file
   pid="$(loop_pid)"
   [ -z "$pid" ] || die "already running as pid $pid"

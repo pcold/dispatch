@@ -248,6 +248,97 @@ test_max_jobs() {
   finish 1; dispatch once; eventually started 3
   eq "$(state 1 status) $(state 2 status) $(state 3 status)" "done running running"
 }
+dispatch2() { "$BASH" "$ROOT/dispatch.sh" "$T/config2.sh" "$@"; }
+two_instances() { # <slots> <number...>; "dispatch" and "dispatch2" share the slots, and the second one gets these tickets
+  local n
+  config MAX_JOBS=3 "SLOT_DIR='$T/slots'" "MACHINE_MAX_JOBS=$1"
+  sed -e "s|$T/d\"|$T/d2\"|" -e "s|$T/wt|$T/wt2|" "$T/config.sh" > "$T/config2.sh"
+  mkdir -p "$T/d2/tickets"
+  for n in "${@:2}"; do echo "Fix: the Thing #$n" > "$T/d2/tickets/ABC-$n.md"; echo "$n" >> "$T/d2/queue.txt"; done
+}
+both_start() { # <number>; one pass of each instance at the same time, true if that many sessions have started so far
+  local first
+  dispatch once & first="$!"
+  dispatch2 once; wait "$first"
+  started "$1"
+}
+running() { cat "$T"/d*/state/ABC-*.state | grep -c '^status=running$'; }
+test_instances_share_the_slots_of_the_machine() {
+  local job n
+  two_instances 3 4 5
+  queue 1 2 3
+  eventually both_start 3
+  both_start 3; sleep 0.5; both_start 3 || fail "started a job without a free slot"
+  eq "$(running)" 3
+  dispatch status > "$T/out"; dispatch2 status >> "$T/out"
+  has "$T/out" "waits for a free slot in SLOT_DIR"
+  # The end of one job makes room for exactly one more.
+  n="$(head -n 1 "$STUB/order")"
+  job="$(cat "$T"/d*/state/"$n.state" | sed -n 's/^pid=//p')"
+  release "${n#ABC-}"; eventually gone "$job"
+  eventually both_start 4
+  both_start 4; sleep 0.5; both_start 4 || fail "started a job without a free slot"
+  eq "$(running)" 3
+}
+test_slot_is_free_when_the_job_ends() {
+  two_instances 1 2
+  queue 1
+  dispatch once; eventually started 1
+  dispatch2 once; dispatch2 once
+  eq "$(running) $(cat "$T/d2/queue.txt")" "1 2"
+  finish 1; eventually gone "$(state 1 pid)"
+  # The first instance has not collected the result, and does not have to.
+  dispatch2 once; eventually started 2
+  eq "$(tail -n 1 "$STUB/order")" ABC-2
+}
+test_slot_of_a_killed_job_is_reclaimed() {
+  local session
+  two_instances 1 2
+  queue 1
+  dispatch once; eventually started 1; eventually test -s "$(state 1 log)"
+  dispatch hold 1
+  session="$(claude_pid 1)"
+  kill -9 "$(state 1 pid)"; eventually gone "$(state 1 pid)"
+  dispatch2 once
+  eq "$(running) $(cat "$T/d2/queue.txt")" "1 2" # not started next to the session that outlived its job
+  kill -9 "$session"; eventually gone "$session"
+  dispatch2 once; eventually started 2
+}
+test_max_jobs_applies_below_the_slots() {
+  two_instances 3 4 5
+  config MAX_JOBS=1
+  queue 1 2
+  dispatch once; dispatch once; eventually started 1
+  eq "$(cat "$T/d/queue.txt")" 2
+  dispatch2 once; eventually started 3
+}
+test_daemon_does_not_keep_the_slot() {
+  local daemon
+  two_instances 1 2
+  echo 'echo "$$" > "'"$T"'/daemon.session"; exec sleep 300' > "$STUB/build"
+  # Git runs this hook when the engine adds the worktree.
+  printf '#!/bin/sh\nsleep 300 > /dev/null 2>&1 &\necho "$!" > "%s/daemon.git"\n' "$T" > "$T/repo/.git/hooks/post-checkout"
+  chmod +x "$T/repo/.git/hooks/post-checkout"
+  queue 1
+  dispatch once; eventually test -s "$T/daemon.session"
+  rm "${STUB:?}/build" "$T/repo/.git/hooks/post-checkout"
+  finish 1; eventually gone "$(state 1 pid)"
+  for daemon in session git; do
+    ! gone "$(cat "$T/daemon.$daemon")" || fail "the daemon of the $daemon has ended"
+  done
+  dispatch2 once; eventually started 2
+  kill "$(cat "$T/daemon.session")" "$(cat "$T/daemon.git")"
+}
+test_running_loop_does_not_keep_a_slot() {
+  two_instances 1 2
+  queue 1 3
+  rm "$T/d/tickets/ABC-1.md" # so it gets no session
+  start_loop; eventually started 1
+  eq "$(state 1 status) $(cat "$STUB/order")" "stuck ABC-3"
+  release 3; eventually grep -q '^status=done' "$T/d/state/ABC-3.state"
+  dispatch2 once; eventually started 2
+  stop_loop
+}
 test_worktree_lifecycle() {
   queue 1
   dispatch once; eventually started 1
@@ -564,6 +655,14 @@ test_config_is_validated() {
     config "$key=5"
     dispatch status > /dev/null || fail "refused $key=5"
   done
+  config SLOT_DIR=slots
+  ! dispatch status 2> "$T/err" || fail "accepted a relative SLOT_DIR"
+  has "$T/err" "SLOT_DIR must be an absolute path"
+  config "SLOT_DIR='$T/slots'"
+  ! MACHINE_MAX_JOBS=3 dispatch status 2> "$T/err" || fail "accepted SLOT_DIR without MACHINE_MAX_JOBS"
+  has "$T/err" "MACHINE_MAX_JOBS must be a positive integer"
+  config MACHINE_MAX_JOBS=3
+  dispatch status > /dev/null || fail "refused MACHINE_MAX_JOBS=3"
   for value in my-mode "'/my-mode now'" "\$'/my-mode\\nmore'" /; do
     config "MODE=$value"
     ! dispatch status 2> "$T/err" || fail "accepted MODE=$value"
