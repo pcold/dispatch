@@ -17,7 +17,7 @@ load_config() { # <file>
   unset LINEAR_TEAM GH_REPO REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE GATES \
     BASE_BRANCH BRANCH_PREFIX MAX_JOBS MODEL MODE PERMISSION_MODE BUILD_LOCK LOOP_SLEEP \
     STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT MAX_TURNS MAX_RESUMES NOTIFY_CMD LINEAR_API_KEY \
-    REVIEW_CHECKS FINDINGS_GATE FINDING_LABELS
+    REVIEW_CHECKS FINDINGS_GATE FINDING_LABELS DEFER_NITS
   [ -f "$1" ] || die "config file not found: $1"
   CONFIG_DIR="$(cd "$(dirname "$1")" && pwd)"
   # shellcheck source=/dev/null
@@ -37,9 +37,8 @@ load_config() { # <file>
   : "${PERMISSION_MODE:=bypassPermissions}" "${BUILD_LOCK:=}" "${LOOP_SLEEP:=30}"
   : "${STALL_TIMEOUT:=1800}" "${MAX_RESUMES:=2}" "${NOTIFY_CMD:=}"
   : "${JOB_BUDGET:=3600}" "${PROGRESS_TIMEOUT:=2400}" "${MAX_TURNS:=}"
-  : "${REVIEW_CHECKS:=}" "${FINDINGS_GATE:=}" "${FINDING_LABELS:=DEFECT
-NEEDS JUSTIFICATION
-NIT}"
+  : "${REVIEW_CHECKS:=}" "${FINDINGS_GATE:=}" "${DEFER_NITS:=}" "${FINDING_LABELS:=DEFECT
+NEEDS JUSTIFICATION}"
   : "${MODE=/poteto-mode}" # without a colon, because an empty value turns it off
   [[ "$MODE" =~ ^(/[^[:space:]]+)?$ ]] || die "config: MODE must be one slash command without arguments, or empty"
   for key in REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE BUILD_LOCK NOTIFY_CMD FINDINGS_GATE; do
@@ -50,6 +49,7 @@ NIT}"
   done
   [[ "$MAX_RESUMES" =~ ^[0-9]+$ ]] || die "config: MAX_RESUMES must be a number"
   [[ "$LINEAR_TEAM" =~ ^[A-Z][A-Z0-9]*$ ]] || die "config: LINEAR_TEAM must be an uppercase team key"
+  [[ "$DEFER_NITS" =~ ^1?$ ]] || die "config: DEFER_NITS must be 1 or empty"
   [ -z "$FINDINGS_GATE" ] || [ -x "$FINDINGS_GATE" ] || die "config: FINDINGS_GATE is not executable"
   [ -r "$PROMPT_FILE" ] || die "config: cannot read PROMPT_FILE $PROMPT_FILE"
   git -C "$REPO_DIR" rev-parse --git-dir > /dev/null 2>&1 || die "config: REPO_DIR is not a git repository"
@@ -87,6 +87,7 @@ done in_review
 done merged
 done removed
 in_review ready_to_merge
+in_review waiting
 in_review merged
 in_review removed
 ready_to_merge in_review
@@ -112,11 +113,12 @@ done,in_review,ready_to_merge draft,ready other-head * draft the head is <detail
 done,in_review,ready_to_merge draft,ready unlisted * wait GitHub does not list the checks of the head yet
 done,in_review,ready_to_merge draft,ready too-many * wait more than 100 checks at the head, which the engine cannot read
 done,in_review,ready_to_merge draft,ready running * wait checks are still running
+done,in_review,ready_to_merge draft,ready unaddressed * round unaddressed review findings: <detail>
+done,in_review,ready_to_merge draft,ready still-unaddressed * draft review findings are still open after a fix round at this head: <detail>
 done,in_review,ready_to_merge draft,ready no-checks * draft no check has run at the head
 done,in_review,ready_to_merge draft,ready failed * draft failed checks: <detail>
 done,in_review,ready_to_merge draft,ready review-missing * draft review checks without a success at the head: <detail>
 done,in_review,ready_to_merge draft,ready threads * draft unresolved review threads: <detail>
-done,in_review,ready_to_merge draft,ready unaddressed * draft unaddressed review findings: <detail>
 done,in_review,ready_to_merge draft,ready unread-comments * wait more than 100 comments, which the engine cannot read
 done,in_review,ready_to_merge draft,ready lost-findings * wait the AI review counts findings, but the engine finds none in its comments
 done,in_review,ready_to_merge draft,ready findings * draft the findings gate reports open findings
@@ -399,9 +401,9 @@ pr_info() { # <pr>; one query, so that the head, its checks, the threads and the
       repository(owner: $owner, name: $repo) { pullRequest(number: $pr) {
         state isDraft headRefName headRefOid isCrossRepository mergeStateStatus mergeable
         reviewThreads(first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes {
-          isResolved path line originalLine
-          first: comments(first: 1) { nodes { author { login } createdAt body } }
-          last: comments(last: 1) { nodes { viewerDidAuthor body } }
+          id isResolved path line originalLine
+          first: comments(first: 1) { nodes { author { login } createdAt url body } }
+          last: comments(last: 1) { nodes { author { login } viewerDidAuthor body } }
         } }
         comments(last: 100) { totalCount nodes { author { login } viewerDidAuthor createdAt url minimizedReason body } }
         fixes: commits(last: 100) { nodes { commit { oid committedDate parents { totalCount } } } }
@@ -414,37 +416,83 @@ pr_info() { # <pr>; one query, so that the head, its checks, the threads and the
   printf '%s' "$pages" | findings_gate 2>> "$DISPATCH_HOME/dispatch.log"
 }
 # Reads the pages of pr_info. Prints the pull request with these fields instead of its threads and comments:
-#   open      number of unresolved threads that are not findings of the AI review
-#   findings  the findings that are not addressed, as "NIT at a.sh:5"
+#   open      number of unresolved threads that are not findings of the AI review, or in which a person has the last word
+#   findings  the findings that block and are not addressed, as "DEFECT at a.sh:5"
+#   round     every finding that is not addressed, also a NIT that does not block, as a line of a prompt
+#   nits      the other unresolved threads of NITs that do not block, with "answered" if a worker wrote the last comment
+#   log       every finding, as a line of findings.jsonl without the ticket and the pull request
 #   unread    true if there are more comments than the query returns
-#   lost      true if the review counts findings, but none of its comments is one
+#   lost      true if the review counts findings that block, but none of its comments is one
 findings_gate() {
-  jq -sce --arg labels "$FINDING_LABELS" '
+  jq -sce --arg labels "$FINDING_LABELS" --arg defer "$DEFER_NITS" '
     ($labels | split("\n") | map(select(. != ""))) as $labels | [.[].data.repository.pullRequest] |
     .[0] as $pr | [.[].reviewThreads.nodes[]] as $threads | $pr.comments.nodes as $comments |
     [$pr.fixes.nodes[].commit | select(.parents.totalCount < 2)] as $commits |
     # The format is that of the shared review in pcold/actions. The place is only in a comment outside the diff.
     def by_review: .author.login == "github-actions";
-    def finding: select(by_review) | .body | capture("^(`(?<at>.+?:[0-9]+)` )?\\*\\*(?<severity>.+?)\\*\\* ") |
-      select(.severity as $severity | any($labels[]; . == $severity));
+    def finding: select(by_review) | .url as $url | .body |
+      capture("^(`(?<at>.+?:[0-9]+)` )?\\*\\*(?<severity>.+?)\\*\\* (\\[(?<category>[a-z]+)\\] )?") |
+      .severity as $severity | .blocks = any($labels[]; . == $severity) | select(.blocks or $severity == "NIT") | .url = $url;
     def by_worker: .viewerDidAuthor and (.body | startswith("🤖 dispatch:"));
-    def names_fix($since): by_worker and any(.body | scan("\\b[0-9a-f]{7,40}\\b"); . as $id |
-      any($commits[]; .committedDate > $since and (.oid | startswith($id))));
-    [$threads[] | . as $thread | .first.nodes[0] | .createdAt as $since | finding |
-      {severity, at: "\($thread.path):\($thread.line // $thread.originalLine)",
-        addressed: ($thread.isResolved or ($thread.last.nodes[0] | names_fix($since)))}] as $inline |
-    [$comments[] | . as $comment | (.url | split("#") | last) as $id | finding |
-      {severity, at, addressed: ($comment.minimizedReason == "resolved" or
-        ([$comments[] | select(by_worker and (.body | test("\($id)\\b")))] | last | names_fix($comment.createdAt)))}] as $outside |
+    def answers($severity; $since): by_worker and (.body |
+      any(scan("\\b[0-9a-f]{7,40}\\b"); . as $id | any($commits[]; .committedDate > $since and (.oid | startswith($id)))) or
+      test("^🤖 dispatch: No change: *\\S") or
+      ($defer != "" and $severity == "NIT" and test("^🤖 dispatch: Deferred to [A-Z][A-Z0-9]*-[0-9]+: *\\S")));
+    [$threads[] | . as $thread | .first.nodes[0] | .createdAt as $since | finding | . + {
+      thread: $thread.id, minor: ((.blocks or $thread.isResolved) | not), answered: ($thread.last.nodes[0] | by_worker),
+      person: ($thread.last.nodes[0] | (by_worker or by_review) | not),
+      at: "\($thread.path):\($thread.line // $thread.originalLine)",
+      addressed: (.severity as $severity | $thread.isResolved or ($thread.last.nodes[0] | answers($severity; $since)))}] as $inline |
+    [$comments[] | . as $comment | (.url | split("#") | last) as $id | finding | .severity as $severity | . + {
+      addressed: ($comment.minimizedReason == "resolved" or
+        ([$comments[] | select(by_worker and (.body | test("\($id)\\b")))] | last // {} | answers($severity; $comment.createdAt)))}] as $outside |
+    ($inline + $outside) as $all |
     [$comments[] | select(by_review and (.body | startswith("<!-- claude-review -->"))) | .body | splits("\r?\n") |
       . as $line | $labels[] | . as $severity | $line | select(startswith("- \($severity): ")) | ltrimstr("- \($severity): ") |
       tonumber? | select(. > 0)] as $counts |
     $pr | del(.reviewThreads, .comments, .fixes) + {
-      open: [$threads[] | select((.isResolved | not) and ([.first.nodes[0] | finding] == []))] | length,
-      findings: [($inline + $outside)[] | select(.addressed | not) | "\(.severity) at \(.at)"],
+      open: ([$threads[] | select((.isResolved | not) and ([.first.nodes[0] | finding] == []))] + [$inline[] | select(.minor and .person)] | length),
+      findings: [$all[] | select(.blocks and (.addressed | not)) | "\(.severity) at \(.at)"],
+      round: [$all[] | select(.addressed | not) | "- \(.severity) at \(.at): \(.url)" | gsub("[[:cntrl:]]"; " ")],
+      nits: [$inline[] | select(.minor and (.person | not)) | {thread, answered}],
+      log: [$all[] | {severity, category: (.category // ""), at, url}],
       unread: ($pr.comments.totalCount > ($comments | length)),
-      lost: ($counts != [] and $inline + $outside == [])
+      lost: ($counts != [] and ([$all[] | select(.blocks)] == []))
     }'
+}
+log_findings() { # <ticket> <pr> <pr info>; adds each finding once to findings.jsonl, so that recurring ones can be counted
+  local file="$DISPATCH_HOME/findings.jsonl" url line
+  while IFS=$'\t' read -r url line; do
+    [ -n "$url" ] || continue
+    grep -qsF "\"url\":\"$url\"" "$file" || printf '%s\n' "$line" >> "$file"
+  done <<< "$(printf '%s' "$3" | jq -r --arg ticket "$1" --argjson pr "$2" \
+    '.log[] | "\(.url)\t\({ticket: $ticket, pr: $pr} + . | tojson)"')"
+}
+close_nits() { # <ticket> <pr> <pr info>; a NIT that no session closed must not keep the pull request from being merged
+  local thread answered
+  while read -r thread answered; do
+    [ -n "$thread" ] || continue
+    # shellcheck disable=SC2016
+    if gh api graphql -f thread="$thread" -F reply="$([ "$answered" = true ] && echo false || echo true)" \
+      -f body="🤖 dispatch: No change: a NIT does not hold back the pull request, and no session took it up." -f query='
+      mutation($thread: ID!, $body: String!, $reply: Boolean!) {
+        addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $thread, body: $body}) @include(if: $reply) { clientMutationId }
+        resolveReviewThread(input: {threadId: $thread}) { clientMutationId }
+      }' < /dev/null > /dev/null 2>> "$DISPATCH_HOME/dispatch.log"; then
+      log "$1: closed a NIT of PR #$2"
+    else log "$1: could not close a NIT of PR #$2; will retry"; fi
+  done <<< "$(printf '%s' "$3" | jq -r '.nits[] | "\(.thread) \(.answered)"')"
+}
+start_round() { # <ticket> <sha> <pr info> <reason>; queues one session for all open findings
+  local n
+  read -r n _ <<< "$(sget "$1" round)"
+  n="$((${n:-0} + 1))"
+  printf '%s' "$3" | jq -r '.round[]' > "$STATE/$1.round" || { log "$1: could not save the findings; will retry"; return; }
+  sset "$1" resumes 0
+  because "$1" "fix round $n: $4"
+  set_status "$1" waiting
+  # Last, because a head has only one round, and a crash before this line must not use it up.
+  sset "$1" round "$n $2"
 }
 ready_check() { # <pr info> <sha>; prints a value of the check column of PR_ACTIONS, and its <detail>
   printf '%s' "$1" | jq -r --arg sha "$2" --arg reviews "$REVIEW_CHECKS" '
@@ -462,11 +510,12 @@ ready_check() { # <pr info> <sha>; prints a value of the check column of PR_ACTI
     elif $commit.oid != $sha then "unlisted"
     elif $all.totalCount > ($runs | length) then "too-many"
     elif any($runs[]; .result == "PENDING" or .result == "EXPECTED") then "running"
+    # Only now, so that a round knows the result of every check, but before the failures, which it fixes too.
+    elif .findings != [] then "unaddressed \(.findings | join(", "))"
     elif $last == [] then "no-checks"
     elif $failed != [] then "failed \($failed | unique | join(", "))"
     elif $missing != [] then "review-missing \($missing | join(", "))"
     elif .open > 0 then "threads \(.open)"
-    elif .findings != [] then "unaddressed \(.findings | join(", "))"
     elif .unread then "unread-comments"
     elif .lost then "lost-findings"
     else "pass" end | gsub("[[:cntrl:]]"; " ")' 2>> "$DISPATCH_HOME/dispatch.log"
@@ -491,6 +540,9 @@ check_pr() { # <ticket>; its session reported a ready pull request
     draft | ready)
       read -r check <<< "$(ready_check "$info" "$sha")"
       detail="${check#* }" check="${check%% *}"
+      log_findings "$t" "$pr" "$info"
+      # One round for each head. Another one would find the same, and only a push gives the review something new.
+      if [ "$check" = unaddressed ] && [[ "$(sget "$t" round)" = *" $sha" ]]; then check=still-unaddressed; fi
       ;;
   esac
   if [ "$check" = pass ] && [ -n "$FINDINGS_GATE" ]; then
@@ -509,7 +561,10 @@ check_pr() { # <ticket>; its session reported a ready pull request
       *) check=findings-unknown ;;
     esac
   fi
-  [ "$check" != pass ] || detail="${merge%%/*}"
+  if [ "$check" = pass ]; then
+    detail="${merge%%/*}"
+    close_nits "$t" "$pr" "$info"
+  fi
   pr_action "$t" "$(sget "$t" status)" "$found" "${check:-unknown}" "$merge" "$pr" "$sha" "$detail"
   case "$action" in
     leave) because "$t" "$reason"; return 0 ;;
@@ -520,7 +575,7 @@ check_pr() { # <ticket>; its session reported a ready pull request
       set_status "$t" ready_to_merge
       return 0
       ;;
-    draft) [ "$found" = draft ] || set_draft "$t" draft "$pr" "$head" "$reason" ;; # if this fails, the next pass tries again
+    draft | round) [ "$found" = draft ] || set_draft "$t" draft "$pr" "$head" "$reason" ;; # if this fails, the next pass tries again
     ready)
       # The next pass reads the pull request again, so a push during the change cannot count as ready.
       # A draft can stay BLOCKED until it is marked ready, so its merge state cannot be a condition in the table.
@@ -531,7 +586,7 @@ check_pr() { # <ticket>; its session reported a ready pull request
   esac
   set_status "$t" in_review
   withdraw_ready "$t"
-  because "$t" "$reason"
+  if [ "$action" = round ]; then start_round "$t" "$sha" "$info" "$reason"; else because "$t" "$reason"; fi
 }
 check_prs() {
   local t
@@ -664,6 +719,10 @@ prepare_worktree() { # <ticket>; 0 ready, 1 finished without a session, 2 tempor
     { log "$t: could not set the upstream of $branch; will retry"; return 2; }
 }
 write_prompt() { # <ticket>
+  local labels defer=""
+  labels="$(printf '%s\n' "$FINDING_LABELS" | sed '/^$/d' | paste -s -d , -)"
+  [ -z "$DEFER_NITS" ] ||
+    defer=$'\n- "🤖 dispatch: Deferred to <ticket>: <reason>", only for a NIT, and after you created that follow-up ticket'
   TICKET="$1" BRANCH="$(sget "$1" branch)" WORKTREE="$(sget "$1" worktree)" \
     GH_REPO="$GH_REPO" BASE_BRANCH="$BASE_BRANCH" GATES="$GATES" awk '
     BEGIN { n = split("TICKET BRANCH WORKTREE GH_REPO BASE_BRANCH GATES", keys, " ") }
@@ -680,7 +739,7 @@ write_prompt() { # <ticket>
     }' "$PROMPT_FILE"
   printf '\nTicket %s:\n\n' "$1"
   cat "$TICKETS/$1.md"
-  cat << 'END'
+  cat << END
 
 An earlier session may have started this ticket. Check the worktree, the branch and its pull request first. Keep existing
 commits and uncommitted changes, do not repeat finished work, and never open a second pull request.
@@ -688,12 +747,31 @@ commits and uncommitted changes, do not repeat finished work, and never open a s
 Open the pull request as a draft, with "gh pr create --draft", and leave it a draft. The engine marks it ready after its
 own check of the reported head.
 
-It does not do so while a finding of the AI review is open. After you push the fix of a finding, reply in its thread, and
-let the last comment there start with "🤖 dispatch: Fixed in <commit sha>:". If the finding is not in a thread, write a
-comment on the pull request that starts like this and has the link to the comment with the finding. Only a commit that you
-made after the finding counts. If a finding needs no change, reply with the reason and resolve its thread
-(resolveReviewThread), or hide its comment as resolved (minimizeComment).
+Every push starts CI and can start a review, and both cost money. So handle what CI and the AI review find in rounds:
 
+- Before you fix any of it, wait until the checks and the review at the head have ended. Then collect every open finding
+  and every failed check, and put all fixes into one push. Never push only some of them.
+- These findings block: ${labels//,/, }. Fix each one, or answer it with a concrete reason why it needs no change.
+- A NIT that does not block never justifies a push or a new review. If you push for another reason, fix the NITs that are
+  cheap and in scope in the same push. Answer the others in one line.
+- Ask for a new review only after that push. If answers are enough, do not push, do not ask for a review, do not edit the
+  pull request, and report the same head again.
+
+Answer each finding in its thread, and then resolve the thread (resolveReviewThread). If it is not in a thread, write a
+comment on the pull request with the link to the comment with the finding. Start the answer with one of these:
+- "🤖 dispatch: Fixed in <commit sha>:", after the push. Only a commit that you made after the finding counts.
+- "🤖 dispatch: No change: <reason>"$defer
+
+The engine does not mark the pull request ready while a finding that blocks has no such answer.
+
+END
+  if [ -s "$STATE/$1.round" ]; then
+    echo "This session is a fix round. These findings were open when it was queued. Handle all of them in this round:"
+    echo
+    cat "$STATE/$1.round"
+    echo
+  fi
+  cat << 'END'
 This is a headless session: the process exits when your turn ends. End your final message with one line, exactly one of:
 DISPATCH_RESULT: ready <pr-number> <full-head-sha>
 DISPATCH_RESULT: parked <rule>
@@ -759,6 +837,7 @@ finish_job() { # <ticket> [why the engine stopped it]
   sset "$t" result "$result"
   block="$(rule_block "$result")"
   if [ "${code:-0}" = 0 ] && [[ "$result" =~ ^ready\ [0-9]+\ [0-9a-f]{40}$ ]]; then
+    rm -f "${STATE:?}/${t:?}.round"
     set_status "$t" "done"
     log "$t: done: $result"
   elif [ -n "$block" ]; then
@@ -994,7 +1073,7 @@ cleanup() { # <ticket>; removes the worktree and forgets the ticket, never disca
   check_transition "$t" removed
   rm -rf "${DISPATCH_HOME:?}/push-guard/${t:?}"
   withdraw_ready "$t"
-  rm -f "${STATE:?}/${t:?}.state"
+  rm -f "${STATE:?}/${t:?}.state" "${STATE:?}/$t.round"
   log "$t: cleaned up"
 }
 
