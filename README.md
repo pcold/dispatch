@@ -165,8 +165,8 @@ session's job ends for any reason, `build-lock.sh` stops the command and release
 ## Files in `DISPATCH_HOME`
 
 - `state/ABC-12.state` has one `key=value` line each for status, reason, attempt, resumes, pid, log, budget,
-  progress, commit, worktree, branch, session, began, exit_code and result. `state/ABC-12.exit` is an exit code that the loop has not
-  collected yet. `state/ABC-12.held` marks a held ticket.
+  progress, commit, worktree, branch, session, began, exit_code and result. `state/ABC-12.exit` is an exit code that
+  the loop has not collected yet. `state/ABC-12.held` marks a held ticket.
 - `logs/ABC-12-<attempt>.*` has the prompt, stream-json output and stderr of each session.
 - `push-guard/ABC-12/` has the git hooks and the git config for the ticket's sessions. Each launch restores them, and
   `cleanup` removes them.
