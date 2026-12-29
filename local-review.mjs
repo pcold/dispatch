@@ -1,6 +1,7 @@
 // local-review.mjs <action> <workflow> <changes> <tree> <base sha> <head sha>
 // Reviews <tree> as CI does: the prompt, options, risk rules and verdict are the code of pcold/actions in <action>, and
-// the inputs come from the project's <workflow>. Prints the result as JSON. local-review.sh starts it in the worktree.
+// the inputs come from the project's <workflow>. Prints the result as JSON. local-review.sh starts it in a repository
+// that has both commits.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';

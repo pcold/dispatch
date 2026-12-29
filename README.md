@@ -115,7 +115,9 @@ the subscription, also if the CI pays for its own with API credits.
 - Each commit is reviewed once. If a push fails after its review, for example because an SSH connection was closed
   meanwhile, the next push of the same commit needs no new review.
 - A review can take as long as `timeout-minutes` of the workflow, by default 25 minutes, without any output of the session.
-  Keep `STALL_TIMEOUT` above that. The engine raises the limit for one command of a session to 30 minutes.
+  Keep `STALL_TIMEOUT` above that. It also counts for `PROGRESS_TIMEOUT` and `JOB_BUDGET`, so raise them if a ticket needs
+  more rounds. The engine raises the limit for one command of a session to 30 minutes.
+- `REPO_DIR` must be a full clone, neither shallow nor partial.
 - `git push --no-verify` skips the review. If the session then reports a head that has not passed, although the ticket has
   other local reviews, the [ready check](#ready-check) keeps the pull request a draft.
 

@@ -8,8 +8,11 @@ sha="$1" branch="$2" engine="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fix_rounds=2 # a DEFECT after these parks the ticket
 refuse() { echo "dispatch: refused to push $branch: $*" >&2; exit 1; }
 
+plain_git() { # git in an empty repository that borrows the objects of the clone, so that no setting or variable applies
+  env -i PATH="$PATH" HOME=/dev/null GIT_CONFIG_NOSYSTEM=1 git --git-dir="$tmp/git" "$@"
+}
 review() { # prints the result as JSON
-  local base prs ref
+  local base prs ref objects
   # The variables of the hook tie git to the ticket's repository, and turn on the push guard.
   # shellcheck disable=SC2046
   unset $(git rev-parse --local-env-vars)
@@ -19,20 +22,19 @@ review() { # prints the result as JSON
   # The files of the commit, because those in the worktree can differ.
   GIT_INDEX_FILE="$tmp/index" git read-tree "$sha" &&
     GIT_INDEX_FILE="$tmp/index" git checkout-index -q -a --prefix="$tmp/tree/" || return
-  # The same text as in CI. Before the pull request exists, that is only the commits and the diff. Without the git
-  # settings of the user, which can leave out parts of both.
+  objects="$(git rev-parse --path-format=absolute --git-path objects)" && plain_git init -q --bare &&
+    printf '%s\n' "$objects" > "$tmp/git/objects/info/alternates" || return
+  # The same text as in CI. Before the pull request exists, that is only the commits and the diff.
   prs="$(gh pr list -R "$DISPATCH_GH_REPO" --head "$branch" --state open --json title,body,isCrossRepository)" || return
   { printf '%s' "$prs" | jq -r '.[] | select(.isCrossRepository != true) | .title, .body' &&
-    HOME=/dev/null XDG_CONFIG_HOME=/dev/null GIT_CONFIG_NOSYSTEM=1 git log "$base..$sha" &&
-    HOME=/dev/null XDG_CONFIG_HOME=/dev/null GIT_CONFIG_NOSYSTEM=1 git diff --patch-with-raw "$base...$sha"
-  } > "$tmp/changes" || return
+    plain_git log "$base..$sha" && plain_git diff --patch-with-raw "$base...$sha"; } > "$tmp/changes" || return
   ref="$(sed -nE 's|^ *uses: *pcold/actions/\.github/workflows/claude-review\.yml@([A-Za-z0-9][^ ]*).*|\1|p' \
     "$tmp/tree/$DISPATCH_LOCAL_REVIEW" | head -n 1)"
   [ -n "$ref" ] || { echo "$DISPATCH_LOCAL_REVIEW does not use the review of pcold/actions" >&2; return 1; }
   git init -q "$tmp/action" && git -C "$tmp/action" fetch -q --depth 1 https://github.com/pcold/actions "$ref" &&
     git -C "$tmp/action" checkout -q FETCH_HEAD || return
-  node "$engine/local-review.mjs" "$tmp/action" "$tmp/tree/$DISPATCH_LOCAL_REVIEW" "$tmp/changes" "$tmp/tree" \
-    "$base" "$sha"
+  cd "$tmp/git" && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 node "$engine/local-review.mjs" "$tmp/action" \
+    "$tmp/tree/$DISPATCH_LOCAL_REVIEW" "$tmp/changes" "$tmp/tree" "$base" "$sha"
 }
 
 # A head keeps its result, so that a push that failed afterwards does not pay for another review.

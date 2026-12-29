@@ -1587,10 +1587,12 @@ test_local_review_is_the_one_of_the_ci() {
   reviewed_session
   finds
   echo '[{"title":"The title","body":"## Review"},{"title":"Of a fork","body":"","isCrossRepository":true}]' > "$STUB/prs.json"
+  # No git setting of the user or the clone changes what the review sees.
   git config --global format.pretty oneline
   git config --global color.ui always
-  git config --global diff.context 0
-  git config --global diff.noprefix true
+  git -C "$T/repo" config diff.noprefix true
+  git -C "$T/repo" config format.pretty oneline
+  export GIT_EXTERNAL_DIFF=false
   touch "$T/wt/abc-1/committed"; git -C "$T/wt/abc-1" add committed; work "a subject
 
 a reason"
