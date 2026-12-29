@@ -746,7 +746,7 @@ check_inputs() { # <ticket>; lets a parked ticket run again if one of its inputs
       ! mv -f "$reviews.tmp" "$reviews"; then log "$1: could not reset its local reviews; will retry"; return 0; fi
   fi
   draft_before "$1" resume-queued "a change: $changed"
-  sset "$1" unparked "The last session was parked: $(sget "$1" reason). Since then there is a new input: $changed."
+  sset "$1" unparked "This ticket was parked: $(sget "$1" reason). Since then there is a new input: $changed."
   sset "$1" resumes 0
   set_status "$1" waiting
   because "$1" "no longer parked, because of a change: $changed"
@@ -1026,7 +1026,7 @@ then stays a draft.
 
 END
   if [ -n "$(sget "$1" unparked)" ]; then
-    printf '%s\n%s\n\n' "$(sget "$1" unparked)" "Look at it before anything else, because it can change what stopped that session."
+    printf '%s\n%s\n\n' "$(sget "$1" unparked)" "Look at it before anything else, because it can change what stopped the ticket."
   fi
   if [ -s "$STATE/$1.round" ]; then
     echo "This session is a fix round or a conflict round. This was open when it was queued. Handle all of it in this round:"
@@ -1125,6 +1125,7 @@ finish_job() { # <ticket> [why the engine stopped it]
     set_status "$t" parked
     escalate parked "$t" "$block"
   elif [ "${result#stuck }" != "$result" ]; then
+    sset "$t" unparked ""
     mark_stuck "$t" "${result#stuck }"
   else
     why="${2:-exit code ${code:-unknown} without a valid DISPATCH_RESULT}"
