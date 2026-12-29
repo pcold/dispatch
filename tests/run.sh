@@ -519,6 +519,7 @@ parks() { # <reason> <final message> [exit code]; the ticket parks, and nothing 
   has "$T/d/dispatch.log" "ABC-1: not launched, because it is parked: $1"
   eq "$(cat "$T/d/queue.txt")" ""
   started 1 || fail "launched a parked ticket"
+  [ ! -e "$T/notified" ] || fail "notified for a parked ticket"
   eq "$(state 1 status) $(state 1 reason) $(state 1 attempt) $(state 1 resumes)" "parked $1 1 "
 }
 test_review_cap_parks() { parks review-cap "DISPATCH_RESULT: parked review-cap"; }
