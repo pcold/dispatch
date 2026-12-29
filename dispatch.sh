@@ -101,7 +101,7 @@ merged removed
 #   ticket: its status, or what the engine is about to do with it
 #   pull request: the reported one, or "branch-..." for what a search by the ticket's branch found
 #   check: the result of ready_check or of FINDINGS_GATE
-#   merge: mergeStateStatus/mergeable of GitHub
+#   merge: mergeStateStatus/mergeable of GitHub, and "/again" after a conflict that is still there after its round
 #   action: see check_pr
 #   reason: the rest of the line
 PR_ACTIONS="
@@ -113,6 +113,8 @@ done,in_review,ready_to_merge draft,ready other-head * draft the head is <detail
 done,in_review,ready_to_merge draft,ready unlisted * wait GitHub does not list the checks of the head yet
 done,in_review,ready_to_merge draft,ready too-many * wait more than 100 checks at the head, which the engine cannot read
 done,in_review,ready_to_merge draft,ready running * wait checks are still running
+done,in_review,ready_to_merge draft,ready * */CONFLICTING conflict PR #<pr> has merge conflicts
+done,in_review,ready_to_merge draft,ready * */CONFLICTING/again draft PR #<pr> still has merge conflicts after a conflict round at this head
 done,in_review,ready_to_merge draft,ready no-checks * draft no check has run at the head
 done,in_review,ready_to_merge draft,ready unaddressed * round unaddressed review findings: <detail>
 done,in_review,ready_to_merge draft,ready still-unaddressed * draft review findings are still open after a fix round at this head: <detail>
@@ -124,7 +126,6 @@ done,in_review,ready_to_merge draft,ready lost-findings * wait the AI review cou
 done,in_review,ready_to_merge draft,ready findings * draft the findings gate reports open findings
 done,in_review,ready_to_merge draft,ready findings-unknown * wait the findings gate gave no answer
 done,in_review,ready_to_merge draft,ready unknown * wait could not read the checks of PR #<pr>
-done,in_review,ready_to_merge draft,ready pass */CONFLICTING wait PR #<pr> has merge conflicts
 done,in_review,ready_to_merge draft pass */MERGEABLE ready the ready check passed
 done,in_review,ready_to_merge draft pass * wait GitHub has not checked PR #<pr> for merge conflicts yet
 done,in_review,ready_to_merge ready pass CLEAN/* confirm PR #<pr> is ready to merge at <sha>
@@ -483,16 +484,29 @@ close_nits() { # <ticket> <pr> <pr info>; a NIT that no session closed must not 
     else log "$1: could not close a NIT of PR #$2; will retry"; fi
   done <<< "$(printf '%s' "$3" | jq -r '.nits[] | "\(.thread) \(.answered)"')"
 }
-start_round() { # <ticket> <sha> <pr info> <reason>; queues one session for all open findings
-  local n
-  read -r n _ <<< "$(sget "$1" round)"
+merge_task() { # the first item of a conflict round
+  cat << END
+- The pull request has merge conflicts with $BASE_BRANCH. If GitHub reports none any more, skip this item. Otherwise:
+  - Do not wait for checks first. None is running, and CI may not start while there is a conflict.
+  - Run "git fetch origin" and "git merge origin/$BASE_BRANCH". Never rebase, and never force-push.
+  - Resolve each conflict only with what $BASE_BRANCH and the branch already have, if that is enough. Commit the merge
+    without any other change. Fixes for findings and failed checks go into commits of their own after it.
+  - Then run this, and push once when it passes: $GATES
+  - Wait for the checks at the new head. Ask for a new review only if the last verdict was not carried to that head.
+END
+}
+start_round() { # <ticket> <round|conflict> <sha> <pr info> <reason>; queues one session for a conflict and all open findings
+  local n name="fix round"
+  [ "$2" = round ] || name="conflict round"
+  read -r n _ <<< "$(sget "$1" "$2")"
   n="$((${n:-0} + 1))"
-  printf '%s' "$3" | jq -r '.round[]' > "$STATE/$1.round" || { log "$1: could not save the findings; will retry"; return; }
+  { [ "$2" = round ] || merge_task; printf '%s' "$4" | jq -r '.round[]'; } > "$STATE/$1.round" ||
+    { log "$1: could not save the findings; will retry"; return; }
   sset "$1" resumes 0
-  because "$1" "fix round $n: $4"
+  because "$1" "$name $n: $5"
   set_status "$1" waiting
-  # Last, because a head has only one round, and a crash before this line must not use it up.
-  sset "$1" round "$n $2"
+  # Last, because a head has only one round of each kind, and a crash before this line must not use it up.
+  sset "$1" "$2" "$n $3"
 }
 ready_check() { # <pr info> <sha>; prints a value of the check column of PR_ACTIONS, and its <detail>
   printf '%s' "$1" | jq -r --arg sha "$2" --arg reviews "$REVIEW_CHECKS" '
@@ -542,6 +556,7 @@ check_pr() { # <ticket>; its session reported a ready pull request
       detail="${check#* }" check="${check%% *}"
       # One round for each head. Another one would find the same, and only a push gives the review something new.
       if [ "$check" = unaddressed ] && [[ "$(sget "$t" round)" = *" $sha" ]]; then check=still-unaddressed; fi
+      if [[ "$merge" = */CONFLICTING && "$(sget "$t" conflict)" = *" $sha" ]]; then merge="$merge/again"; fi
       ;;
   esac
   if [ "$check" = pass ] && [ -n "$FINDINGS_GATE" ]; then
@@ -574,7 +589,7 @@ check_pr() { # <ticket>; its session reported a ready pull request
       set_status "$t" ready_to_merge
       return 0
       ;;
-    draft | round) [ "$found" = draft ] || set_draft "$t" draft "$pr" "$head" "$reason" ;; # if this fails, the next pass tries again
+    draft | round | conflict) [ "$found" = draft ] || set_draft "$t" draft "$pr" "$head" "$reason" ;; # if this fails, the next pass tries again
     ready)
       # The next pass reads the pull request again, so a push during the change cannot count as ready.
       # A draft can stay BLOCKED until it is marked ready, so its merge state cannot be a condition in the table.
@@ -585,7 +600,10 @@ check_pr() { # <ticket>; its session reported a ready pull request
   esac
   set_status "$t" in_review
   withdraw_ready "$t"
-  if [ "$action" = round ]; then start_round "$t" "$sha" "$info" "$reason"; else because "$t" "$reason"; fi
+  case "$action" in
+    round | conflict) start_round "$t" "$action" "$sha" "$info" "$reason" ;;
+    *) because "$t" "$reason" ;;
+  esac
 }
 check_prs() {
   local t
@@ -765,7 +783,7 @@ The engine does not mark the pull request ready while a finding that blocks has 
 
 END
   if [ -s "$STATE/$1.round" ]; then
-    echo "This session is a fix round. These findings were open when it was queued. Handle all of them in this round:"
+    echo "This session is a fix round or a conflict round. This was open when it was queued. Handle all of it in this round:"
     echo
     cat "$STATE/$1.round"
     echo

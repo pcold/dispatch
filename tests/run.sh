@@ -1494,12 +1494,10 @@ test_ready_check_refuses() {
   not_ready '.checks += [{context: "deploy", state: "PENDING"}]' "checks are still running" ""
   not_ready '.total = 101' "more than 100 checks at the head, which the engine cannot read" ""
   not_ready '.mergeStateStatus = "BLOCKED"' "the merge state of PR #7 is BLOCKED" ""
-  not_ready '.mergeStateStatus = "DIRTY" | .mergeable = "CONFLICTING"' "PR #7 has merge conflicts" ""
   not_ready '.state = "CLOSED"' "PR #7 is CLOSED" ""
   # Nor may the engine touch the pull request of somebody else.
   not_ready '.headRefName = "other" | .checks = []' "PR #7 is not from the branch of the ticket" ""
   not_ready '.isCrossRepository = true | .state = "MERGED"' "PR #7 is not from the branch of the ticket" ""
-  checked '.mergeStateStatus = "DIRTY" | .mergeable = "CONFLICTING"' in_review "PR #7 has merge conflicts" ""
   # A conflict that GitHub finds later would not make it a draft again.
   checked '.mergeStateStatus = "UNKNOWN" | .mergeable = "UNKNOWN"' in_review "GitHub has not checked PR #7 for merge conflicts yet" ""
   checked '.checks[0].conclusion = "FAILURE"' in_review "failed checks: test" ""
@@ -1551,7 +1549,9 @@ test_every_pull_request_action_is_exercised() {
   echo 1 > "$T/gate-exit"; row . "the findings gate reports open findings" "7 draft=true"
   echo 2 > "$T/gate-exit"; row . "the findings gate gave no answer" ""
   echo 0 > "$T/gate-exit"
-  row '.mergeable = "CONFLICTING"' "PR #7 has merge conflicts" ""
+  row '.mergeable = "CONFLICTING"' "" "7 draft=true" running
+  finish 1; dispatch once
+  row '.mergeable = "CONFLICTING"' "PR #7 still has merge conflicts after a conflict round at this head" "7 draft=true"
   row '.isDraft = true | .mergeable = "UNKNOWN"' "GitHub has not checked PR #7 for merge conflicts yet" ""
   row '.isDraft = true' "PR #7 is marked ready, not confirmed yet" "7 draft=false"
   row '.mergeStateStatus = "BLOCKED"' "the merge state of PR #7 is BLOCKED" ""
@@ -1724,11 +1724,60 @@ test_each_head_gets_only_one_fix_round() {
   checked "$defect | .headRefOid = \"$head\" | .oid = \"$head\"" running "" ""
   eq "$(state 1 round)" "2 $head"
 }
+CONFLICT='.mergeStateStatus = "DIRTY" | .mergeable = "CONFLICTING"'
+test_merge_conflict_starts_a_conflict_round() {
+  local prompt="$STUB/calls/ABC-1/stdin" head="${SHA%7}8" session
+  reported
+  session="$(state 1 session)"
+  echo "resumes=2" >> "$T/d/state/ABC-1.state" # all that it may have, but the round gets its own
+  checked "$CONFLICT | .checks[0].status = \"QUEUED\"" in_review "checks are still running" ""
+  # GitHub starts no CI for a pull request with a conflict, so the round needs no check. The findings belong to it too.
+  checked "$FINDINGS | $CONFLICT | .isDraft = false | .checks = [] | .threads = [found(\"DEFECT\")]" running "" "7 draft=true"
+  eventually started 2
+  has "$T/d/dispatch.log" "ABC-1: conflict round 1: PR #7 has merge conflicts"
+  eq "$(state 1 session)" "$session"
+  has "$prompt" "This session is a fix round or a conflict round. "
+  has "$prompt" '"git merge origin/main". Never rebase, and never force-push.'
+  has "$prompt" "- DEFECT at a.sh:5: https://r/0"
+  # A session that crashes in the round is resumed in the same round.
+  finish 1 1 ""; dispatch once; eventually started 3
+  has "$prompt" '"git merge origin/main"'
+  finish 1 0 "DISPATCH_RESULT: ready 7 $head"; dispatch once
+  checked ".headRefOid = \"$head\" | .oid = \"$head\"" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
+  # The base branch can move on and conflict with the new head too, even if the ticket was ready to merge.
+  dispatch once
+  eq "$(state 1 status)" ready_to_merge
+  checked "$CONFLICT | .isDraft = false | .headRefOid = \"$head\" | .oid = \"$head\"" running "" "7 draft=true"
+  eq "$(state 1 conflict), $(state 1 round)" "2 $head, "
+}
+test_each_head_gets_only_one_conflict_round() {
+  reported; round_done # which does not use up the conflict round
+  checked "$CONFLICT" running "" ""
+  eventually started 2
+  finish 1; dispatch once
+  checked "$CONFLICT" in_review "PR #7 still has merge conflicts after a conflict round at this head" ""
+  dispatch once
+  started 2 || fail "started a second conflict round at the same head"
+  checked . in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
+}
+test_conflict_round_waits_for_blockers_and_slots() {
+  reported
+  echo "Blocked by: ABC-2" >> "$T/d/tickets/ABC-1.md"
+  checked "$CONFLICT" waiting "blocked by ABC-2" ""
+  started 1 || fail "started a conflict round before the blocker was merged"
+  queue 3; dispatch once; eventually started 2
+  echo '[{"title":"ABC-2: x","headRefName":"x"}]' > "$STUB/merged.json"
+  dispatch once
+  eq "$(state 1 status) $(state 3 status)" "waiting running"
+  finish 3; dispatch once; eventually started 3
+  eq "$(state 1 status)" running
+  has "$STUB/calls/ABC-1/stdin" '"git merge origin/main"'
+}
 test_nits_alone_are_closed_without_a_round() {
   local nits='.threads = [found("NIT"), (found("NIT") | .last.nodes[0] = by("owner"; "🤖 dispatch: No change: it is the style here.")), (found("NIT") | .isResolved = true)] | .comments = [outside]'
   reported
   touch "$STUB/answer-down"
-  checked "$FINDINGS | $nits | .mergeable = \"CONFLICTING\"" in_review "PR #7 has merge conflicts" ""
+  checked "$FINDINGS | $nits | .mergeable = \"UNKNOWN\"" in_review "GitHub has not checked PR #7 for merge conflicts yet" ""
   ! grep -qF "close a NIT" "$T/d/dispatch.log" || fail "closed a NIT although the pull request is not ready"
   # Even a NIT that cannot be closed blocks nothing.
   checked "$FINDINGS | $nits" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"

@@ -61,7 +61,7 @@ or on `origin`, the ticket continues from it.
 | Status | Meaning |
 | --- | --- |
 | `running` | The session has started and its result has not been collected. |
-| `waiting` | The session ended without a result, or a [fix round](#fix-rounds) is queued. It resumes when a slot is free. |
+| `waiting` | The session ended without a result, or a [fix round](#fix-rounds) or [conflict round](#conflict-rounds) is queued. It resumes when a slot is free. |
 | `done` | The session reported a ready pull request. The next pass checks it. |
 | `in_review` | The [ready check](#ready-check) has not passed. `status` shows what is missing. |
 | `ready_to_merge` | The ready check passed. A person merges the pull request. |
@@ -128,7 +128,8 @@ change is tried again in the next pass.
   - `branch-unknown`: GitHub did not answer. No session starts then.
 - **Check** is the first problem at the head, in the order of the table, or `pass` if there is none. It is `unknown` if
   the engine could not read the checks. A merge conflict is not part of it, but of the merge state.
-- **Merge state** is `mergeStateStatus/mergeable`, as GitHub reports them.
+- **Merge state** is `mergeStateStatus/mergeable`, as GitHub reports them. The engine adds `/again` to a conflict if the
+  head has had its [conflict round](#conflict-rounds).
 - **Reason** is what `status` or `dispatch.log` shows. `<detail>` is what the engine found, such as names of checks.
 
 | Action | Meaning |
@@ -136,6 +137,7 @@ change is tried again in the next pass.
 | `ready` | Mark the draft ready. The ticket becomes `in_review`, and the next pass reads the pull request again. |
 | `draft` | Make the pull request a draft, unless it is one already. If it is the reported one, the ticket becomes `in_review`. |
 | `round` | Like `draft`, and then queue a [fix round](#fix-rounds). The ticket becomes `waiting`. |
+| `conflict` | Like `draft`, and then queue a [conflict round](#conflict-rounds). The ticket becomes `waiting`. |
 | `wait` | Leave the pull request as it is. The ticket becomes `in_review`. |
 | `confirm` | Leave the pull request as it is. The ticket becomes `ready_to_merge`. |
 | `merge` | The pull request is merged already. The ticket becomes `merged`. |
@@ -153,6 +155,8 @@ change is tried again in the next pass.
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `unlisted` | any | `wait` | `GitHub does not list the checks of the head yet` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `too-many` | any | `wait` | `more than 100 checks at the head, which the engine cannot read` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `running` | any | `wait` | `checks are still running` |
+| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | any | `*/CONFLICTING` | `conflict` | `PR #<pr> has merge conflicts` |
+| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | any | `*/CONFLICTING/again` | `draft` | `PR #<pr> still has merge conflicts after a conflict round at this head` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `no-checks` | any | `draft` | `no check has run at the head` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `unaddressed` | any | `round` | `unaddressed review findings: <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `still-unaddressed` | any | `draft` | `review findings are still open after a fix round at this head: <detail>` |
@@ -164,7 +168,6 @@ change is tried again in the next pass.
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `findings` | any | `draft` | `the findings gate reports open findings` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `findings-unknown` | any | `wait` | `the findings gate gave no answer` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `unknown` | any | `wait` | `could not read the checks of PR #<pr>` |
-| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `pass` | `*/CONFLICTING` | `wait` | `PR #<pr> has merge conflicts` |
 | `done`, `in_review`, `ready_to_merge` | `draft` | `pass` | `*/MERGEABLE` | `ready` | `the ready check passed` |
 | `done`, `in_review`, `ready_to_merge` | `draft` | `pass` | any | `wait` | `GitHub has not checked PR #<pr> for merge conflicts yet` |
 | `done`, `in_review`, `ready_to_merge` | `ready` | `pass` | `CLEAN/*` | `confirm` | `PR #<pr> is ready to merge at <sha>` |
@@ -186,7 +189,7 @@ change is tried again in the next pass.
 - Branch protection can keep a draft `BLOCKED`, so that does not prevent the action `ready`. If the protection requires
   an approval, the `ready` event goes out only after somebody approves. The event does not ask for that approval.
 - The repository must support draft pull requests.
-- Only the action `round` starts a session. For any other problem, run `cleanup` and queue the ticket again.
+- Only the actions `round` and `conflict` start a session. For any other problem, run `cleanup` and queue the ticket again.
 - The engine never pushes, adds a label or edits the description. It changes between draft and ready, and it answers and
   resolves the threads of [NITs that do not block](#review-findings). So do not let your CI or review workflow start on
   `ready_for_review`, `converted_to_draft` or an event for review comments.
@@ -241,8 +244,9 @@ session reported as ready, also if it is resolved. The fields are `ticket`, `pr`
 
 ### Fix rounds
 
-If a finding that blocks is open once at least one check has run at the head and none is still running, the engine makes
-the pull request a draft and resumes the session for a fix round. The prompt lists all open findings at the head, also
+If a finding that blocks is open once at least one check has run at the head and none is still running, and GitHub reports
+no merge conflict, the engine makes the pull request a draft and resumes the session for a fix round. With a conflict, the
+rules of [conflict rounds](#conflict-rounds) apply instead. The prompt lists all open findings at the head, also
 the NITs. It tells the session to put every fix, including those for failed checks, into one push, and to ask for a new
 review only after that push. If answers are enough, the session pushes nothing and reports the same head, and the next
 pass checks that head again.
@@ -251,6 +255,22 @@ pass checks that head again.
 - The engine does not limit the rounds of a ticket. Put a limit into your prompt, and let the session end with
   `parked review-cap`. `round` in the state file has the number of rounds and the head of the last one.
 - A round waits for a slot, a hold and blockers as any other resume, and has its full number of resumes.
+
+### Conflict rounds
+
+If GitHub reports merge conflicts and no check is running at the head, the engine makes the pull request a draft and
+resumes the session for a conflict round. This does not need a check at the head, because GitHub may start none while there
+is a conflict. The prompt tells the session to merge `origin/<BASE_BRANCH>` into the branch without a rebase or a
+force-push, to resolve the conflicts, to run `GATES` and to push once. It also lists the open findings, so that their
+fixes go into the same push.
+
+- The rules of a fix round for slots, holds, blockers and resumes apply here too.
+- Each head gets one conflict round, also if it had a fix round. If GitHub still reports conflicts at that head after
+  the round, the pull request stays a draft and `status` says so. `conflict` in the state file has the number of
+  conflict rounds and the head of the last one.
+- The engine does not decide whether the merge needs a new review. The session asks for one unless the review carried
+  its verdict to the new head. The shared review of [pcold/actions](https://github.com/pcold/actions) does not carry
+  it across a merge that had a conflict.
 
 ## Webhook
 
@@ -413,9 +433,9 @@ or `FINDINGS_GATE`. Without the key, or if Linear does not answer, only a merged
 ## Files in `DISPATCH_HOME`
 
 - `state/ABC-12.state` has one `key=value` line each for status, reason, attempt, resumes, pid, log, budget,
-  progress, commit, worktree, branch, session, began, exit_code, result and round. `state/ABC-12.exit` is an exit code
-  that the loop has not collected yet. `state/ABC-12.held` marks a held ticket. `state/ABC-12.round` has the findings of
-  a fix round that has not ended.
+  progress, commit, worktree, branch, session, began, exit_code, result, round and conflict. `state/ABC-12.exit` is an exit code
+  that the loop has not collected yet. `state/ABC-12.held` marks a held ticket. `state/ABC-12.round` has the tasks of
+  a fix round or conflict round that has not ended.
 - `logs/ABC-12-<attempt>.*` has the prompt, stream-json output and stderr of each session.
 - `state/merged-prs.json` is the list of recent merges that the last pass used to check blockers.
 - `findings.jsonl` is the [log of the review findings](#review-findings).
