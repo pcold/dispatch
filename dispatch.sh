@@ -581,7 +581,7 @@ run() { # <run|once>
     command -v "$tool" > /dev/null || die "$tool is not on PATH"
   done
   mkdir -p "$TICKETS" "$STATE" "$LOGS" "$WORKTREE_ROOT" || die "could not create the state directories"
-  check_mode # takes seconds, so it must not come between the search for another dispatcher and the pid file
+  check_mode # can take minutes, so it must not come between the search for another dispatcher and the pid file
   pid="$(loop_pid)"
   [ -z "$pid" ] || die "already running as pid $pid"
   rm -f "${PIDFILE:?}"
