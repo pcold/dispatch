@@ -250,27 +250,30 @@ has_pr_of() { # <ticket>; true if the title or the branch of a pull request on s
   [ "$(jq --arg t "$1" 'any(.[]; (.title | startswith($t + ":")) or
     (.headRefName | test("/" + $t + "-"; "i")))' 2>/dev/null)" = true ]
 }
-is_merged() { # <ticket>; false if GitHub cannot answer
+is_merged() { # <ticket>; 1 if not, 2 if GitHub does not answer
   local recent="$STATE/merged-prs.json" key prs
   # GitHub cannot search for a part of a branch name, so look through the latest merges. One list serves a whole pass.
   if [ ! -f "$recent" ] && merged_prs 200 sort:updated-desc > "$recent.tmp"; then mv -f "$recent.tmp" "$recent"; fi
   if [ -f "$recent" ] && has_pr_of "$1" < "$recent"; then return 0; fi
   # Older ones: the text search covers titles, and "head:" finds branches that start with the text.
   key="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
-  prs="$(merged_prs 100 "(\"$1\" OR head:$BRANCH_PREFIX/$key-)")" || return 1
-  printf '%s' "$prs" | has_pr_of "$1"
+  prs="$(merged_prs 100 "(\"$1\" OR head:$BRANCH_PREFIX/$key-)")" || return 2
+  if printf '%s' "$prs" | has_pr_of "$1"; then return 0; fi
+  [ -f "$recent" ] || return 2
+  return 1
 }
-is_closed_in_linear() { # <ticket>; true if it is Done or Canceled, false without a key or an answer
+is_closed_in_linear() { # <ticket>; 0 if it is Done or Canceled, 1 if not or without a key, 2 if Linear does not answer
   local answer
   [ -n "${LINEAR_API_KEY:-}" ] || return 1
   # The key goes through stdin, because ps shows arguments. -q ignores a .curlrc, which could log the key.
   answer="$(printf 'header = "Authorization: %s"\n' "$LINEAR_API_KEY" |
     curl -q -sS --fail --max-time 10 -K - -H "Content-Type: application/json" \
       --data "{\"query\":\"{ issue(id: \\\"$1\\\") { state { type } } }\"}" \
-      https://api.linear.app/graphql 2>> "$DISPATCH_HOME/dispatch.log")" || return 1
+      https://api.linear.app/graphql 2>> "$DISPATCH_HOME/dispatch.log")" || return 2
   # The types are the same in every team, unlike the names of the states.
   case "$(printf '%s' "$answer" | jq -r '.data.issue.state.type' 2>/dev/null)" in
     completed | canceled) return 0 ;;
+    "") return 2 ;; # not an answer of Linear
   esac
   return 1
 }
@@ -307,7 +310,6 @@ start_ticket() { # <ticket>; 0 launched, finished or refused, 1 this ticket must
 }
 fill_slots() {
   local t line
-  rm -f "${STATE:?}/merged-prs.json"
   for t in $(tickets_with_state); do
     [ "$(sget "$t" status)" = waiting ] || continue
     start_ticket "$t"
@@ -541,20 +543,20 @@ check_pr() { # <ticket>; its session reported a ready pull request
 #   base     the commit of BASE_BRANCH that its pull request is based on; a merge into BASE_BRANCH alone does not change it
 #   label    the time at which a person last added or removed a label; not the labels, because workflows change them too
 #   comment  the time of the last comment, review comment or answer in a thread by a person who can decide something
-#   blocker  1 if the ticket of a "blocked-by:" reason is finished
+#   blocker  1 if the ticket of a "blocked-by:" reason is finished, "-" if GitHub or Linear does not say
 park_inputs() { # <ticket> <reason>; fails if GitHub does not answer
-  local head label="" comment="" base=0 blocker=0
+  local head label="" comment="" base=0 blocker=0 merged closed=0
   # shellcheck disable=SC2016
   read -r head label comment <<< "$(gh api graphql -f owner="${GH_REPO%%/*}" -f repo="${GH_REPO#*/}" -f branch="$(sget "$1" branch)" -f query='
     query($owner: String!, $repo: String!, $branch: String!) { repository(owner: $owner, name: $repo) {
-      pullRequests(headRefName: $branch, first: 5, orderBy: {field: CREATED_AT, direction: DESC}) { nodes {
+      pullRequests(headRefName: $branch, first: 30, orderBy: {field: CREATED_AT, direction: DESC}) { nodes {
         headRefOid isCrossRepository
         labels: timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) { nodes {
           ... on LabeledEvent { createdAt actor { __typename } }
           ... on UnlabeledEvent { createdAt actor { __typename } }
         } }
         comments(last: 100) { nodes { author { __typename } authorAssociation viewerDidAuthor createdAt body } }
-        reviews(last: 20, states: [COMMENTED, CHANGES_REQUESTED]) { nodes { author { __typename } authorAssociation
+        reviews(last: 10, states: [COMMENTED, CHANGES_REQUESTED]) { nodes { author { __typename } authorAssociation
           viewerDidAuthor createdAt: submittedAt body first: comments(first: 1) { nodes { body } } } }
       } }
     } }' < /dev/null 2>> "$DISPATCH_HOME/dispatch.log" | jq -r '
@@ -571,7 +573,11 @@ park_inputs() { # <ticket> <reason>; fails if GitHub does not answer
     base="$(gh api "repos/$GH_REPO/compare/$BASE_BRANCH...$head?per_page=1&page=2" --jq .merge_base_commit.sha \
       < /dev/null 2>> "$DISPATCH_HOME/dispatch.log")" && [[ "$base" =~ ^[0-9a-f]{40}$ ]] || return 1
   fi
-  case "$2" in blocked-by:*) if is_merged "${2#*:}" || is_closed_in_linear "${2#*:}"; then blocker=1; fi ;; esac
+  if [[ "$2" = blocked-by:* ]]; then
+    is_merged "${2#*:}"; merged="$?"
+    [ "$merged" = 0 ] || { is_closed_in_linear "${2#*:}"; closed="$?"; }
+    case "$merged$closed" in 0? | ?0) blocker=1 ;; *2*) blocker=- ;; esac
+  fi
   echo "$base $label $comment $blocker"
 }
 check_inputs() { # <ticket>; lets a parked ticket run again if one of its inputs is new
@@ -584,8 +590,12 @@ check_inputs() { # <ticket>; lets a parked ticket run again if one of its inputs
   [ "$base" = 0 ] || [ "$base" = "$old_base" ] || changed="base"
   [[ ! "$label" > "$old_label" ]] || changed="labels"
   [[ ! "$comment" > "$old_comment" ]] || changed="comments"
-  [ "$blocker" -le "$old_blocker" ] || changed="blocker"
-  [ -n "$changed" ] || return 0
+  [ "$old_blocker $blocker" != "0 1" ] || changed="blocker"
+  if [ -z "$changed" ]; then
+    [ "$old_blocker" != - ] || sset "$1" inputs "$old_base $old_label $old_comment $blocker"
+    return 0
+  fi
+  draft_before "$1" resume-queued "a change: $changed"
   sset "$1" resumes 0
   set_status "$1" waiting
   because "$1" "no longer parked, because of a change: $changed"
@@ -1008,6 +1018,7 @@ run() { # <run|once>
     if ! cleanup_is_running; then
       [ "$retry" != run ] || retry_incomplete
       retry=""
+      rm -f "${STATE:?}/merged-prs.json"
       check_prs
       reap
       fill_slots

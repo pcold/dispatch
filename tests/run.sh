@@ -903,6 +903,33 @@ test_blocker_that_is_closed_in_linear_unparks() {
   touch "$STUB/linear-down"; stays_parked "Linear is down"
   rm "${STUB:?}/linear-down"; echo completed > "$STUB/linear/ABC-9"; unparks blocked-by:ABC-9 blocker
 }
+test_unknown_blocker_is_recorded_later() {
+  local down
+  # The blocker is finished before the ticket is parked, and nobody can say so then.
+  for down in search-down linear-down; do
+    rm -f "${STUB:?}/order" "${STUB:?}/merged.json"
+    if [ "$down" = search-down ]; then merged other "ABC-9: x"; else export LINEAR_API_KEY=key; echo completed > "$STUB/linear/ABC-9"; fi
+    queue 1
+    dispatch once; eventually started 1
+    touch "$STUB/$down"
+    finish 1 0 "DISPATCH_RESULT: parked blocked-by:ABC-9"; dispatch once
+    eq "$down: $(state 1 status) $(state 1 inputs)" "$down: parked 0 0 0 -"
+    dispatch once
+    eq "$down: $(state 1 status) $(state 1 inputs)" "$down: parked 0 0 0 -"
+    rm "${STUB:?}/$down"; dispatch once; dispatch once
+    eq "$down: $(state 1 status) $(state 1 inputs)" "$down: parked 0 0 0 1"
+    dispatch cleanup 1
+  done
+}
+test_pull_request_is_a_draft_before_a_parked_ticket_is_queued() {
+  parked_with_inputs awaiting-human
+  dispatch hold 1
+  open_pr; dispatch once
+  [ ! -e "$STUB/flips" ] || fail "changed the pull request of a parked ticket"
+  inputs '.[0].comments.nodes += [owner(2; "x")]'; dispatch once
+  eq "$(state 1 status) $(cat "$STUB/flips")" "waiting 7 draft=true"
+  has "$T/d/dispatch.log" "ABC-1: PR #7 -> draft at $SHA: a resume is queued: a change: comments"
+}
 test_inputs_that_github_does_not_answer_are_no_change() {
   merged other "ABC-9: x"
   queue 1

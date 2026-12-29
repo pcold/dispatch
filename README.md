@@ -312,7 +312,7 @@ which one it was: `base`, `labels`, `comments` or `blocker`.
 - The engine records the inputs when it collects the result of the session. A change before that, for example while the
   loop is stopped, does not count. Add another comment then.
 - If GitHub does not answer, the ticket stays parked. If that happens when it is parked, or if an older engine parked it,
-  the next pass that gets an answer records the inputs.
+  the next pass that gets an answer records the inputs. The same goes for the blocker alone if its state is not known.
 - Without a pull request, only a finished blocker or a new pull request is an input. To start the ticket again in any
   other case, commit or discard the uncommitted files in its worktree, run `cleanup` and add the ticket to the queue. It
   continues from its branch if that has unpushed commits or is on `origin`.
