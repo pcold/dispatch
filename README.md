@@ -48,8 +48,8 @@ finished, and then starts without further action. A blocker is finished in one o
   [Linear API key](#linear-api-key). It counts even if nothing was merged into `BASE_BRANCH`, so if Linear closes issues
   on its own, let it do so only for merges into that branch.
 
-The status `done` is not enough, because the pull request can still be open. A mention such as `Closes ABC-10` in a
-description is not enough either.
+The statuses `done`, `in_review` and `ready_to_merge` are not enough, because the pull request is still open. A
+mention such as `Closes ABC-10` in a description is not enough either.
 
 Text in parentheses is ignored, and `Blocked by: none` blocks nothing. A line that the engine cannot read blocks the
 ticket, and `status` shows why. Tickets that are blocked or held do not delay the ones after them.
@@ -62,7 +62,10 @@ or on `origin`, the ticket continues from it.
 | --- | --- |
 | `running` | The session has started and its result has not been collected. |
 | `waiting` | The session ended without a result. It resumes when a slot is free. |
-| `done` | The session reported a ready pull request, or the pull request is already merged. The engine does not check the session's claim yet. |
+| `done` | The session reported a ready pull request. The next pass checks it. |
+| `in_review` | The [ready check](#ready-check) has not passed. `status` shows what is missing. |
+| `ready_to_merge` | The ready check passed. A person merges the pull request. |
+| `merged` | The pull request is merged. Only `cleanup` is left to do. |
 | `parked` | A rule blocks the ticket, so another attempt would fail the same way. The engine does not start it again. `status` shows the reason. |
 | `stuck` | The ticket could not start, the session reported a problem, or it has no resumes left. `status` shows the reason. |
 
@@ -88,6 +91,86 @@ replaces `pre-push` in a session turns the refusal off for that ticket until its
 `git rev-parse --git-path hooks` prints the engine's directory, also inside a project hook. The hooks
 `post-index-change` and `reference-transaction` run only if the project had them at a launch.
 
+## Ready check
+
+The engine tells sessions to open pull requests as drafts. When a session reports one as ready, each pass of the loop
+checks it. The check passes if all of this is true:
+
+- The pull request is open, comes from the ticket's branch, and its head is the full SHA that the session reported.
+- At least one check ran at the head, and all are green, which includes neutral ones. Skipped runs do not count, so
+  your CI must also run on drafts.
+- Only the newest run of a check counts. Jobs with the same name in the same workflow, or in two workflows with the
+  same name, are one check, as in `gh pr checks`, so an earlier failure of one can be hidden. Give the jobs of a
+  matrix different names.
+- Each check in `REVIEW_CHECKS` succeeded at the head. Leave it unset if the repository has no AI review.
+- No review thread is unresolved.
+- `FINDINGS_GATE`, if it is set, exits with 0.
+- GitHub reports that there is no merge conflict.
+
+The engine then marks the draft ready. The next pass reads the pull request again. If it still passes, is not a draft
+and its merge state is `CLEAN`, the ticket becomes `ready_to_merge`. It goes back to `in_review` if that is no longer
+so in a later pass. The merge state is not a condition for marking it ready, because branch protection can keep a
+draft `BLOCKED`. If the protection requires an approval, the ticket stays `in_review` until somebody approves, and
+only then does the `ready` event go out. The event does not ask for that approval.
+
+The engine makes the reported pull request a draft again, also after a person marked it ready, in these cases:
+
+- Its head is not the reported one, even if checks still run there.
+- At the reported head, all checks have ended, and one failed, none ran, or one of `REVIEW_CHECKS` did not succeed.
+- All checks are green, and a review thread is unresolved or the findings gate reports open findings.
+
+It leaves a reported pull request that is ready for review as it is while checks run at the reported head, if a merge
+conflict is the only problem, and if it cannot tell. If a person makes a pull request a draft that passes the check,
+the engine marks it ready again, even if the ticket is held. To prevent that, leave a review thread unresolved.
+
+Before it queues or starts another session for a ticket, it makes the ticket's open pull request a draft too, and the
+session does not start until that succeeds. While the ticket is `waiting`, also if it is held or blocked, each pass
+does this again. The repository must therefore support draft pull requests. `dispatch.log` has each change and each
+failed one, with the pull request, the direction, the reason and the SHA. A failed change is tried again in the next
+pass.
+
+The engine does not start a session for a pull request that fails the check. To do that, run `cleanup` and queue the
+ticket again. It also never accepts a head that the session did not report. It cannot read more than 100 check runs
+and commit statuses at one head, and such a pull request stays `in_review`.
+
+A merge makes the ticket `merged` in the next pass, whatever the check says. If the reported pull request is closed, a
+merge of another one from the same branch counts. A ticket that is `waiting`, `stuck` or `parked` also becomes
+`merged`, if a pull request from its branch is merged and none is open.
+
+**Review checks.** `REVIEW_CHECKS` has one check name per line, for example `review / AI review`. `gh pr checks` lists
+the names. The page of the pull request can also show the name of the workflow and the event, which do not belong to
+it. Name a check that succeeds only if the review is clean at the head, and that also runs on drafts.
+
+**Findings gate.** The engine runs `FINDINGS_GATE <ticket> <pr> <sha>` in every pass in which the rest of the check
+passes, whether or not there is a merge conflict. Exit code 0 means that all findings are addressed, 1 that some are
+open. Any other code, or no end within 60 seconds, means that it could not tell, and the next pass asks again. As in a
+session, the variables for API billing are removed. `logs/ABC-12.findings` has its last output.
+
+## Webhook
+
+Set `DISPATCH_WEBHOOK_URL` and `DISPATCH_WEBHOOK_SECRET`, in the config or in the environment of the dispatcher, to
+send events to a routine. The config has priority. The URL must start with `https://`. This needs `curl` and the perl
+module `Digest::SHA`. The engine never logs the two values or passes them on to sessions, `gh`, `NOTIFY_CMD` or
+`FINDINGS_GATE`.
+
+| Event | When |
+| --- | --- |
+| `ready` | The ticket became `ready_to_merge`. Once for each pull request and head. |
+| `merged` | The pull request is merged. |
+| `stuck` | The ticket became `stuck`. `note` has the reason, which can contain text from the session. |
+
+The body is JSON with the strings `id`, `event`, `ticket`, `pr`, `sha` and `note`, and the number `time`, the Unix
+time of the event. After a failure, events can arrive in another order, so compare `time`. `note` has at most 300
+characters, and `[redacted]` for what looks like a token.
+
+The header `X-Dispatch-Signature: t=<unix time>,v1=<signature>` has the hex HMAC-SHA256 of `<unix time>.<body>` with
+the secret as the key. Compare it before you trust the body, and refuse an old time.
+
+An event that is refused, or that finds no connection, is sent again in the next pass, except for a `ready` event if
+its pull request is merged or not ready any more, or if you ran `cleanup` for its ticket. It counts as sent after a
+`2xx` answer, and also if the connection ends without an answer, because it may have arrived. The same applies if
+`curl` or the engine is stopped during the delivery, even before there is a connection.
+
 ## Resume and retry
 
 - A session that reports a rule block is not resumed or retried. See [Parked tickets](#parked-tickets).
@@ -109,10 +192,10 @@ replaces `pre-push` in a session turns the refusal off for that ticket until its
 - When a ticket becomes `stuck`, the engine runs `NOTIFY_CMD stuck <ticket> <reason>`. The reason can contain
   text from the session, so treat it as untrusted.
 
-A ticket that is `running`, `waiting`, `parked` or `done` is not launched again from the queue. `cleanup` removes its
-worktree and its state, so you can queue it again. It refuses to remove a `running` ticket or a worktree
-with uncommitted files, and it keeps a local branch that has unpushed commits.
-A hold stays after `cleanup`, so `release` the ticket before you queue it again.
+A ticket that is `running`, `waiting`, `parked`, `done`, `in_review`, `ready_to_merge` or `merged` is not launched
+again from the queue. `cleanup` removes its worktree and its state, so you can queue it again. It refuses to remove a
+`running` ticket or a worktree with uncommitted files, and it keeps a local branch that has unpushed commits. A hold
+stays after `cleanup`, so `release` the ticket before you queue it again.
 
 ## Parked tickets
 
@@ -136,15 +219,17 @@ its state file is exactly one of these:
 - The queue, a resume and a restart of `run` all refuse a parked ticket, also after its blocker is finished. A queue
   line for it is dropped, and `dispatch.log` says why.
 - Parking does not run `NOTIFY_CMD`.
+- If its pull request is merged, the ticket becomes `merged`.
 - To start the ticket again after you remove the cause, commit or discard the uncommitted files in its worktree, run
   `cleanup` and add the ticket to the queue. It continues from its branch if that has unpushed commits or is on
   `origin`.
 
 ## Config
 
-The config is a bash file that the engine sources, so only use one you trust. Except for the
-[Linear API key](#linear-api-key), settings come only from this file, not from the environment. `$CONFIG_DIR` is the
-directory that contains it. Paths must be absolute. Start from [example/config.sh](example/config.sh).
+The config is a bash file that the engine sources, so only use one you trust. Except for the [Linear API
+key](#linear-api-key) and the [webhook](#webhook), settings come only from this file, not from the environment.
+`$CONFIG_DIR` is the directory that contains it. Paths must be absolute. Start from
+[example/config.sh](example/config.sh).
 
 | Key | Required or default | Meaning |
 | --- | --- | --- |
@@ -168,6 +253,9 @@ directory that contains it. Paths must be absolute. Start from [example/config.s
 | `JOB_BUDGET` | `3600` | Seconds that one session attempt may run before it is stopped and resumed. |
 | `MAX_TURNS` | unset | Passed to `claude` as `--max-turns`. A session that reaches it ends without a result, so it is resumed. |
 | `MAX_RESUMES` | `2` | How often a ticket is resumed on its own before it is `stuck`. `0` turns this off, but not the retries by a restart or the queue. |
+| `REVIEW_CHECKS` | unset | Names of the review checks that must succeed, one per line. See [Ready check](#ready-check). |
+| `FINDINGS_GATE` | unset | Executable that decides whether all review findings are addressed. |
+| `DISPATCH_WEBHOOK_URL`, `DISPATCH_WEBHOOK_SECRET` | unset | Where to send events, and the key that signs them. See [Webhook](#webhook). |
 | `NOTIFY_CMD` | unset | Executable to run when a ticket becomes `stuck`. |
 
 The prompt template can use `@@TICKET@@`, `@@BRANCH@@`, `@@WORKTREE@@`, `@@GH_REPO@@`, `@@BASE_BRANCH@@`
@@ -209,10 +297,10 @@ ticket branch that is older than the file does not have it either.
 
 ### Linear API key
 
-To let the engine ask Linear about blockers, set `LINEAR_API_KEY` in the environment of the dispatcher to a personal API
-key. A read-only key is enough. This is the only setting that comes from the environment, and a config file that sets
-it is refused. The engine then also needs `curl`. It does not log the key or pass it on to the sessions, `gh` or
-`NOTIFY_CMD`. Without the key, or if Linear does not answer, only a merged pull request finishes a blocker.
+To let the engine ask Linear about blockers, set `LINEAR_API_KEY` in the environment of the dispatcher to a personal
+API key. A read-only key is enough. This setting comes only from the environment, and a config file that sets it is
+refused. The engine then also needs `curl`. It does not log the key or pass it on to the sessions, `gh`, `NOTIFY_CMD`
+or `FINDINGS_GATE`. Without the key, or if Linear does not answer, only a merged pull request finishes a blocker.
 
 ## Files in `DISPATCH_HOME`
 
@@ -221,6 +309,8 @@ it is refused. The engine then also needs `curl`. It does not log the key or pas
   the loop has not collected yet. `state/ABC-12.held` marks a held ticket.
 - `logs/ABC-12-<attempt>.*` has the prompt, stream-json output and stderr of each session.
 - `state/merged-prs.json` is the list of recent merges that the last pass used to check blockers.
+- `events/` has the webhook events, `.json` until they are sent and `.sent` after that. Keep the `.sent` files,
+  because they prevent a second delivery.
 - `push-guard/ABC-12/` has the git hooks and the git config for the ticket's sessions. Each launch restores them, and
   `cleanup` removes them.
 - `dispatch.log` has launches, results and errors. Each start logs the checksum of `dispatch.sh`.

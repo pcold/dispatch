@@ -16,7 +16,8 @@ load_config() { # <file>
   # Clear the keys first so that only the config file can set them.
   unset LINEAR_TEAM GH_REPO REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE GATES \
     BASE_BRANCH BRANCH_PREFIX MAX_JOBS MODEL MODE PERMISSION_MODE BUILD_LOCK LOOP_SLEEP \
-    STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT MAX_TURNS MAX_RESUMES NOTIFY_CMD LINEAR_API_KEY
+    STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT MAX_TURNS MAX_RESUMES NOTIFY_CMD LINEAR_API_KEY \
+    REVIEW_CHECKS FINDINGS_GATE
   [ -f "$1" ] || die "config file not found: $1"
   CONFIG_DIR="$(cd "$(dirname "$1")" && pwd)"
   # shellcheck source=/dev/null
@@ -25,6 +26,9 @@ load_config() { # <file>
   # Only the engine uses this key. Its sessions and the other commands that it starts must not inherit it.
   LINEAR_API_KEY="$linear_key"
   export -n LINEAR_API_KEY
+  # The same goes for these two, which can come from the config or the environment. No message may contain them.
+  : "${DISPATCH_WEBHOOK_URL:=}" "${DISPATCH_WEBHOOK_SECRET:=}"
+  export -n DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET
 
   for key in LINEAR_TEAM GH_REPO REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE GATES; do
     [ -n "${!key:-}" ] || die "config: $key is required"
@@ -33,9 +37,10 @@ load_config() { # <file>
   : "${PERMISSION_MODE:=bypassPermissions}" "${BUILD_LOCK:=}" "${LOOP_SLEEP:=30}"
   : "${STALL_TIMEOUT:=1800}" "${MAX_RESUMES:=2}" "${NOTIFY_CMD:=}"
   : "${JOB_BUDGET:=3600}" "${PROGRESS_TIMEOUT:=2400}" "${MAX_TURNS:=}"
+  : "${REVIEW_CHECKS:=}" "${FINDINGS_GATE:=}"
   : "${MODE=/poteto-mode}" # without a colon, because an empty value turns it off
   [[ "$MODE" =~ ^(/[^[:space:]]+)?$ ]] || die "config: MODE must be one slash command without arguments, or empty"
-  for key in REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE BUILD_LOCK NOTIFY_CMD; do
+  for key in REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE BUILD_LOCK NOTIFY_CMD FINDINGS_GATE; do
     case "${!key}" in /* | '') ;; *) die "config: $key must be an absolute path" ;; esac
   done
   for key in MAX_JOBS LOOP_SLEEP STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT ${MAX_TURNS:+MAX_TURNS}; do
@@ -43,6 +48,7 @@ load_config() { # <file>
   done
   [[ "$MAX_RESUMES" =~ ^[0-9]+$ ]] || die "config: MAX_RESUMES must be a number"
   [[ "$LINEAR_TEAM" =~ ^[A-Z][A-Z0-9]*$ ]] || die "config: LINEAR_TEAM must be an uppercase team key"
+  [ -z "$FINDINGS_GATE" ] || [ -x "$FINDINGS_GATE" ] || die "config: FINDINGS_GATE is not executable"
   [ -r "$PROMPT_FILE" ] || die "config: cannot read PROMPT_FILE $PROMPT_FILE"
   git -C "$REPO_DIR" rev-parse --git-dir > /dev/null 2>&1 || die "config: REPO_DIR is not a git repository"
 
@@ -50,6 +56,7 @@ load_config() { # <file>
   TICKETS="$DISPATCH_HOME/tickets"
   STATE="$DISPATCH_HOME/state"
   LOGS="$DISPATCH_HOME/logs"
+  EVENTS="$DISPATCH_HOME/events"
   PIDFILE="$DISPATCH_HOME/dispatch.pid"
 }
 
@@ -57,7 +64,7 @@ load_config() { # <file>
 # tests/run.sh compares the two. A ticket without a status is "queued". "removed" is after cleanup.
 TRANSITIONS="
 queued running
-queued done
+queued merged
 queued stuck
 queued removed
 running done
@@ -65,15 +72,25 @@ running waiting
 running stuck
 running parked
 waiting running
-waiting done
+waiting merged
 waiting stuck
 waiting removed
 stuck running
 stuck waiting
-stuck done
+stuck merged
 stuck removed
+parked merged
 parked removed
+done in_review
+done merged
 done removed
+in_review ready_to_merge
+in_review merged
+in_review removed
+ready_to_merge in_review
+ready_to_merge merged
+ready_to_merge removed
+merged removed
 "
 
 # ---------- ticket state: one key=value file per ticket ----------
@@ -101,9 +118,21 @@ tickets_with_state() {
   local f
   for f in "$STATE"/*.state; do [ ! -f "$f" ] || basename "$f" .state; done
 }
+because() { # <ticket> <reason>; says why a ticket waits, and logs it only when it changes
+  [ "$(sget "$1" reason)" != "$2" ] || return 0
+  sset "$1" reason "$2"
+  log "$1: $2"
+}
+mark_merged() { # <ticket> <pr> <sha>; fails if the event is not saved, so that the next pass tries again
+  because "$1" "PR #$2 is merged"
+  withdraw_ready "$1"
+  queue_event merged "$1" "$2" "$3" "PR #$2 is merged" "$2" || return 1
+  set_status "$1" merged
+}
 mark_stuck() { # <ticket> <reason>
   sset "$1" reason "$2"
   set_status "$1" stuck
+  queue_event stuck "$1" "" "" "$2" "$(date +%s)-$$" # each time is an event of its own
   log "$1: stuck: $2"
   # In the background, so that a slow command cannot stop the loop.
   if [ -n "$NOTIFY_CMD" ]; then
@@ -219,13 +248,11 @@ start_ticket() { # <ticket>; 0 launched, finished or refused, 1 this ticket must
   [ ! -e "$STATE/$t.held" ] || return 1
   blocker="$(open_blocker "$t")"
   if [ -n "$blocker" ]; then
-    [ "$(sget "$t" reason)" != "blocked by $blocker" ] || return 1
-    sset "$t" reason "blocked by $blocker"
-    log "$t: blocked by $blocker"
+    because "$t" "blocked by $blocker"
     return 1
   fi
   prepare_worktree "$t"
-  case "$?" in 1) return 0 ;; 2) return 2 ;; esac
+  case "$?" in 1) return 0 ;; 2) return 2 ;; 3) return 1 ;; esac
   # The calls to GitHub and git take time, in which the ticket can be held.
   [ ! -e "$STATE/$t.held" ] || return 1
   launch "$t"
@@ -246,7 +273,7 @@ fill_slots() {
       log "queue: ignoring a line that is not a $LINEAR_TEAM ticket"
     else
       case "$(sget "$t" status)" in
-        running | waiting | "done") log "queue: $t is already $(sget "$t" status); not launched again" ;;
+        running | waiting | "done" | in_review | ready_to_merge | merged) log "queue: $t is already $(sget "$t" status); not launched again" ;;
         *)
           [ -z "$(sget "$t" resumes)" ] || sset "$t" resumes 0
           start_ticket "$t"
@@ -257,6 +284,209 @@ fill_slots() {
     # Dropped only after the state is saved, so a crash cannot lose the ticket.
     drop_line "$line" || return 1
   done 3<<< "$(queue_lines)"
+}
+
+# ---------- pull requests ----------
+set_draft() { # <ticket> <draft|ready> <pr> <sha> <reason>
+  local undo=""
+  [ "$2" = ready ] || undo=--undo
+  if gh pr ready "$3" -R "$GH_REPO" ${undo:+"$undo"} < /dev/null > /dev/null 2>> "$DISPATCH_HOME/dispatch.log"; then
+    log "$1: PR #$3 -> $2 at $4: $5"
+  else
+    log "$1: could not change PR #$3 to $2 at $4: $5"
+    return 1
+  fi
+}
+draft_branch_prs() { # <ticket> <branch> <reason>; must succeed before a session works on the branch again
+  local prs pr sha
+  prs="$(gh pr list -R "$GH_REPO" --head "$2" --state open --json number,headRefOid,isDraft,isCrossRepository \
+    < /dev/null 2>> "$DISPATCH_HOME/dispatch.log")" || { log "$1: could not list pull requests to make them drafts"; return 1; }
+  while read -r pr sha; do
+    [ -z "$pr" ] || set_draft "$1" draft "$pr" "$sha" "$3" || return 1
+  done <<< "$(printf '%s' "$prs" |
+    jq -r '.[] | select(.isDraft == false and .isCrossRepository != true) | "\(.number) \(.headRefOid)"')"
+}
+branch_pr() { # <branch>; prints "open", "merged <pr> <sha>" or "none", or nothing if GitHub does not answer
+  # GitHub compares only the name, and anyone can open a pull request from a fork that has a branch of the same name.
+  gh pr list -R "$GH_REPO" --head "$1" --state all --json number,state,headRefOid,isCrossRepository \
+    < /dev/null 2>> "$DISPATCH_HOME/dispatch.log" |
+    jq -r 'map(select(.isCrossRepository != true)) | if any(.[]; .state == "OPEN") then "open"
+      else ([.[] | select(.state == "MERGED") | "merged \(.number) \(.headRefOid)"][0] // "none") end'
+}
+check_branch() { # <ticket>; looks by the branch for a merge, or for an open pull request that must be a draft
+  local branch pr
+  branch="$(sget "$1" branch)"
+  # For a merge that it found before a launch, an older engine saved the branch only in this reason.
+  if [ -z "$branch" ] && [[ "$(sget "$1" reason)" =~ ^the\ pull\ request\ for\ ([^ ]+)\ is\ merged$ ]]; then
+    branch="${BASH_REMATCH[1]}"
+    sset "$1" branch "$branch" # the reason can change before the merge is recorded
+  fi
+  [ -n "$branch" ] || return 0
+  pr="$(branch_pr "$branch")"
+  # shellcheck disable=SC2086
+  case "$pr $(sget "$1" status)" in
+    merged*) mark_merged "$1" ${pr#merged } ;;
+    "open waiting") draft_branch_prs "$1" "$branch" "a resume is queued" ;; # again, if it failed or a person changed it
+  esac
+}
+pr_info() { # <pr>; one query, so that the head, its checks and the threads belong together
+  local pages
+  # shellcheck disable=SC2016
+  pages="$(gh api graphql --paginate -f owner="${GH_REPO%%/*}" -f repo="${GH_REPO#*/}" -F pr="$1" -f query='
+    query($owner: String!, $repo: String!, $pr: Int!, $endCursor: String) {
+      repository(owner: $owner, name: $repo) { pullRequest(number: $pr) {
+        state isDraft headRefName headRefOid isCrossRepository mergeStateStatus mergeable
+        reviewThreads(first: 100, after: $endCursor) { nodes { isResolved } pageInfo { hasNextPage endCursor } }
+        commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { totalCount nodes {
+          ... on CheckRun { name status conclusion startedAt checkSuite { app { slug } workflowRun { event workflow { name } } } }
+          ... on StatusContext { context state createdAt }
+        } } } } } }
+      } }
+    }' < /dev/null 2>> "$DISPATCH_HOME/dispatch.log")" || return 1
+  printf '%s' "$pages" | jq -sce '[.[].data.repository.pullRequest] |
+    .[0] + {open: [.[].reviewThreads.nodes[] | select(.isResolved | not)] | length}' 2>> "$DISPATCH_HOME/dispatch.log"
+}
+ready_check() { # <pr info> <sha>; prints "pass", "wait <why>", or "draft <why>" if it must not be ready for review
+  printf '%s' "$1" | jq -r --arg sha "$2" --arg reviews "$REVIEW_CHECKS" '
+    .commits.nodes[0].commit as $commit | ($commit.statusCheckRollup.contexts // {totalCount: 0, nodes: []}) as $all |
+    [$all.nodes[] | (.name // .context) as $name | .checkSuite.workflowRun as $run | {
+      name: $name, key: [.checkSuite.app.slug, $run.workflow.name, $run.event, $name], at: (.startedAt // .createdAt // ""),
+      result: (if .status and .status != "COMPLETED" then "PENDING" else .conclusion // .state end)
+    }] as $runs |
+    # The newest run of a check counts, as on GitHub. A skipped one says nothing, so it must not hide a failure.
+    [$runs | map(select(.result != "SKIPPED")) | group_by(.key)[] | max_by(.at)] as $last |
+    [$last[] | select(.result != "SUCCESS" and .result != "NEUTRAL") | .name] as $failed |
+    [$reviews | split("\n")[] | select(. != "") | . as $review |
+      select(any($last[]; .name == $review and .result == "SUCCESS") | not)] as $missing |
+    if .headRefOid != $sha then "draft the head is \(.headRefOid), not the reported \($sha)"
+    elif $commit.oid != $sha then "wait GitHub does not list the checks of the head yet"
+    elif $all.totalCount > ($runs | length) then "wait more than 100 checks at the head, which the engine cannot read"
+    elif any($runs[]; .result == "PENDING" or .result == "EXPECTED") then "wait checks are still running"
+    elif $last == [] then "draft no check has run at the head"
+    elif $failed != [] then "draft failed checks: \($failed | unique | join(", "))"
+    elif $missing != [] then "draft review checks without a success at the head: \($missing | join(", "))"
+    elif .open > 0 then "draft unresolved review threads: \(.open)"
+    else "pass" end | gsub("[[:cntrl:]]"; " ")' 2>> "$DISPATCH_HOME/dispatch.log"
+}
+check_pr() { # <ticket>; its session reported a ready pull request
+  local t="$1" pr sha info state draft head merge conflict branch verdict why
+  [[ "$(sget "$t" result)" =~ ^ready\ ([0-9]+)\ ([0-9a-f]{40})$ ]] || { check_branch "$t"; return 0; }
+  pr="${BASH_REMATCH[1]}" sha="${BASH_REMATCH[2]}"
+  info="$(pr_info "$pr")" || {
+    check_branch "$t"
+    [ "$(sget "$t" status)" = merged ] || because "$t" "could not read PR #$pr; see dispatch.log"
+    return 0
+  }
+  [ "$(sget "$t" status)" != "done" ] || set_status "$t" in_review
+  read -r state draft head merge conflict branch <<< "$(printf '%s' "$info" |
+    jq -r '"\(.state) \(.isDraft) \(.headRefOid) \(.mergeStateStatus) \(.mergeable) \(.headRefName)" + if .isCrossRepository then " of a fork" else "" end')"
+  if [ "$branch" != "$(sget "$t" branch)" ] || [ "$state" = CLOSED ]; then
+    # Another pull request from the branch can be the one that is merged.
+    check_branch "$t"
+    [ "$(sget "$t" status)" != merged ] || return 0
+  fi
+  verdict="wait" why="PR #$pr is $state"
+  if [ "$branch" != "$(sget "$t" branch)" ]; then
+    why="PR #$pr is not from the branch of the ticket"
+  elif [ "$state" = MERGED ]; then
+    mark_merged "$t" "$pr" "$head"
+    return 0
+  elif [ "$state" = OPEN ]; then
+    read -r verdict why <<< "$(ready_check "$info" "$sha")"
+    if [ "$verdict" = pass ] && [ -n "$FINDINGS_GATE" ]; then
+      # At the time limit, or if this is stopped, the whole process group ends, so that no child of the gate stays behind.
+      # A gate can call claude, so it gets no variables for API billing either.
+      # shellcheck source=/dev/null
+      (. "$ENGINE/subscription-only.sh" || exit 2
+        exec perl -e 'my $limit = shift; my $pid = fork // exit 126;
+        if (!$pid) { setpgrp; exec @ARGV or exit 127 }
+        $SIG{ALRM} = $SIG{INT} = $SIG{TERM} = $SIG{HUP} = sub { kill KILL => -$pid; exit 124 };
+        alarm $limit; waitpid $pid, 0; exit($? & 127 ? 125 : $? >> 8)' 60 "$FINDINGS_GATE" "$t" "$pr" "$sha" \
+        < /dev/null > "$LOGS/$t.findings" 2>&1)
+      case "$?" in
+        0) ;;
+        1) verdict=draft why="the findings gate reports open findings" ;;
+        *) verdict="wait" why="the findings gate gave no answer" ;;
+      esac
+    fi
+  fi
+  case "$verdict $draft $merge $conflict" in
+    "draft false "*) set_draft "$t" draft "$pr" "$head" "$why" ;; # if this fails, the next pass tries again
+    "pass "*" CONFLICTING") why="PR #$pr has merge conflicts" ;;
+    "pass true "*" MERGEABLE")
+      # The next pass reads the pull request again, so a push during the change cannot count as ready.
+      # A draft can stay BLOCKED until it is marked ready, so its merge state cannot be a condition here.
+      if set_draft "$t" ready "$pr" "$head" "the ready check passed"; then
+        why="PR #$pr is marked ready, not confirmed yet"
+      else why="could not mark PR #$pr ready"; fi
+      ;;
+    "pass true "*) why="GitHub has not checked PR #$pr for merge conflicts yet" ;;
+    "pass false CLEAN "*)
+      because "$t" "PR #$pr is ready to merge at $sha"
+      queue_event ready "$t" "$pr" "$sha" "PR #$pr is ready to merge" "$pr-$sha" || return 0
+      set_status "$t" ready_to_merge
+      return 0
+      ;;
+    "pass "*) why="the merge state of PR #$pr is $merge" ;;
+  esac
+  set_status "$t" in_review
+  withdraw_ready "$t"
+  because "$t" "${why:-could not read the checks of PR #$pr}"
+}
+check_prs() {
+  local t
+  for t in $(tickets_with_state); do
+    case "$(sget "$t" status)" in
+      "done" | in_review | ready_to_merge) check_pr "$t" ;;
+      waiting | stuck | parked) check_branch "$t" ;;
+    esac
+  done
+}
+
+# ---------- webhook ----------
+queue_event() { # <event> <ticket> <pr> <sha> <note> <key>; the same event and key are sent only once
+  local id="$2-$1-$6"
+  if [ -z "$DISPATCH_WEBHOOK_URL" ] || [ -e "$EVENTS/$id.json" ] || [ -e "$EVENTS/$id.sent" ]; then return 0; fi
+  # The note can contain text of a session, so remove what looks like a token.
+  if ! jq -cn --arg id "$id" --arg event "$1" --arg ticket "$2" --arg pr "$3" --arg sha "$4" --arg note "$5" '
+    {id: $id, time: (now | floor), event: $event, ticket: $ticket, pr: $pr, sha: $sha,
+      note: ($note | gsub("(sk-ant-|gh[a-z]_|github_pat_)[A-Za-z0-9_-]+"; "[redacted]") | .[0:300])}' \
+    > "$EVENTS/$id.tmp" || ! mv -f "$EVENTS/$id.tmp" "$EVENTS/$id.json"; then
+    log "$2: could not save the event $1"
+    return 1
+  fi
+}
+withdraw_ready() { # <ticket>; its pull request is not ready any more, and a ready event is still waiting
+  rm -f "${EVENTS:?}/${1:?}"-ready-*.json
+}
+send_events() {
+  local f sent id body now sig code tls
+  [ -n "$DISPATCH_WEBHOOK_URL" ] || return 0
+  for f in "$EVENTS"/*.json; do
+    [ -f "$f" ] || continue
+    id="$(basename "$f" .json)" sent="${f%.json}.sent" body="$(cat "$f")" now="$(date +%s)"
+    # ps shows arguments, so the secret goes through stdin, and so do the URL and the signature below.
+    sig="$(printf '%s\n%s.%s' "$DISPATCH_WEBHOOK_SECRET" "$now" "$body" | perl -MDigest::SHA=hmac_sha256_hex -e '
+      chomp(my $key = <STDIN>); local $/; my $text = <STDIN>; print hmac_sha256_hex($text, $key)' 2> /dev/null)"
+    [ "${#sig}" = 64 ] || { log "webhook: could not sign $id"; return 0; }
+    # Marked as sent first. After a crash or a lost answer it may have arrived, and must not arrive twice.
+    mv -f "$f" "$sent" || return 0
+    # The errors of curl can name the host, so they are not logged.
+    # tls is the time until the TLS handshake ended. Before that, curl sends nothing.
+    read -r code tls <<< "$(printf 'url = "%s"\nheader = "X-Dispatch-Signature: t=%s,v1=%s"\n' "$DISPATCH_WEBHOOK_URL" "$now" "$sig" |
+      curl -q -g -s -o /dev/null -w '%{http_code} %{time_appconnect}' --max-time 10 -K - \
+        -H "Content-Type: application/json" --data-binary "$body" 2> /dev/null)"
+    if [[ "$code" = 2* ]]; then
+      log "webhook: sent $id"
+    elif [ -z "$code" ] || [[ "$code" = 000 && "$tls" = *[1-9]* ]]; then # curl was killed, or got no answer
+      log "webhook: no answer for $id; not sent again, because it may have arrived"
+    else
+      mv -f "$sent" "$f"
+      log "webhook: $id was not accepted, HTTP $code; will retry"
+      # Without a connection, the others would only wait for the time limit too.
+      [ "$code" != 000 ] || return 0
+    fi
+  done
 }
 
 # ---------- jobs ----------
@@ -283,7 +513,7 @@ track_own_branch() { # <branch>; a plain push must not depend on the git config 
     git -C "$REPO_DIR" config --replace-all "branch.$1.pushRemote" origin &&
     git -C "$REPO_DIR" config --replace-all "branch.$1.merge" "refs/heads/$1"
 }
-prepare_worktree() { # <ticket>; 0 ready, 1 finished without a session, 2 temporary failure
+prepare_worktree() { # <ticket>; 0 ready, 1 finished without a session, 2 temporary failure, 3 only this ticket must wait
   local t="$1" file="$TICKETS/$1.md" key slug branch wt pr base pushed
   if [ ! -s "$file" ]; then mark_stuck "$t" "no ticket file"; return 1; fi
   key="$(printf '%s' "$t" | tr '[:upper:]' '[:lower:]')"
@@ -299,15 +529,16 @@ prepare_worktree() { # <ticket>; 0 ready, 1 finished without a session, 2 tempor
     branch="$BRANCH_PREFIX/$key-${slug:-ticket}"
   fi
 
-  pr="$(gh pr list -R "$GH_REPO" --head "$branch" --state all --json state 2>> "$DISPATCH_HOME/dispatch.log" |
-    jq -r 'map(.state) | if any(. == "OPEN") then "open" elif any(. == "MERGED") then "merged" else "none" end')"
+  pr="$(branch_pr "$branch")"
   if [ -z "$pr" ]; then log "$t: could not list pull requests; will retry"; return 2; fi
-  if [ "$pr" = merged ]; then
-    sset "$t" reason "the pull request for $branch is merged"
-    set_status "$t" "done"
-    log "$t: done: the pull request for $branch is merged"
-    return 1
-  fi
+  # shellcheck disable=SC2086
+  case "$pr" in
+    merged*) mark_merged "$t" ${pr#merged } || return 2; return 1 ;;
+    open)
+      draft_branch_prs "$t" "$branch" "a session is about to start" ||
+        { because "$t" "could not make its pull request a draft; see dispatch.log"; return 3; }
+      ;;
+  esac
   if [ -e "$wt/.git" ]; then
     track_own_branch "$branch" 2>> "$DISPATCH_HOME/dispatch.log" && return 0
     log "$t: could not set the upstream of $branch; will retry"; return 2
@@ -353,6 +584,9 @@ write_prompt() { # <ticket>
 
 An earlier session may have started this ticket. Check the worktree, the branch and its pull request first. Keep existing
 commits and uncommitted changes, do not repeat finished work, and never open a second pull request.
+
+Open the pull request as a draft, with "gh pr create --draft", and leave it a draft. The engine marks it ready after its
+own check of the reported head.
 
 This is a headless session: the process exits when your turn ends. End your final message with one line, exactly one of:
 DISPATCH_RESULT: ready <pr-number> <full-head-sha>
@@ -434,6 +668,8 @@ finish_job() { # <ticket> [why the engine stopped it]
     if [ "${n:-0}" -ge "$MAX_RESUMES" ]; then
       mark_stuck "$t" "$why, after ${n:-0} resumes"
     else
+      # If this fails, the resume waits until it succeeds.
+      draft_branch_prs "$t" "$(sget "$t" branch)" "a resume is queued: $why"
       sset "$t" resumes "$((${n:-0} + 1))"
       sset "$t" reason "$why"
       set_status "$t" waiting
@@ -506,6 +742,7 @@ retry_incomplete() { # a restart gives every unfinished ticket its full number o
       stuck)
         [ ! -e "$STATE/$t.held" ] || continue
         sset "$t" resumes 0
+        [ -z "$(sget "$t" branch)" ] || draft_branch_prs "$t" "$(sget "$t" branch)" "a retry is queued"
         set_status "$t" waiting
         log "$t: retrying after a restart; it was stuck: $(sget "$t" reason)"
         ;;
@@ -577,10 +814,17 @@ check_mode() { # stops the engine if claude does not have the skill of MODE; a s
 }
 run() { # <run|once>
   local tool pid stop="" retry="$1"
-  for tool in claude gh git jq perl ${LINEAR_API_KEY:+curl}; do
+  for tool in claude gh git jq perl ${LINEAR_API_KEY:+curl} ${DISPATCH_WEBHOOK_URL:+curl}; do
     command -v "$tool" > /dev/null || die "$tool is not on PATH"
   done
-  mkdir -p "$TICKETS" "$STATE" "$LOGS" "$WORKTREE_ROOT" || die "could not create the state directories"
+  if [ -n "$DISPATCH_WEBHOOK_URL$DISPATCH_WEBHOOK_SECRET" ]; then
+    # Not in load_config, because the other commands must also work in a shell that does not have the secret.
+    # Both go into a curl config or a pipe, where a quote or a line break would end them early.
+    [[ "$DISPATCH_WEBHOOK_URL" =~ ^https://[^[:space:]\"\\]+$ ]] || die "DISPATCH_WEBHOOK_URL must be an https URL"
+    [[ "$DISPATCH_WEBHOOK_SECRET" =~ ^[^[:cntrl:]]+$ ]] || die "DISPATCH_WEBHOOK_SECRET must be one line of text"
+    perl -MDigest::SHA -e 1 2> /dev/null || die "the webhook needs the perl module Digest::SHA"
+  fi
+  mkdir -p "$TICKETS" "$STATE" "$LOGS" "$EVENTS" "$WORKTREE_ROOT" || die "could not create the state directories"
   check_mode # can take minutes, so it must not come between the search for another dispatcher and the pid file
   pid="$(loop_pid)"
   [ -z "$pid" ] || die "already running as pid $pid"
@@ -596,8 +840,10 @@ run() { # <run|once>
     if ! cleanup_is_running; then
       [ "$retry" != run ] || retry_incomplete
       retry=""
+      check_prs
       reap
       fill_slots
+      send_events
     fi
     rm -f "${STATE:?}/busy"
     [ "$1" = run ] || break
@@ -642,6 +888,7 @@ cleanup() { # <ticket>; removes the worktree and forgets the ticket, never disca
   fi
   check_transition "$t" removed
   rm -rf "${DISPATCH_HOME:?}/push-guard/${t:?}"
+  withdraw_ready "$t"
   rm -f "${STATE:?}/${t:?}.state"
   log "$t: cleaned up"
 }
