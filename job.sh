@@ -6,6 +6,8 @@ set -u
 umask 077
 # Do not stop the session's background work 10 minutes after its last turn.
 export CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0
+# A push can run the local review, which can take longer than the 10 minutes that Claude allows a command by default.
+[ -z "${DISPATCH_LOCAL_REVIEW:-}" ] || export BASH_MAX_TIMEOUT_MS=1800000
 # build-lock.sh stops its command when this process is gone.
 export DISPATCH_JOB_PID="$$"
 

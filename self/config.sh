@@ -7,6 +7,7 @@ DISPATCH_HOME="$HOME/dispatch-self"
 WORKTREE_ROOT="$DISPATCH_HOME/worktrees"
 PROMPT_FILE="$CONFIG_DIR/prompt.md"
 GATES='git ls-files -z "*.sh" "tests/stubs/*" | xargs -0 shellcheck && bash tests/run.sh'
+LOCAL_REVIEW=".github/workflows/claude-review.yml"
 
 BRANCH_PREFIX="disp"
 MAX_JOBS=2      # "Blocked by:" lines, not this number, keep tickets that change the same files apart

@@ -24,6 +24,7 @@ flowchart TD
   fix_round["Batched fix round<br/>one session for all open findings, one push or only answers"]:::step
   rule_ticket["Ticket for a rule<br/>Urgent, makes the build fail on a category of findings that recurs"]:::step
   conflict_round["Conflict round<br/>one session merges the base branch, one push"]:::step
+  local_review{"Local review before each push<br/>does the review of the CI find a DEFECT?"}:::step
   ready_to_merge["ready_to_merge<br/>the ready check passed, sends the ready event"]
   merged["merged<br/>sends the merged event"]
   costs["CI and model costs<br/>planned SCA-307"]:::planned
@@ -37,6 +38,10 @@ flowchart TD
   running -->|no result, or the watchdog stopped it, and resumes are left| waiting
   running -->|DISPATCH_RESULT: stuck, or MAX_RESUMES used| stuck
   running -->|DISPATCH_RESULT: parked, or stuck with the name of a rule| parked
+  running -->|git push| local_review
+  local_review -->|none, the push goes on| running
+  local_review -->|DEFECT, the push is refused| running
+  local_review -->|DEFECT in the third commit in a row| parked
   waiting -->|resume| running
   waiting -->|merge detected| merged
   waiting -->|cannot start| stuck
@@ -90,9 +95,9 @@ flowchart TD
   `STALL_TIMEOUT` seconds, or whose branch has had no new commit for `PROGRESS_TIMEOUT` seconds. If the session has
   not reported a result, the ticket then resumes, up to `MAX_RESUMES` times, and after that it is `stuck`.
 - **Park.** A `parked` ticket has one of these reasons: `review-cap`, `size-limit`, `nit-hold`, `awaiting-human` or
-  `blocked-by:<ticket>`. The engine reads it from the session's result before it considers a resume. The queue, a
-  resume and a restart of `run` all leave the ticket alone. Only `cleanup` or a merge of its pull request ends the
-  status.
+  `blocked-by:<ticket>`. The engine reads it from the session's result before it considers a resume, except that the
+  limit of the local review counts whatever the result says. The queue, a resume and a restart of `run` all leave the
+  ticket alone. Only `cleanup` or a merge of its pull request ends the status.
 - **Ready check.** In every pass the engine checks the pull request that the session reported, at the reported head
   SHA. The table in [Ready check](../README.md#ready-check) shows what it then does to the pull request, also before it
   queues or starts a session.
@@ -113,6 +118,9 @@ flowchart TD
 - **Local gate.** The engine puts `GATES` in the prompt, and the session runs it. The engine does not check it.
 - **Push.** The session pushes the ticket branch to the branch of the same name on `origin`. A git hook refuses a
   push to the base branch or the default branch.
+- **Local review.** If the project sets `LOCAL_REVIEW`, the same hook runs the review of the CI on the pushed commit, and
+  refuses the push if it finds a DEFECT. The status stays `running`. After the third reviewed commit in a row with a DEFECT,
+  the engine parks the ticket when its session ends. [Local review](../README.md#local-review) has the rules.
 
 ## Keep it in sync
 
