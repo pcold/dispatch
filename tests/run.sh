@@ -1674,6 +1674,8 @@ test_findings_start_one_fix_round_for_all_of_them() {
   echo "resumes=2" >> "$T/d/state/ABC-1.state" # all that it may have, but the round gets its own
   # Not while a check runs, because the round must also know its result. A failed one belongs to the same round.
   checked "$FINDINGS | $found | .checks[0].status = \"QUEUED\"" in_review "checks are still running" ""
+  checked "$FINDINGS | $found | .checks = []" in_review "no check has run at the head" ""
+  checked "$FINDINGS | $found | .checks = null" in_review "no check has run at the head" ""
   checked "$FINDINGS | $found | .isDraft = false | .checks[0].conclusion = \"FAILURE\"" running "" "7 draft=true"
   eventually started 2
   has "$T/d/dispatch.log" "ABC-1: fix round 1: unaddressed review findings: DEFECT at a.sh:5"
@@ -1726,6 +1728,8 @@ test_nits_alone_are_closed_without_a_round() {
   local nits='.threads = [found("NIT"), (found("NIT") | .last.nodes[0] = by("owner"; "🤖 dispatch: No change: it is the style here.")), (found("NIT") | .isResolved = true)] | .comments = [outside]'
   reported
   touch "$STUB/answer-down"
+  checked "$FINDINGS | $nits | .mergeable = \"CONFLICTING\"" in_review "PR #7 has merge conflicts" ""
+  ! grep -qF "close a NIT" "$T/d/dispatch.log" || fail "closed a NIT although the pull request is not ready"
   # Even a NIT that cannot be closed blocks nothing.
   checked "$FINDINGS | $nits" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
   has "$T/d/dispatch.log" "ABC-1: could not close a NIT of PR #7; will retry"
@@ -1752,9 +1756,11 @@ test_every_finding_is_logged_once() {
     pr "$FINDINGS | .threads = [found(\"DEFECT\") | .isResolved = true] + [review(\"**NIT** [naming] It is unclear.\") | thread(.; .)] | .comments = [outside]"
     dispatch once
   done
+  checked "$FINDINGS | .state = \"MERGED\" | .comments = [outside | .url += \"3\"]" merged "PR #7 is merged" ""
   eq "$(cat "$T/d/findings.jsonl")" '{"ticket":"ABC-1","pr":7,"severity":"DEFECT","category":"","at":"a.sh:5","url":"https://r/0"}
 {"ticket":"ABC-1","pr":7,"severity":"NIT","category":"naming","at":"a.sh:5","url":"https://r/1"}
-{"ticket":"ABC-1","pr":7,"severity":"NIT","category":"docs","at":"b c.sh:9","url":"https://github.com/o/r/pull/7#issuecomment-12"}'
+{"ticket":"ABC-1","pr":7,"severity":"NIT","category":"docs","at":"b c.sh:9","url":"https://github.com/o/r/pull/7#issuecomment-12"}
+{"ticket":"ABC-1","pr":7,"severity":"NIT","category":"docs","at":"b c.sh:9","url":"https://github.com/o/r/pull/7#issuecomment-123"}'
 }
 test_other_threads_and_comments_are_not_findings() {
   reported

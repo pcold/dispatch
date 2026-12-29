@@ -153,9 +153,9 @@ change is tried again in the next pass.
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `unlisted` | any | `wait` | `GitHub does not list the checks of the head yet` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `too-many` | any | `wait` | `more than 100 checks at the head, which the engine cannot read` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `running` | any | `wait` | `checks are still running` |
+| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `no-checks` | any | `draft` | `no check has run at the head` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `unaddressed` | any | `round` | `unaddressed review findings: <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `still-unaddressed` | any | `draft` | `review findings are still open after a fix round at this head: <detail>` |
-| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `no-checks` | any | `draft` | `no check has run at the head` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `failed` | any | `draft` | `failed checks: <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `review-missing` | any | `draft` | `review checks without a success at the head: <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `threads` | any | `draft` | `unresolved review threads: <detail>` |
@@ -229,10 +229,11 @@ check stays red until a person asks for a new review.
 A thread of the review with another label must be resolved, as any other thread. If the summary of the review counts
 findings that block, but the engine recognizes none of them, the action is `wait`.
 
-**NITs that do not block.** They never start a session. If a thread of one is still unresolved when the rest of the ready
-check passes, the engine resolves it, because branch protection can require that. If no worker had answered, it first replies
-that a NIT does not hold back the pull request. A failure to do so blocks nothing, and the next pass tries again. If a
-person wrote the last comment in the thread, the engine leaves it alone, and it must be resolved as any other thread.
+**NITs that do not block.** They never start a session. If a thread of one is still unresolved when the rest of the
+ready check passes and there is no merge conflict, the engine resolves it, because branch protection can require that.
+If no worker had answered, it first replies that a NIT does not hold back the pull request. A failure to do so blocks
+nothing, and the next pass tries again. If anyone except the review or a worker wrote the last comment in the thread,
+the engine leaves it alone, and it must be resolved as any other thread.
 
 **Log.** `findings.jsonl` in `DISPATCH_HOME` has one line for each finding that the engine has seen in a pull request that a
 session reported as ready, also if it is resolved. The fields are `ticket`, `pr`, `severity`, `category`, `at` and `url`.
@@ -240,10 +241,11 @@ session reported as ready, also if it is resolved. The fields are `ticket`, `pr`
 
 ### Fix rounds
 
-If a finding that blocks is open once all checks at the head have ended, the engine makes the pull request a draft and
-resumes the session for a fix round. The prompt lists all open findings at the head, also the NITs. It tells the session to
-put every fix, including those for failed checks, into one push, and to ask for a new review only after that push. If answers
-are enough, the session pushes nothing and reports the same head, and the next pass checks that head again.
+If a finding that blocks is open once at least one check has run at the head and none is still running, the engine makes
+the pull request a draft and resumes the session for a fix round. The prompt lists all open findings at the head, also
+the NITs. It tells the session to put every fix, including those for failed checks, into one push, and to ask for a new
+review only after that push. If answers are enough, the session pushes nothing and reports the same head, and the next
+pass checks that head again.
 
 - Each head gets one round. If findings are still open after it, the pull request stays a draft and `status` shows them.
 - The engine does not limit the rounds of a ticket. Put a limit into your prompt, and let the session end with

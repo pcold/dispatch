@@ -113,9 +113,9 @@ done,in_review,ready_to_merge draft,ready other-head * draft the head is <detail
 done,in_review,ready_to_merge draft,ready unlisted * wait GitHub does not list the checks of the head yet
 done,in_review,ready_to_merge draft,ready too-many * wait more than 100 checks at the head, which the engine cannot read
 done,in_review,ready_to_merge draft,ready running * wait checks are still running
+done,in_review,ready_to_merge draft,ready no-checks * draft no check has run at the head
 done,in_review,ready_to_merge draft,ready unaddressed * round unaddressed review findings: <detail>
 done,in_review,ready_to_merge draft,ready still-unaddressed * draft review findings are still open after a fix round at this head: <detail>
-done,in_review,ready_to_merge draft,ready no-checks * draft no check has run at the head
 done,in_review,ready_to_merge draft,ready failed * draft failed checks: <detail>
 done,in_review,ready_to_merge draft,ready review-missing * draft review checks without a success at the head: <detail>
 done,in_review,ready_to_merge draft,ready threads * draft unresolved review threads: <detail>
@@ -416,7 +416,7 @@ pr_info() { # <pr>; one query, so that the head, its checks, the threads and the
   printf '%s' "$pages" | findings_gate 2>> "$DISPATCH_HOME/dispatch.log"
 }
 # Reads the pages of pr_info. Prints the pull request with these fields instead of its threads and comments:
-#   open      number of unresolved threads that are not findings of the AI review, or in which a person has the last word
+#   open      number of unresolved threads that are not findings of the AI review, or in which somebody else has the last word
 #   findings  the findings that block and are not addressed, as "DEFECT at a.sh:5"
 #   round     every finding that is not addressed, also a NIT that does not block, as a line of a prompt
 #   nits      the other unresolved threads of NITs that do not block, with "answered" if a worker wrote the last comment
@@ -440,7 +440,7 @@ findings_gate() {
       ($defer != "" and $severity == "NIT" and test("^🤖 dispatch: Deferred to [A-Z][A-Z0-9]*-[0-9]+: *\\S")));
     [$threads[] | . as $thread | .first.nodes[0] | .createdAt as $since | finding | . + {
       thread: $thread.id, minor: ((.blocks or $thread.isResolved) | not), answered: ($thread.last.nodes[0] | by_worker),
-      person: ($thread.last.nodes[0] | (by_worker or by_review) | not),
+      other: ($thread.last.nodes[0] | (by_worker or by_review) | not),
       at: "\($thread.path):\($thread.line // $thread.originalLine)",
       addressed: (.severity as $severity | $thread.isResolved or ($thread.last.nodes[0] | answers($severity; $since)))}] as $inline |
     [$comments[] | . as $comment | (.url | split("#") | last) as $id | finding | .severity as $severity | . + {
@@ -451,10 +451,10 @@ findings_gate() {
       . as $line | $labels[] | . as $severity | $line | select(startswith("- \($severity): ")) | ltrimstr("- \($severity): ") |
       tonumber? | select(. > 0)] as $counts |
     $pr | del(.reviewThreads, .comments, .fixes) + {
-      open: ([$threads[] | select((.isResolved | not) and ([.first.nodes[0] | finding] == []))] + [$inline[] | select(.minor and .person)] | length),
+      open: ([$threads[] | select((.isResolved | not) and ([.first.nodes[0] | finding] == []))] + [$inline[] | select(.minor and .other)] | length),
       findings: [$all[] | select(.blocks and (.addressed | not)) | "\(.severity) at \(.at)"],
       round: [$all[] | select(.addressed | not) | "- \(.severity) at \(.at): \(.url)" | gsub("[[:cntrl:]]"; " ")],
-      nits: [$inline[] | select(.minor and (.person | not)) | {thread, answered}],
+      nits: [$inline[] | select(.minor and (.other | not)) | {thread, answered}],
       log: [$all[] | {severity, category: (.category // ""), at, url}],
       unread: ($pr.comments.totalCount > ($comments | length)),
       lost: ($counts != [] and ([$all[] | select(.blocks)] == []))
@@ -510,9 +510,9 @@ ready_check() { # <pr info> <sha>; prints a value of the check column of PR_ACTI
     elif $commit.oid != $sha then "unlisted"
     elif $all.totalCount > ($runs | length) then "too-many"
     elif any($runs[]; .result == "PENDING" or .result == "EXPECTED") then "running"
-    # Only now, so that a round knows the result of every check, but before the failures, which it fixes too.
-    elif .findings != [] then "unaddressed \(.findings | join(", "))"
     elif $last == [] then "no-checks"
+    # Only now, so that a round knows the result of the checks, but before the failures, which it fixes too.
+    elif .findings != [] then "unaddressed \(.findings | join(", "))"
     elif $failed != [] then "failed \($failed | unique | join(", "))"
     elif $missing != [] then "review-missing \($missing | join(", "))"
     elif .open > 0 then "threads \(.open)"
@@ -529,7 +529,7 @@ check_pr() { # <ticket>; its session reported a ready pull request
     read -r found head merge branch <<< "$(printf '%s' "$info" |
       jq -r '(if .state != "OPEN" then .state | ascii_downcase elif .isDraft then "draft" else "ready" end) +
         " \(.headRefOid) \(.mergeStateStatus)/\(.mergeable) \(.headRefName)" + if .isCrossRepository then " of a fork" else "" end')"
-    [ "$branch" = "$(sget "$t" branch)" ] || found=other-branch
+    if [ "$branch" = "$(sget "$t" branch)" ]; then log_findings "$t" "$pr" "$info"; else found=other-branch; fi
   fi
   case "$found" in
     unreadable | other-branch | closed)
@@ -540,7 +540,6 @@ check_pr() { # <ticket>; its session reported a ready pull request
     draft | ready)
       read -r check <<< "$(ready_check "$info" "$sha")"
       detail="${check#* }" check="${check%% *}"
-      log_findings "$t" "$pr" "$info"
       # One round for each head. Another one would find the same, and only a push gives the review something new.
       if [ "$check" = unaddressed ] && [[ "$(sget "$t" round)" = *" $sha" ]]; then check=still-unaddressed; fi
       ;;
@@ -563,7 +562,7 @@ check_pr() { # <ticket>; its session reported a ready pull request
   fi
   if [ "$check" = pass ]; then
     detail="${merge%%/*}"
-    close_nits "$t" "$pr" "$info"
+    [[ "$merge" != */MERGEABLE ]] || close_nits "$t" "$pr" "$info"
   fi
   pr_action "$t" "$(sget "$t" status)" "$found" "${check:-unknown}" "$merge" "$pr" "$sha" "$detail"
   case "$action" in
