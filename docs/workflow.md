@@ -22,6 +22,7 @@ flowchart TD
   in_review["in_review<br/>pull request, CI and review, checked in every pass"]
   findings_gate{"Findings gate<br/>are all findings that block addressed?"}:::step
   fix_round["Batched fix round<br/>one session for all open findings, one push or only answers"]:::step
+  rule_ticket["Ticket for a rule<br/>Urgent, makes the build fail on a category of findings that recurs"]:::step
   conflict_round["Conflict round<br/>one session merges the base branch, one push"]:::step
   ready_to_merge["ready_to_merge<br/>the ready check passed, sends the ready event"]
   merged["merged<br/>sends the merged event"]
@@ -68,6 +69,8 @@ flowchart TD
   findings_gate -->|findings that block, first time at this head, becomes a draft| fix_round
   findings_gate -->|still open after the round at this head, stays a draft| in_review
   findings_gate -->|none that blocks, CI green| ready_to_merge
+  findings_gate -->|a category recurs in enough pull requests| rule_ticket
+  rule_ticket -->|first line of the queue| queued
   fix_round -->|resumes the session| waiting
   fix_round -->|one push, new CI run and review| in_review
   fix_round -->|only answers, same head| findings_gate
@@ -99,6 +102,8 @@ flowchart TD
   wants that.
 - **Fix round.** The ticket goes through `waiting` and `running` like a resume. [Fix rounds](../README.md#fix-rounds) has
   the rules.
+- **Ticket for a rule.** It is a new ticket, and the one with the finding goes on as before.
+  [Rules against recurring findings](../README.md#rules-against-recurring-findings) says when the engine files it.
 - **Conflict round.** It takes the same way as a fix round. [Conflict rounds](../README.md#conflict-rounds) has the
   rules.
 - **Merged.** Only `cleanup` removes a merged ticket for now. Automatic cleanup is planned.

@@ -249,6 +249,23 @@ the engine leaves it alone, and it must be resolved as any other thread.
 session reported as ready, also if it is resolved. The fields are `ticket`, `pr`, `severity`, `category`, `at` and `url`.
 `category` is the tag of the review, such as `naming`, and is empty for a finding without one.
 
+### Rules against recurring findings
+
+If findings of one category recur, the engine files a ticket to make the build fail on that class of problem, with a
+lint, a formatter, a test or a harness rule. This needs a [Linear API key](#linear-api-key) that can create issues.
+
+- The engine counts the pull requests in `findings.jsonl` that have a finding of the category. It files the ticket once
+  `RULE_AFTER_NITS` of them have a `NIT`, or `RULE_AFTER_DEFECTS` of them have a finding with another label. Several
+  findings in one pull request count once.
+- Findings without a category, or with the category `other`, do not count, because they are not one class of problem. The
+  shared review tags only NITs at the moment, so `RULE_AFTER_DEFECTS` has no effect until it also tags the others.
+- The ticket is a Linear issue of `LINEAR_TEAM` with the priority Urgent, and links the latest 20 findings and their pull
+  requests. The engine writes it to `tickets/` and puts it on the first line of the queue.
+- A category has one ticket at a time. While its issue is open, new findings do not count. The same applies for good if
+  the issue is Canceled, a duplicate or deleted. Once it is Done, the count starts again with the next finding.
+- If Linear refuses a request or does not answer, `dispatch.log` says so, with the reason if Linear gives one, and the
+  engine tries again after an hour. It does not file a second issue if only the answer was lost.
+
 ### Fix rounds
 
 If a finding that blocks is open once at least one check has run at the head and none is still running, and GitHub reports
@@ -438,6 +455,8 @@ key](#linear-api-key) and the [webhook](#webhook), settings come only from this 
 | `REVIEW_CHECKS` | unset | Names of the review checks that must succeed, one per line. See [Ready check](#ready-check). |
 | `FINDING_LABELS` | `DEFECT`, `NEEDS JUSTIFICATION` | Labels of the AI review findings that block, one per line. Add `NIT` to require zero findings. See [Review findings](#review-findings). |
 | `DEFER_NITS` | unset | `1` lets a session defer a NIT to a follow-up ticket. See [Review findings](#review-findings). |
+| `RULE_AFTER_DEFECTS` | `2` | Number of pull requests with a finding of the same category, not counting NITs, after which the engine files a ticket for a rule. `0` turns this off. See [Rules against recurring findings](#rules-against-recurring-findings). |
+| `RULE_AFTER_NITS` | `3` | The same for NITs. |
 | `FINDINGS_GATE` | unset | Executable with more rules for review findings. See [Ready check](#ready-check). |
 | `DISPATCH_WEBHOOK_URL`, `DISPATCH_WEBHOOK_SECRET` | unset | Where to send events, and the key that signs them. See [Webhook](#webhook). |
 | `NOTIFY_CMD` | unset | Executable to run when a ticket becomes `stuck`, or is parked as `review-cap`. |
@@ -498,10 +517,12 @@ ticket branch that is older than the file does not have it either.
 
 ### Linear API key
 
-To let the engine ask Linear about blockers, set `LINEAR_API_KEY` in the environment of the dispatcher to a personal
-API key. A read-only key is enough. This setting comes only from the environment, and a config file that sets it is
-refused. The engine then also needs `curl`. It does not log the key or pass it on to the sessions, `gh`, `NOTIFY_CMD`
-or `FINDINGS_GATE`. Without the key, or if Linear does not answer, only a merged pull request finishes a blocker.
+To let the engine ask Linear about blockers and file [tickets for rules](#rules-against-recurring-findings), set
+`LINEAR_API_KEY` in the environment of the dispatcher to a personal API key. For blockers, a read-only key is enough. If
+you use one, set `RULE_AFTER_DEFECTS` and `RULE_AFTER_NITS` to `0`. This setting comes only from the environment, and a
+config file that sets it is refused. The engine then also needs `curl`. It does not log the key or pass it on to the
+sessions, `gh`, `NOTIFY_CMD` or `FINDINGS_GATE`. Without the key, or if Linear does not answer, only a merged pull request
+finishes a blocker, and the engine files no tickets.
 
 ## Files in `DISPATCH_HOME`
 
@@ -512,6 +533,8 @@ or `FINDINGS_GATE`. Without the key, or if Linear does not answer, only a merged
 - `logs/ABC-12-<attempt>.*` has the prompt, stream-json output and stderr of each session.
 - `state/merged-prs.json` is the list of recent merges that the last pass used to check blockers.
 - `findings.jsonl` is the [log of the review findings](#review-findings).
+- `rules/<category>` is the record of the [ticket for a rule](#rules-against-recurring-findings). Keep these files,
+  because they prevent a second ticket.
 - `events/` has the webhook events, `.json` until they are sent and `.sent` after that. Keep the `.sent` files,
   because they prevent a second delivery.
 - `push-guard/ABC-12/` has the git hooks and the git config for the ticket's sessions, which each launch restores. It also
