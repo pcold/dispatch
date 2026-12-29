@@ -119,8 +119,8 @@ The engine makes the reported pull request a draft again, also after a person ma
 - All checks are green, and a review thread is unresolved or the findings gate reports open findings.
 
 It leaves a reported pull request that is ready for review as it is while checks run at the reported head, if a merge
-conflict is the only problem, and if it cannot tell. It also marks a draft ready again that a person made a draft,
-even if the ticket is held. To prevent that, leave a review thread unresolved.
+conflict is the only problem, and if it cannot tell. If a person makes a pull request a draft that passes the check,
+the engine marks it ready again, even if the ticket is held. To prevent that, leave a review thread unresolved.
 
 Before it queues or starts another session for a ticket, it makes the ticket's open pull request a draft too, and the
 session does not start until that succeeds. While the ticket is `waiting`, also if it is held or blocked, each pass
@@ -281,10 +281,10 @@ that is only there. A ticket branch that is older than the skill does not have i
 
 ### Linear API key
 
-To let the engine ask Linear about blockers, set `LINEAR_API_KEY` in the environment of the dispatcher to a personal API
-key. A read-only key is enough. This setting comes only from the environment, and a config file that sets
-it is refused. The engine then also needs `curl`. It does not log the key or pass it on to the sessions, `gh` or
-`NOTIFY_CMD`. Without the key, or if Linear does not answer, only a merged pull request finishes a blocker.
+To let the engine ask Linear about blockers, set `LINEAR_API_KEY` in the environment of the dispatcher to a personal
+API key. A read-only key is enough. This setting comes only from the environment, and a config file that sets it is
+refused. The engine then also needs `curl`. It does not log the key or pass it on to the sessions, `gh`, `NOTIFY_CMD`
+or `FINDINGS_GATE`. Without the key, or if Linear does not answer, only a merged pull request finishes a blocker.
 
 ## Files in `DISPATCH_HOME`
 
