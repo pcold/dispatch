@@ -327,6 +327,27 @@ test_empty_mode_turns_it_off() {
   eq "$(first_line 1 | cut -c1-8)" "Do ABC-1"
   [ ! -e "$STUB/asked" ] || fail "asked claude for a skill that is not needed"
 }
+test_mode_check_has_a_time_limit() {
+  queue 1
+  touch "$STUB/slow"
+  echo 1 > "$STUB/limit"
+  ! dispatch once 2> "$T/err" || fail "waited for the answer"
+  has "$T/err" "could not ask claude"
+}
+test_mode_check_does_not_let_a_second_dispatcher_in() {
+  local loop second
+  touch "$STUB/slow"
+  dispatch once 2> "$T/err" & second="$!"
+  eventually test -f "$STUB/asked"
+  # Without a mode, this one starts while the other still waits for claude.
+  config MODE=
+  start_loop; eventually test -s "$T/d/dispatch.pid"
+  rm "${STUB:?}/slow"
+  ! wait "$second" || fail "two dispatchers ran at once"
+  has "$T/err" "already running as pid $loop"
+  eq "$(cat "$T/d/dispatch.pid")" "$loop"
+  stop_loop
+}
 test_missing_mode_stops_the_engine() {
   local command
   queue 1

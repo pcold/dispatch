@@ -184,7 +184,9 @@ The engine puts `MODE` on the first line of every session prompt, also when it r
 the prompt template. It is one slash command without arguments, such as `/my-mode` or `/my-plugin:my-mode`.
 
 Claude would run a session without a skill that it does not have. `run` and `once` therefore ask `claude` in `REPO_DIR`
-for its commands first, and stop with a message if the skill is missing. This takes a few seconds and uses no tokens.
+for its commands first, and stop with a message if the skill is missing. They also stop if `claude` gives no list of
+commands within 60 seconds, and `dispatch.log` then has its error output. The check takes a few seconds and uses no
+tokens.
 Install the skill for the user, or for the project so that its worktrees have it too. A skill that is only an
 uncommitted file in `REPO_DIR` passes the check, but the worktrees do not have it.
 

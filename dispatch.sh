@@ -546,9 +546,9 @@ run() { # <run|once>
     command -v "$tool" > /dev/null || die "$tool is not on PATH"
   done
   mkdir -p "$TICKETS" "$STATE" "$LOGS" "$WORKTREE_ROOT" || die "could not create the state directories"
+  check_mode # takes seconds, so it must not come between the search for another dispatcher and the pid file
   pid="$(loop_pid)"
   [ -z "$pid" ] || die "already running as pid $pid"
-  check_mode
   rm -f "${PIDFILE:?}"
   (set -o noclobber; echo "$$" > "$PIDFILE") 2>/dev/null || die "another dispatcher is starting"
   trap 'rm -f "${PIDFILE:?}"' EXIT

@@ -2,11 +2,13 @@
 # Stub claude: records how it was called, then waits for $STUB/release/<ticket>
 # and removes it. The file holds the exit code on line 1 and the final message after it.
 # $STUB/no-session makes it fail before the session begins, with the text of that file on stderr. $STUB/build is a command to run under the lock.
-# $STUB/commands lists the slash commands that it has, one per line.
+# $STUB/commands lists the slash commands that it has, one per line. While $STUB/slow exists, it lists them after 10 seconds.
 case " $* " in *" --no-session-persistence "*) # the question of the engine for its commands
   pwd > "$STUB/asked"
   env | cut -d= -f1 > "$STUB/asked-env"
   [ ! -f "$STUB/no-answer" ] || { echo "stub: no answer" >&2; exit 1; }
+  i=0
+  while [ -f "$STUB/slow" ] && [ "$i" -lt 100 ]; do i=$((i + 1)); sleep 0.1; done
   jq -Rsc '{type: "system", subtype: "init", slash_commands: (split("\n") | map(select(. != "")))}' "$STUB/commands"
   exit ;;
 esac
