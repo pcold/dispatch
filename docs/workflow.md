@@ -16,19 +16,19 @@ flowchart TD
   waiting["waiting<br/>resumes when a slot is free and it is not blocked or held"]
   stuck["stuck<br/>runs NOTIFY_CMD"]
   parked["parked<br/>a rule blocks it, so the engine never starts it again"]
-  done["done<br/>session reported a ready pull request, or it is merged"]
+  done["done<br/>session reported a ready pull request"]
   removed["removed<br/>worktree and state are gone"]
   ready_to_push["Ready to push, local branch only<br/>planned SCA-305"]:::planned
-  in_review["Pull request, CI and review<br/>planned SCA-296"]:::planned
+  in_review["in_review<br/>pull request, CI and review, checked in every pass"]
   findings_gate{"Findings gate<br/>planned SCA-297"}:::planned
   fix_round["Batched fix round, one push<br/>planned SCA-302"]:::planned
-  ready_to_merge["Ready to merge<br/>planned SCA-296"]:::planned
-  merged["Merged<br/>planned SCA-296"]:::planned
+  ready_to_merge["ready_to_merge<br/>the ready check passed, sends the ready event"]
+  merged["merged<br/>sends the merged event"]
   costs["CI and model costs<br/>planned SCA-307"]:::planned
   runner_costs["Self-hosted runner costs<br/>planned SCA-310"]:::planned
 
   queued -->|launch| running
-  queued -->|pull request already merged| done
+  queued -->|pull request already merged| merged
   queued -->|cannot start| stuck
   queued -->|cleanup| removed
   running -->|DISPATCH_RESULT: ready| done
@@ -36,13 +36,14 @@ flowchart TD
   running -->|DISPATCH_RESULT: stuck, or MAX_RESUMES used| stuck
   running -->|DISPATCH_RESULT: parked, or stuck with the name of a rule| parked
   waiting -->|resume| running
-  waiting -->|pull request already merged| done
+  waiting -->|merge detected| merged
   waiting -->|cannot start| stuck
   waiting -->|cleanup| removed
   stuck -->|queued again| running
   stuck -->|restart of run, unless held| waiting
-  stuck -->|queued again, pull request already merged| done
+  stuck -->|merge detected| merged
   stuck -->|cleanup| removed
+  parked -->|merge detected| merged
   parked -->|cleanup| removed
   done -->|cleanup| removed
 
@@ -54,15 +55,21 @@ flowchart TD
   ready_to_push -.->|planned SCA-305: base changed, merge it and rerun the gate| ready_to_push
   ready_to_push -.->|planned SCA-305: base merged, gate passes, push| in_review
   ready_to_push -.->|planned SCA-305: base merged, gate fails| running
-  done -.->|planned SCA-296: check the pull request at its head| in_review
+  done -->|check the pull request at its head| in_review
+  done -->|merged under an older engine| merged
+  in_review -->|ready check passed, not a draft| ready_to_merge
+  in_review -->|merge detected| merged
+  in_review -->|cleanup| removed
+  ready_to_merge -->|ready check no longer passes| in_review
+  ready_to_merge -->|cleanup| removed
   in_review -.->|planned SCA-297: read the review findings| findings_gate
   findings_gate -.->|planned SCA-302: open findings| fix_round
   findings_gate -.->|planned SCA-297: all addressed, CI green| ready_to_merge
   fix_round -.->|planned SCA-302: new CI run and review| in_review
   fix_round -.->|planned SCA-302: replies only, same head| findings_gate
   fix_round -.->|planned SCA-302: review and CI cap reached, escalate| parked
-  ready_to_merge -.->|planned SCA-296: merge detected| merged
-  merged -.->|planned SCA-306: automatic cleanup| removed
+  ready_to_merge -->|merge detected| merged
+  merged -->|cleanup| removed
   running -.->|planned SCA-307: model usage| costs
   in_review -.->|planned SCA-307: CI runs and minutes| costs
   runner_costs -.->|planned SCA-310: runner spend per day| costs
@@ -74,7 +81,13 @@ flowchart TD
   not reported a result, the ticket then resumes, up to `MAX_RESUMES` times, and after that it is `stuck`.
 - **Park.** A `parked` ticket has one of these reasons: `review-cap`, `size-limit`, `nit-hold`, `awaiting-human` or
   `blocked-by:<ticket>`. The engine reads it from the session's result before it considers a resume. The queue, a
-  resume and a restart of `run` all leave the ticket alone. Only `cleanup` ends the status.
+  resume and a restart of `run` all leave the ticket alone. Only `cleanup` or a merge of its pull request ends the status.
+- **Ready check.** In every pass the engine checks the pull request that the session reported, at the reported head SHA. It
+  marks the draft ready when the check passes, and makes it a draft again when it fails. See [Ready
+  check](../README.md#ready-check).
+- **Draft.** Before the engine queues or starts a session, it makes the open pull request of the ticket a draft. If that
+  fails, the session does not start.
+- **Merged.** Only `cleanup` removes a merged ticket for now. Automatic cleanup is planned.
 - **Hold and blockers.** Neither is a status, and a `Blocked by:` line in the ticket does not park it. They
   only stop the engine from starting or resuming a ticket, until `release` or until each blocker has a pull
   request that is merged into `BASE_BRANCH`, or its Linear issue is Done or Canceled. A blocker that is only
