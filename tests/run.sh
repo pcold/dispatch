@@ -2401,6 +2401,7 @@ test_failed_self_review_does_not_count() {
   self_review 1 # the stub has no answer
   echo "I could not finish." > "$STUB/self-review"; self_review 1
   has "$T/err" "it reported no result"
+  has "$T/out" "I could not finish." # it may still have findings
   echo y >> "$T/wt/abc-1/a.sh"; self_finds DEFECT blocking; self_review 1
   has "$T/err" "commit your changes first"
   git -C "$T/wt/abc-1" checkout -q a.sh; self_review 0

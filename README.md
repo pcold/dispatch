@@ -153,10 +153,10 @@ counts. `dispatch.log` has each change of a pull request and each failed one, wi
 change is tried again in the next pass.
 
 - **Ticket** is the [status](#queue-a-ticket), or a step of the engine: `resume-queued`, `retry-queued`,
-  `session-starting` or `parking`. No session starts while the change to a draft fails. `parking` is the step before a
-  session's `review-cap` parks the ticket. The steps except `session-starting` do not look for a merge. A later step of
-  the same pass does, or the next pass. The engine looks for the pull request of a `queued` or `running` ticket only at
-  these steps, and never for that of a `merged` one.
+  `session-starting` or `parking`. No session starts while the change to a draft fails. `parking` is the step before the
+  ticket of a session that has ended is parked as `review-cap`. The steps except `session-starting` do not look for a
+  merge. A later step of the same pass does, or the next pass. The engine looks for the pull request of a `queued` or
+  `running` ticket only at these steps, and never for that of a `merged` one.
 - **Pull request** is `unreadable` if the engine could not read the reported one, and `other-branch` if that one is from
   another branch or a fork, whatever its state. Otherwise it is `merged`, `closed`, or, if it is open, `draft` or
   `ready`. The values with `branch-` come from a search by the ticket's branch, which leaves out forks. The engine
@@ -444,7 +444,7 @@ its state file is exactly one of these:
 
 | Reason | Meaning |
 | --- | --- |
-| `review-cap` | The ticket has used all the reviews or review rounds that it may have. |
+| `review-cap` | The ticket has used all the reviews, review rounds or pushes that it may have. See [Caps](#caps). |
 | `size-limit` | The change is larger than the project allows. |
 | `nit-hold` | Only minor review findings are left, and the project does not let the session go on. |
 | `awaiting-human` | A person must decide or do something first. |

@@ -78,6 +78,6 @@ out="$(prompt | perl -e 'my ($limit, $kill_tree) = splice(@ARGV, 0, 2); my $pid 
   claude -p --model opus "${options[@]}")" ||
   failed "claude ended with exit code $?"
 result="$(printf '%s\n' "$out" | sed -nE 's/^[*`]*SELF_REVIEW: *([a-z]+).*/\1/p' | tail -n 1)"
-case "$result" in blocking | clean) ;; *) failed "it reported no result" ;; esac
+case "$result" in blocking | clean) ;; *) printf '%s\n' "$out"; failed "it reported no result" ;; esac
 echo "$pushed $diff $result" >> "$guard/self-reviews" || failed "could not save its result"
 printf '%s\n' "$out" # last, because the review must also count if nobody reads all of its output
