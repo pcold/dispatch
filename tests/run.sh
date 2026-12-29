@@ -866,6 +866,34 @@ test_blocker_is_done_in_linear() {
   echo completed > "$STUB/linear/ABC-12"
   dispatch once; eventually started 1
 }
+test_own_config_starts_a_ticket_once_its_blocker_is_merged() {
+  local loop home="$HOME/dispatch-self"
+  # In a clone of its own, because the config uses the clone that contains it.
+  cp -R "$ROOT/self" "$T/repo/self"
+  echo LOOP_SLEEP=1 >> "$T/repo/self/config.sh"
+  mkdir -p "$home/tickets"
+  printf 'Fix: one\n' > "$home/tickets/SCA-1.md"
+  printf 'Fix: two\n\nBlocked by: SCA-1\n' > "$home/tickets/SCA-2.md"
+  printf '%s\n' SCA-2 SCA-1 > "$home/queue.txt"
+  "$BASH" "$ROOT/dispatch.sh" "$T/repo/self/config.sh" run & loop="$!"
+  eventually started 1
+  eventually test -f "$STUB/calls/SCA-1/stdin"
+  has "$STUB/calls/SCA-1/stdin" "on branch disp/sca-1-fix-one,"
+  ! grep -F @@ "$STUB/calls/SCA-1/stdin" || fail "a placeholder is left in the prompt"
+  printf '0\nDISPATCH_RESULT: ready 7 %s\n' "$SHA" > "$T/release.tmp"
+  mv -f "$T/release.tmp" "$STUB/release/SCA-1"
+  eventually grep -qx "status=done" "$home/state/SCA-1.state"
+  # A ticket that is queued now gets the free slot, without a restart and before the blocked one.
+  printf 'Fix: three\n' > "$home/tickets/SCA-3.md"
+  echo SCA-3 >> "$home/queue.txt"
+  eventually started 2
+  eq "$(tr '\n' ' ' < "$STUB/order")$(cat "$home/queue.txt")" "SCA-1 SCA-3 SCA-2"
+  has "$home/state/SCA-2.state" "reason=blocked by SCA-1"
+  merged disp/sca-1-fix-one
+  eventually started 3
+  eq "$(tail -n 1 "$STUB/order")" SCA-2
+  stop_loop
+}
 test_unreadable_blocker_blocks() {
   local line n=0
   export LC_ALL=en_US.UTF-8
