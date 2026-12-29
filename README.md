@@ -174,7 +174,7 @@ change is tried again in the next pass.
 
 <!-- PR_ACTIONS end -->
 
-- This also applies if a person marked the pull request ready or made it a draft, and if the ticket is held or
+- The table also applies if a person marked the pull request ready or made it a draft, and if the ticket is held or
   blocked. To keep the engine from marking a draft ready, leave a review thread unresolved.
 - The limit of 100 checks counts check runs and commit statuses together.
 - Branch protection can keep a draft `BLOCKED`, so that does not prevent the action `ready`. If the protection requires
