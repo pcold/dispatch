@@ -207,6 +207,29 @@ fill_slots() {
 }
 
 # ---------- jobs ----------
+install_push_guard() { # <ticket>; job.sh points the git of its session at these hooks
+  local hook dir="$DISPATCH_HOME/push-guard/$1" wt
+  wt="$(sget "$1" worktree)"
+  mkdir -p "$dir/hooks" && git config -f "$dir/gitconfig" core.hooksPath "$dir/hooks" &&
+    git config -f "$dir/gitconfig" push.default simple || return 1
+  # Git then ignores the project's hooks directory, so every hook that a session can trigger needs an entry.
+  # Copies, and checked at each launch, because a hook installer in a session can write to this directory.
+  for hook in applypatch-msg pre-applypatch post-applypatch pre-commit pre-merge-commit prepare-commit-msg \
+    commit-msg post-commit pre-rebase post-checkout post-merge pre-push pre-auto-gc post-rewrite \
+    sendemail-validate post-index-change reference-transaction; do
+    case "$hook" in post-index-change | reference-transaction)
+      # Git runs these many times in a rebase or fetch, so only if the project has them.
+      (cd "$wt" && [ -x "$(git rev-parse --git-path hooks)/$hook" ]) || continue ;;
+    esac
+    { [ -x "$dir/hooks/$hook" ] && cmp -s "$ENGINE/git-hook.sh" "$dir/hooks/$hook"; } ||
+      { cp "$ENGINE/git-hook.sh" "$dir/hook.tmp" && mv -f "$dir/hook.tmp" "$dir/hooks/$hook"; } || return 1
+  done
+}
+track_own_branch() { # <branch>; a plain push must not depend on the git config of the host
+  git -C "$REPO_DIR" config --replace-all "branch.$1.remote" origin &&
+    git -C "$REPO_DIR" config --replace-all "branch.$1.pushRemote" origin &&
+    git -C "$REPO_DIR" config --replace-all "branch.$1.merge" "refs/heads/$1"
+}
 prepare_worktree() { # <ticket>; 0 ready, 1 finished without a session, 2 temporary failure
   local t="$1" file="$TICKETS/$1.md" key slug branch wt pr base pushed
   if [ ! -s "$file" ]; then mark_stuck "$t" "no ticket file"; return 1; fi
@@ -232,7 +255,10 @@ prepare_worktree() { # <ticket>; 0 ready, 1 finished without a session, 2 tempor
     log "$t: done: the pull request for $branch is merged"
     return 1
   fi
-  if [ -e "$wt/.git" ]; then return 0; fi
+  if [ -e "$wt/.git" ]; then
+    track_own_branch "$branch" 2>> "$DISPATCH_HOME/dispatch.log" && return 0
+    log "$t: could not set the upstream of $branch; will retry"; return 2
+  fi
   # Asks origin, because fetch keeps the refs of branches that were deleted there.
   if ! pushed="$(git -C "$REPO_DIR" ls-remote origin "refs/heads/$branch" 2>> "$DISPATCH_HOME/dispatch.log")" ||
     ! git -C "$REPO_DIR" fetch -q origin 2>> "$DISPATCH_HOME/dispatch.log"; then
@@ -250,6 +276,8 @@ prepare_worktree() { # <ticket>; 0 ready, 1 finished without a session, 2 tempor
     if [ -n "$pushed" ]; then base="origin/$branch"; fi
     git -C "$REPO_DIR" worktree add -q --no-track -b "$branch" "$wt" "$base"
   fi 2>> "$DISPATCH_HOME/dispatch.log" || { mark_stuck "$t" "git worktree add failed; see dispatch.log"; return 1; }
+  track_own_branch "$branch" 2>> "$DISPATCH_HOME/dispatch.log" ||
+    { log "$t: could not set the upstream of $branch; will retry"; return 2; }
 }
 write_prompt() { # <ticket>
   TICKET="$1" BRANCH="$(sget "$1" branch)" WORKTREE="$(sget "$1" worktree)" \
@@ -283,6 +311,8 @@ launch() { # <ticket>
   while [ -e "$LOGS/$t-$n.prompt.md" ]; do n=$((n + 1)); done
   base="$LOGS/$t-$n"
   write_prompt "$t" > "$base.prompt.md"
+  # Without the guard, job.sh does not start the session.
+  install_push_guard "$t" 2>> "$DISPATCH_HOME/dispatch.log" || log "$t: could not install the push guard"
   rm -f "${STATE:?}/${t:?}.exit"
   session="$(sget "$t" session)"
   if [ -z "$(sget "$t" began)" ]; then
@@ -298,7 +328,8 @@ launch() { # <ticket>
   sset "$t" reason ""
   set_status "$t" running
   # nohup and /dev/null: the job outlives the loop and never shares its stdin.
-  DISPATCH_ENGINE="$ENGINE" BUILD_LOCK="$BUILD_LOCK" nohup "$BASH" "$ENGINE/job.sh" "$t" \
+  DISPATCH_ENGINE="$ENGINE" BUILD_LOCK="$BUILD_LOCK" DISPATCH_BASE_BRANCH="$BASE_BRANCH" \
+    DISPATCH_PUSH_GUARD="$DISPATCH_HOME/push-guard/$t" nohup "$BASH" "$ENGINE/job.sh" "$t" \
     "$(sget "$t" worktree)" "$base" "$STATE/$t.exit" "$MODEL" "$PERMISSION_MODE" \
     "$flag" "$session" < /dev/null >> "$LOGS/job-wrapper.log" 2>&1 3<&- &
   sset "$t" pid "$!"
@@ -469,6 +500,7 @@ cleanup() { # <ticket>; removes the worktree and forgets the ticket, never disca
     fi
   fi
   check_transition "$t" removed
+  rm -rf "${DISPATCH_HOME:?}/push-guard/${t:?}"
   rm -f "${STATE:?}/${t:?}.state"
   log "$t: cleaned up"
 }

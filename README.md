@@ -7,7 +7,7 @@ The engine contains no project settings. Each project keeps a config file and a 
 
 ## Requirements
 
-- bash 3.2 or later (macOS or Linux), `git`, `jq`, `perl`, and `gh` logged in to the project's repository.
+- bash 3.2 or later (macOS or Linux), `git` 2.31 or later, `jq`, `perl`, and `gh` logged in to the project's repository.
 - `claude` logged in with a Claude subscription. The engine removes `ANTHROPIC_API_KEY` and the other
   API and cloud billing variables before it starts a session. It cannot see an `apiKeyHelper` or an `env`
   block in Claude settings files, so do not set API credentials there.
@@ -23,9 +23,10 @@ The engine contains no project settings. Each project keeps a config file and a 
 ./dispatch.sh /path/to/config.sh release ABC-12   # end the hold
 ```
 
-Only one dispatcher runs per `DISPATCH_HOME`. Stop it with `kill <loop pid>`, using the pid from `status`.
-Sessions keep running, and the next start collects their results. To stop one session for good, run
-`hold ABC-12` and then `pkill -P <ticket pid>`. Use `nohup` to keep the loop running after you log out.
+Only one dispatcher runs per `DISPATCH_HOME`. Stop it with `kill <loop pid>`, using the pid from `status`. Sessions
+keep running, and the next start collects their results. Restart it after you update the engine. To stop one
+session for good, run `hold ABC-12` and then `pkill -P <ticket pid>`. Use `nohup` to keep the loop running after
+you log out.
 
 ## Queue a ticket
 
@@ -54,6 +55,23 @@ or on `origin`, the ticket continues from it.
 
 `hold` works in every status. A running session continues, but the engine does not start or resume the ticket
 until `release`.
+
+## Pushes
+
+The engine sets the upstream and the push remote of each ticket branch to the branch of the same name on `origin`. In a
+session it also sets `push.default` to `simple`. A plain `git push` therefore ignores `branch.autoSetupMerge`,
+`push.default` and `remote.pushDefault` of the machine. Do not set `remote.origin.push`, which git uses first.
+
+In a session, a git hook refuses every push to `BASE_BRANCH` or to the default branch of the remote, and prints
+`dispatch: refused to push to <branch>`. This also applies to the clone in `REPO_DIR` and its other worktrees, but only
+in the session. Other repositories, such as test fixtures and submodules, are not affected. The project's own git
+hooks still run. A session without the hook does not start, and its attempt ends with exit code 98.
+
+The hook prevents mistakes. `git push --no-verify` skips it, so protect the branch on GitHub too. The hook works through
+`core.hooksPath`, so install the project's git hooks in the clone and not in a session. An installer that
+replaces `pre-push` in a session turns the refusal off for that ticket until its next launch. In a session,
+`git rev-parse --git-path hooks` prints the engine's directory, also inside a project hook. The hooks
+`post-index-change` and `reference-transaction` run only if the project had them at a launch.
 
 ## Resume and retry
 
@@ -114,6 +132,8 @@ session's job ends for any reason, `build-lock.sh` stops the command and release
   worktree, branch, session, began, exit_code and result. `state/ABC-12.exit` is an exit code that the loop has not
   collected yet. `state/ABC-12.held` marks a held ticket.
 - `logs/ABC-12-<attempt>.*` has the prompt, stream-json output and stderr of each session.
+- `push-guard/ABC-12/` has the git hooks and the git config for the ticket's sessions. Each launch restores them, and
+  `cleanup` removes them.
 - `dispatch.log` has launches, results and errors. Each start logs the checksum of `dispatch.sh`.
 
 ## Tests

@@ -18,6 +18,7 @@ setup() {
   export STUB="$T/stub" HOME="$T/home" PATH="$ROOT/tests/stubs:$PATH"
   export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com
   export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+  unset GIT_CONFIG_COUNT DISPATCH_GIT_CONFIG_COUNT DISPATCH_PUSH_GUARD
   mkdir -p "$STUB/release" "$HOME" "$T/d/tickets"
   printf '#!/bin/sh\necho "$@" >> "%s/notified"\n' "$T" > "$T/notify"
   chmod +x "$T/notify"
@@ -252,6 +253,7 @@ test_worktree_lifecycle() {
   eq "$(git -C "$T/repo" branch --list "$branch")" ""
   eq "$(git -C "$T/repo" worktree list | wc -l | tr -d ' ')" 1
   eq "$(dispatch status | grep -c ABC-1)" 0
+  [ ! -e "$T/d/push-guard/ABC-1" ] || fail "the push guard still exists"
 }
 test_cleanup_keeps_unpushed_commits_for_requeue() {
   queue 1
@@ -751,6 +753,204 @@ test_requeue_gives_all_resumes_again() {
   dispatch once; eventually started 3
   finish 1 0 ""; dispatch once; eventually started 4
   eq "$(state 1 status) $(state 1 resumes)" "running 1"
+}
+host_tracks_main() { # a host config with which a plain push of a branch cut from origin/main goes to main
+  git config --global branch.autoSetupMerge true
+  git config --global push.default upstream
+  git -C "$T/origin.git" symbolic-ref HEAD refs/heads/main
+}
+origin_ref() { git -C "$T/origin.git" rev-parse -q --verify "refs/heads/$1"; }
+session_git() { # <git arguments...>; runs git in the worktree of ABC-1 with the git config of its session
+  (
+    while IFS= read -r line; do export "${line?}"; done < "$STUB/calls/ABC-1/git-env"
+    git -C "$T/wt/abc-1" "$@"
+  )
+}
+refused() { # <branch> <git push arguments...>
+  local branch="$1" before
+  shift
+  before="$(origin_ref "$branch")"
+  if [ "${1:-}" = -c ]; then set -- "$1" "$2" push; else set -- push "$@"; fi
+  ! session_git "$@" 2> "$T/err" || fail "not refused: git $*"
+  has "$T/err" "dispatch: refused to push to $branch"
+  eq "$(origin_ref "$branch")" "$before"
+}
+test_ticket_branch_pushes_to_its_own_remote_branch() {
+  local branch="dispatch/abc-1-fix-the-thing-1" main
+  host_tracks_main
+  main="$(origin_ref main)"
+  queue 1
+  dispatch once; eventually started 1
+  git -C "$T/wt/abc-1" commit -q --allow-empty -m work
+  session_git push -q || fail "a plain push failed"
+  eq "$(origin_ref "$branch")" "$(git -C "$T/wt/abc-1" rev-parse HEAD)"
+  eq "$(origin_ref main)" "$main"
+  eq "$(git -C "$T/wt/abc-1" rev-parse --abbrev-ref '@{upstream}')" "origin/$branch"
+}
+test_reused_branch_stops_tracking_main() {
+  local branch="dispatch/abc-1-fix-the-thing-1"
+  host_tracks_main
+  git -C "$T/repo" branch -q "$branch" origin/main
+  eq "$(git -C "$T/repo" config "branch.$branch.merge")" refs/heads/main
+  queue 1
+  dispatch once; eventually started 1
+  eq "$(git -C "$T/repo" config "branch.$branch.merge")" "refs/heads/$branch"
+  # A worktree that an earlier version of the engine created.
+  git -C "$T/repo" branch -q --set-upstream-to=origin/main "$branch"
+  finish 1 0 ""; dispatch once; eventually started 2
+  eq "$(git -C "$T/repo" config "branch.$branch.merge")" "refs/heads/$branch"
+}
+test_push_to_the_default_branch_is_refused() {
+  host_tracks_main
+  queue 1
+  dispatch once; eventually started 1
+  git -C "$T/wt/abc-1" commit -q --allow-empty -m "a message: to main"
+  refused main origin HEAD:main
+  refused main origin HEAD:refs/heads/main
+  refused main "$T/origin.git" HEAD:main
+  refused main origin 'HEAD^{/a message}:main'
+  refused main --force origin HEAD HEAD:main
+  refused main origin :main
+  eq "$(origin_ref dispatch/abc-1-fix-the-thing-1)" ""
+  # Even if the session makes its branch track main.
+  git -C "$T/wt/abc-1" branch -q --set-upstream-to=origin/main
+  refused main -c push.default=upstream
+  session_git push -q origin HEAD:refs/heads/feature/main HEAD:refs/tags/main || fail "refused another ref named main"
+}
+test_push_is_refused_if_the_default_branch_is_unknown() {
+  local ref="refs/heads/dispatch/abc-1-fix-the-thing-1"
+  queue 1
+  dispatch once; eventually started 1
+  (
+    while IFS= read -r line; do export "${line?}"; done < "$STUB/calls/ABC-1/git-env"
+    cd "$T/wt/abc-1" || exit 0
+    echo "HEAD $SHA $ref $SHA" | "$T/d/push-guard/ABC-1/hooks/pre-push" origin "$T/missing.git" 2> "$T/err"
+  ) && fail "not refused"
+  has "$T/err" "dispatch: refused to push to origin: could not read its default branch"
+}
+test_push_to_base_and_default_branch_is_refused() {
+  host_tracks_main
+  git -C "$T/repo" push -q origin main:develop
+  config BASE_BRANCH=develop
+  queue 1
+  dispatch once; eventually started 1
+  git -C "$T/wt/abc-1" commit -q --allow-empty -m work
+  refused develop origin HEAD:develop
+  refused main origin HEAD:main
+}
+test_push_guard_keeps_the_hooks_of_the_project() {
+  local hooks="$T/repo/.git/hooks"
+  mkdir -p "$hooks"
+  printf '#!/bin/sh\necho "$@" > "%s/pushed"\ncat >> "%s/pushed"\n[ ! -e "%s/deny" ]\n' "$T" "$T" "$T" > "$hooks/pre-push"
+  printf '#!/bin/sh\necho hooked >> "$1"\n' > "$hooks/commit-msg"
+  chmod +x "$hooks/pre-push" "$hooks/commit-msg"
+  queue 1
+  dispatch once; eventually started 1
+  session_git commit -q --allow-empty -m work
+  eq "$(git -C "$T/wt/abc-1" log -1 --format=%s)" "work hooked"
+  touch "$T/deny"
+  ! session_git push -q origin HEAD 2>/dev/null || fail "ignored the project's pre-push hook"
+  rm "$T/deny"
+  session_git push -q origin HEAD || fail "the push failed"
+  has "$T/pushed" "origin $T/origin.git"
+  has "$T/pushed" "refs/heads/dispatch/abc-1-fix-the-thing-1"
+  # A relative path, as hook managers set it.
+  git -C "$T/repo" config core.hooksPath .hooks
+  mkdir "$T/wt/abc-1/.hooks"
+  printf '#!/bin/sh\necho relative >> "$1"\n' > "$T/wt/abc-1/.hooks/commit-msg"
+  chmod +x "$T/wt/abc-1/.hooks/commit-msg"
+  session_git commit -q --allow-empty -m work
+  eq "$(git -C "$T/wt/abc-1" log -1 --format=%s)" "work relative"
+  # Installed only for a project that has it.
+  [ ! -e "$T/d/push-guard/ABC-1/hooks/reference-transaction" ] || fail "a slow hook that the project lacks"
+  printf '#!/bin/sh\ntouch "%s/transaction"\n' "$T" > "$T/wt/abc-1/.hooks/reference-transaction"
+  chmod +x "$T/wt/abc-1/.hooks/reference-transaction"
+  finish 1 0 ""; dispatch once; eventually started 2
+  session_git commit -q --allow-empty -m work
+  [ -f "$T/transaction" ] || fail "the project's reference-transaction hook did not run"
+}
+test_push_guard_covers_the_whole_ticket_repository_only() {
+  mv "$T/repo" "$T/re[p]o*"
+  config "REPO_DIR='$T/re[p]o*'"
+  host_tracks_main
+  queue 1
+  dispatch once; eventually started 1
+  git clone -q "$T/origin.git" "$T/other" 2>/dev/null
+  git -C "$T/other" checkout -q -B main origin/main
+  git -C "$T/other" commit -q --allow-empty -m "a test fixture"
+  git -C "$T/wt/abc-1" commit -q --allow-empty -m work
+  refused main origin HEAD:main
+  git -C "$T/re[p]o*" commit -q --allow-empty -m "in the clone itself"
+  ! session_git -C "$T/re[p]o*" push -q origin main 2> "$T/err" || fail "not refused in the clone itself"
+  has "$T/err" "dispatch: refused to push to main"
+  git -C "$T/wt/abc-1" -c protocol.file.allow=always submodule --quiet add "$T/origin.git" sub
+  git -C "$T/wt/abc-1/sub" commit -q --allow-empty -m "in a submodule"
+  session_git -C "$T/wt/abc-1/sub" push -q origin HEAD:main || fail "refused a push from a submodule"
+  git -C "$T/other" pull -q --rebase
+  session_git -C "$T/other" push -q origin main || fail "refused a push from another repository"
+}
+test_session_does_not_start_without_the_push_guard() {
+  config MAX_RESUMES=0
+  queue 1
+  ln -s /nonexistent "$T/d/push-guard"
+  dispatch once
+  eventually test -f "$T/d/state/ABC-1.exit"
+  dispatch once
+  eq "$(state 1 status) $(state 1 exit_code)" "stuck 98"
+  has "$T/d/logs/ABC-1-1.stderr" "the push guard is not active"
+  rm "$T/d/push-guard"
+  # A setting with a higher priority turns the guard off.
+  echo 1 >> "$T/d/queue.txt"
+  GIT_CONFIG_PARAMETERS="'core.hooksPath=/nonexistent'" dispatch once
+  eventually test -f "$T/d/state/ABC-1.exit"
+  dispatch once
+  eq "$(state 1 attempt) $(state 1 status) $(state 1 exit_code)" "2 stuck 98"
+  ! started 1 || fail "started a session"
+}
+test_push_guard_is_repaired_at_the_next_launch() {
+  host_tracks_main
+  queue 1
+  dispatch once; eventually started 1
+  git -C "$T/wt/abc-1" commit -q --allow-empty -m work
+  echo '#!/bin/sh' > "$T/d/push-guard/ABC-1/hooks/pre-push"
+  finish 1 0 ""; dispatch once; eventually started 2
+  refused main origin HEAD:main
+  chmod -x "$T/d/push-guard/ABC-1/hooks/pre-push"
+  finish 1 0 ""; dispatch once; eventually started 3
+  refused main origin HEAD:main
+}
+test_dispatcher_in_a_session_has_a_working_push_guard() {
+  host_tracks_main
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=outer
+  queue 1
+  dispatch once; eventually started 1
+  while IFS= read -r line; do export "${line?}"; done < "$STUB/calls/ABC-1/git-env"
+  finish 1 0 ""; dispatch once; eventually started 2
+  eq "$(session_git config user.name) $(sed -n 's/^GIT_CONFIG_COUNT=//p' "$STUB/calls/ABC-1/git-env")" "outer 3"
+  # A hook that calls itself never returns.
+  session_git commit -q --allow-empty -m work &
+  eventually gone "$!"
+  eq "$(git -C "$T/wt/abc-1" log -1 --format=%s)" work
+  refused main origin HEAD:main
+}
+test_plain_push_ignores_the_push_settings_of_the_host() {
+  local setting branch="dispatch/abc-1-fix-the-thing-1"
+  git config --global remote.pushDefault fork
+  git init -q --bare "$T/fork.git"
+  git -C "$T/repo" remote add fork "$T/fork.git"
+  queue 1
+  dispatch once; eventually started 1
+  for setting in nothing matching upstream current simple; do
+    git config --global push.default "$setting"
+    git -C "$T/wt/abc-1" commit -q --allow-empty -m "$setting"
+    session_git push -q || fail "a plain push failed with push.default=$setting"
+    eq "$(origin_ref "$branch")" "$(git -C "$T/wt/abc-1" rev-parse HEAD)"
+  done
+}
+test_loop_of_an_older_engine_does_not_start_a_session() {
+  ! "$BASH" "$ROOT/job.sh" ABC-1 "$T/repo" "$T/log" "$T/exit" opus x --session-id x || fail "job.sh succeeded"
+  eq "$(cat "$T/exit")" 98
+  has "$T/log.stderr" "Restart the dispatcher"
 }
 
 echo "bash $BASH_VERSION"

@@ -72,6 +72,8 @@ flowchart TD
 - **Hold and blockers.** Neither is a status. They only stop the engine from starting or resuming a ticket, until
   `release` or until the blocker is `done` or merged. A running session continues.
 - **Local gate.** The engine puts `GATES` in the prompt, and the session runs it. The engine does not check it.
+- **Push.** The session pushes the ticket branch to the branch of the same name on `origin`. A git hook refuses a
+  push to the base branch or the default branch.
 
 ## Keep it in sync
 
