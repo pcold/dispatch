@@ -423,6 +423,7 @@ unchanged_for() { # <ticket> <key> <value> <now> <seconds>; true if <value> has 
   [ "$(($4 - since))" -ge "$5" ]
 }
 stop_reason() { # <ticket>; prints why its session must be stopped, or nothing. The first call starts the timers.
+  # State keys: budget is for JOB_BUDGET, progress (the log size) for STALL_TIMEOUT, commit for PROGRESS_TIMEOUT.
   local t="$1" now size head
   # A clock that stops while the machine sleeps, so that waking up does not look like a stall.
   now="$(perl -MTime::HiRes=clock_gettime -e 'print int(clock_gettime($^O eq "darwin" ? 8 : 1))')"
@@ -433,7 +434,7 @@ stop_reason() { # <ticket>; prints why its session must be stopped, or nothing. 
   if unchanged_for "$t" budget "$(sget "$t" attempt)" "$now" "$JOB_BUDGET"; then
     echo "over budget of $JOB_BUDGET seconds"
   elif unchanged_for "$t" progress "${size:-0}" "$now" "$STALL_TIMEOUT"; then
-    echo "no progress for $STALL_TIMEOUT seconds"
+    echo "no output for $STALL_TIMEOUT seconds"
   # If git cannot read the branch, that is neither a commit nor a stall.
   elif [ -n "$head" ] && unchanged_for "$t" commit "$head" "$now" "$PROGRESS_TIMEOUT"; then
     echo "no commits for $PROGRESS_TIMEOUT seconds"

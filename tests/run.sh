@@ -406,7 +406,7 @@ test_stalled_session_is_killed_and_resumed() {
   dispatch once; clock 250; dispatch once
   eq "$(state 1 status)" stuck
   eventually test -s "$T/notified"
-  eq "$(cat "$T/notified")" "stuck ABC-1 no progress for 100 seconds, after 1 resumes"
+  eq "$(cat "$T/notified")" "stuck ABC-1 no output for 100 seconds, after 1 resumes"
 }
 talk() { echo '{}' >> "$(state 1 log)"; } # the session of ABC-1 writes output
 test_session_over_its_budget_is_killed_and_resumed() {
