@@ -5,7 +5,8 @@
 # Fails while $STUB/gh-down exists. $STUB/search-down makes only a search fail, after its output.
 # "pr ready" records the change in $STUB/flips and in the files, and fails while $STUB/flip-down exists. "api graphql"
 # answers from $STUB/pr.json, which tests/run.sh writes, with one thread on each page, or only the first page
-# without --paginate and a cursor. It fails without that file.
+# without --paginate and a cursor. A thread is an object, or true or false for an ordinary one that is resolved or not.
+# It fails without that file.
 # shellcheck disable=SC2016
 [ ! -f "$STUB/gh-down" ] || exit 1
 case "$1 $2" in
@@ -25,11 +26,12 @@ case "$1 $2" in
     all=false
     case "$*" in *--paginate*'after: $endCursor'*'pageInfo { hasNextPage endCursor }'*) all=true ;; esac
     exec jq --argjson all "$all" '. as $pr |
-      ((if .threads == [] then [[]] else [.threads[] | [{isResolved: .}]] end) | if $all then . else .[:1] end)[] as $page |
+      ((if .threads == [] then [[]] else [.threads[] | [if type == "object" then . else {isResolved: ., first: {nodes: [{}]}} end]] end) | if $all then . else .[:1] end)[] as $page |
       {data: {repository: {pullRequest: ($pr | {state, isDraft, headRefName, headRefOid, isCrossRepository, mergeStateStatus, mergeable} + {
         commits: {nodes: [{commit: {oid: $pr.oid, statusCheckRollup: (if $pr.checks == null then null else
           {contexts: {totalCount: ($pr.total // ($pr.checks | length)), nodes: $pr.checks}} end)}}]}}
-        + {reviewThreads: {nodes: $page}})}}}' "$STUB/pr.json" ;;
+        + {comments: {totalCount: ($pr.comment_total // ($pr.comments | length)), nodes: ($pr.comments // [])}}
+        + {fixes: {nodes: [($pr.commits // [])[] | {commit: .}]}, reviewThreads: {nodes: $page}})}}}' "$STUB/pr.json" ;;
 esac
 file=prs.json filter=.
 case "$*" in
