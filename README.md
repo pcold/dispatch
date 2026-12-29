@@ -8,7 +8,7 @@ The engine contains no project settings. Each project keeps a config file and a 
 ## Requirements
 
 - bash 3.2 or later (macOS or Linux), `git` 2.31 or later, `jq`, `perl`, and `gh` logged in to the project's repository.
-- The [skill that sessions start in](#mode), unless you turn it off.
+- The [skill that sessions start in](#mode). The engine does not ship it.
 - `claude` logged in with a Claude subscription. The engine removes `ANTHROPIC_API_KEY` and the other
   API and cloud billing variables before it starts a session. It cannot see an `apiKeyHelper` or an `env`
   block in Claude settings files, so do not set API credentials there.
@@ -187,6 +187,9 @@ Claude would run a session without a skill that it does not have. `run` and `onc
 for its commands first, and stop with a message if the skill is missing. They also stop if `claude` gives no list of
 commands within 60 seconds, and `dispatch.log` then has its error output. The check takes a few seconds and uses no
 tokens.
+
+The default skill is in the `pstack` plugin of [cursor/plugins](https://github.com/cursor/plugins). Without it, set
+`MODE` to a skill of your own or to `""`.
 
 It is best to install the skill for the user. A skill of the project must be on `origin/<BASE_BRANCH>`, because new
 worktrees start from there. The check sees the files that are checked out in `REPO_DIR`, so it does not notice a skill
