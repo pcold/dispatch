@@ -141,6 +141,7 @@ checks it. The check passes if all of this is true:
   matrix different names.
 - Each check in `REVIEW_CHECKS` succeeded at the head. Leave it unset if the repository has no AI review.
 - No [finding of the AI review](#review-findings) that blocks is open, and no other review thread is unresolved.
+- If the ticket has [local reviews](#local-review), one of them found no DEFECT in this head.
 - `FINDINGS_GATE`, if it is set, exits with 0.
 - GitHub reports that there is no merge conflict.
 
