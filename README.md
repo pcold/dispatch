@@ -79,8 +79,13 @@ replaces `pre-push` in a session turns the refusal off for that ticket until its
 - A session that reports a rule block is not resumed or retried. See [Parked tickets](#parked-tickets).
 - A session that exits or crashes without a result is resumed in the same worktree, up to `MAX_RESUMES` times.
   After that the ticket is `stuck`.
-- A session whose output has not grown for `STALL_TIMEOUT` seconds is stopped and resumed in the same way. Time
-  that the machine sleeps does not count. Set the timeout above your longest silent build or wait.
+- The engine stops a session in these cases, and resumes it in the same way:
+  - Its output has not grown for `STALL_TIMEOUT` seconds. Set this above your longest silent build or wait.
+  - The ticket's local branch has not changed for `PROGRESS_TIMEOUT` seconds, even if the output grows. Set this above
+    the longest time that a session needs without a commit, including its waits for CI and reviews.
+  - The attempt has run for `JOB_BUDGET` seconds, even if it makes commits.
+- These timers start again with each attempt. Time that the machine sleeps does not count. The loop checks them once
+  per pass, also for sessions that ran while the loop was stopped.
 - If Claude never started the session or no longer has it, the next attempt starts a new one. A missing worktree is created again
   from the ticket's branch.
 - To retry a `stuck` ticket, for example after you fix a CI secret, add it to the queue again or restart `run`.
@@ -144,6 +149,9 @@ Start from [example/config.sh](example/config.sh).
 | `BUILD_LOCK` | unset | Lock file for heavy builds. Projects on one machine can share it. |
 | `LOOP_SLEEP` | `30` | Seconds between passes. |
 | `STALL_TIMEOUT` | `1800` | Seconds without new session output before the session is stopped and resumed. |
+| `PROGRESS_TIMEOUT` | `2400` | Seconds without a new commit on the ticket's branch before the session is stopped and resumed. |
+| `JOB_BUDGET` | `3600` | Seconds that one session attempt may run before it is stopped and resumed. |
+| `MAX_TURNS` | unset | Passed to `claude` as `--max-turns`. A session that reaches it ends without a result, so it is resumed. |
 | `MAX_RESUMES` | `2` | How often a ticket is resumed on its own before it is `stuck`. `0` turns this off, but not the retries by a restart or the queue. |
 | `NOTIFY_CMD` | unset | Executable to run when a ticket becomes `stuck`. |
 
@@ -156,8 +164,8 @@ session's job ends for any reason, `build-lock.sh` stops the command and release
 
 ## Files in `DISPATCH_HOME`
 
-- `state/ABC-12.state` has one `key=value` line each for status, reason, attempt, resumes, pid, log, progress,
-  worktree, branch, session, began, exit_code and result. `state/ABC-12.exit` is an exit code that the loop has not
+- `state/ABC-12.state` has one `key=value` line each for status, reason, attempt, resumes, pid, log, budget,
+  progress, commit, worktree, branch, session, began, exit_code and result. `state/ABC-12.exit` is an exit code that the loop has not
   collected yet. `state/ABC-12.held` marks a held ticket.
 - `logs/ABC-12-<attempt>.*` has the prompt, stream-json output and stderr of each session.
 - `push-guard/ABC-12/` has the git hooks and the git config for the ticket's sessions. Each launch restores them, and

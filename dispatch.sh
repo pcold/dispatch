@@ -16,7 +16,7 @@ load_config() { # <file>
   # Clear the keys first so that only the config file can set them.
   unset LINEAR_TEAM GH_REPO REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE GATES \
     BASE_BRANCH BRANCH_PREFIX MAX_JOBS MODEL PERMISSION_MODE BUILD_LOCK LOOP_SLEEP \
-    STALL_TIMEOUT MAX_RESUMES NOTIFY_CMD
+    STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT MAX_TURNS MAX_RESUMES NOTIFY_CMD
   [ -f "$1" ] || die "config file not found: $1"
   CONFIG_DIR="$(cd "$(dirname "$1")" && pwd)"
   # shellcheck source=/dev/null
@@ -28,10 +28,11 @@ load_config() { # <file>
   : "${BASE_BRANCH:=main}" "${BRANCH_PREFIX:=dispatch}" "${MAX_JOBS:=1}" "${MODEL:=opus}"
   : "${PERMISSION_MODE:=bypassPermissions}" "${BUILD_LOCK:=}" "${LOOP_SLEEP:=30}"
   : "${STALL_TIMEOUT:=1800}" "${MAX_RESUMES:=2}" "${NOTIFY_CMD:=}"
+  : "${JOB_BUDGET:=3600}" "${PROGRESS_TIMEOUT:=2400}" "${MAX_TURNS:=}"
   for key in REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE BUILD_LOCK NOTIFY_CMD; do
     case "${!key}" in /* | '') ;; *) die "config: $key must be an absolute path" ;; esac
   done
-  for key in MAX_JOBS LOOP_SLEEP STALL_TIMEOUT; do
+  for key in MAX_JOBS LOOP_SLEEP STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT ${MAX_TURNS:+MAX_TURNS}; do
     [[ "${!key}" =~ ^[1-9][0-9]*$ ]] || die "config: $key must be a positive integer"
   done
   [[ "$MAX_RESUMES" =~ ^[0-9]+$ ]] || die "config: MAX_RESUMES must be a number"
@@ -354,14 +355,17 @@ launch() { # <ticket>
   sset "$t" attempt "$n"
   sset "$t" log "$base.jsonl"
   sset "$t" pid ""
+  sset "$t" budget ""
   sset "$t" progress ""
+  sset "$t" commit ""
+  stop_reason "$t" > /dev/null
   sset "$t" reason ""
   set_status "$t" running
   # nohup and /dev/null: the job outlives the loop and never shares its stdin.
   DISPATCH_ENGINE="$ENGINE" BUILD_LOCK="$BUILD_LOCK" DISPATCH_BASE_BRANCH="$BASE_BRANCH" \
     DISPATCH_PUSH_GUARD="$DISPATCH_HOME/push-guard/$t" nohup "$BASH" "$ENGINE/job.sh" "$t" \
     "$(sget "$t" worktree)" "$base" "$STATE/$t.exit" "$MODEL" "$PERMISSION_MODE" \
-    "$flag" "$session" < /dev/null >> "$LOGS/job-wrapper.log" 2>&1 3<&- &
+    "$flag" "$session" "$MAX_TURNS" < /dev/null >> "$LOGS/job-wrapper.log" 2>&1 3<&- &
   sset "$t" pid "$!"
   log "$t: launched attempt $n, pid $!, $flag $session"
 }
@@ -407,20 +411,33 @@ finish_job() { # <ticket> [why the engine stopped it]
   fi
   rm -f "${STATE:?}/${t:?}.exit"
 }
-is_stalled() { # <ticket>; true if its log has not grown for STALL_TIMEOUT seconds
-  local now size last_size last_change
-  # A clock that stops while the machine sleeps, so that waking up does not look like a stall.
-  now="$(perl -MTime::HiRes=clock_gettime -e 'print int(clock_gettime($^O eq "darwin" ? 8 : 1))')"
-  [ -n "$now" ] || return 1
-  size="$(wc -c 2>/dev/null < "$(sget "$1" log)" | tr -d ' ')"
-  size="${size:-0}"
-  read -r last_size last_change <<< "$(sget "$1" progress)"
+unchanged_for() { # <ticket> <key> <value> <now> <seconds>; true if <value> has been the same for that long
+  local last since
+  # The state holds the last value and the time at which it was first seen.
+  read -r last since <<< "$(sget "$1" "$2")"
   # The clock restarts at zero when the machine does.
-  if [ "$size" != "$last_size" ] || [ "$now" -lt "$last_change" ]; then
-    sset "$1" progress "$size $now"
+  if [ "$3" != "$last" ] || [ "$4" -lt "$since" ]; then
+    sset "$1" "$2" "$3 $4"
     return 1
   fi
-  [ "$((now - last_change))" -ge "$STALL_TIMEOUT" ]
+  [ "$(($4 - since))" -ge "$5" ]
+}
+stop_reason() { # <ticket>; prints why its session must be stopped, or nothing. The first call starts the timers.
+  local t="$1" now size head
+  # A clock that stops while the machine sleeps, so that waking up does not look like a stall.
+  now="$(perl -MTime::HiRes=clock_gettime -e 'print int(clock_gettime($^O eq "darwin" ? 8 : 1))')"
+  [ -n "$now" ] || return 0
+  size="$(wc -c 2>/dev/null < "$(sget "$t" log)" | tr -d ' ')"
+  # The ticket's branch and not HEAD, because a checkout is not progress.
+  head="$(git -C "$REPO_DIR" rev-parse -q --verify "refs/heads/$(sget "$t" branch)" 2>/dev/null)"
+  if unchanged_for "$t" budget "$(sget "$t" attempt)" "$now" "$JOB_BUDGET"; then
+    echo "over budget of $JOB_BUDGET seconds"
+  elif unchanged_for "$t" progress "${size:-0}" "$now" "$STALL_TIMEOUT"; then
+    echo "no progress for $STALL_TIMEOUT seconds"
+  # If git cannot read the branch, that is neither a commit nor a stall.
+  elif [ -n "$head" ] && unchanged_for "$t" commit "$head" "$now" "$PROGRESS_TIMEOUT"; then
+    echo "no commits for $PROGRESS_TIMEOUT seconds"
+  fi
 }
 reap() {
   local t why job session
@@ -437,8 +454,8 @@ reap() {
         process_matches "$job" "job.sh $t " || job=""
       fi
       if [ -n "$job" ]; then
-        is_stalled "$t" || continue
-        why="no progress for $STALL_TIMEOUT seconds"
+        why="$(stop_reason "$t")"
+        [ -n "$why" ] || continue
         log "$t: stopping the session: $why"
       fi
       # The session can outlive job.sh. It must not run next to the one that replaces it.

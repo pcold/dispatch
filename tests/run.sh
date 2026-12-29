@@ -348,7 +348,7 @@ test_jobs_survive_a_loop_restart() {
   stop_loop
 }
 test_config_is_validated() {
-  local key
+  local key value
   for key in LINEAR_TEAM GH_REPO REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE GATES; do
     grep -v "^$key=" "$T/config.sh" > "$T/partial.sh"
     ! env "$key=/ambient" "$BASH" "$ROOT/dispatch.sh" "$T/partial.sh" status 2> "$T/err" || fail "$key not required"
@@ -356,6 +356,16 @@ test_config_is_validated() {
   done
   config MAX_JOBS=0
   ! dispatch status 2> "$T/err" || fail "accepted MAX_JOBS=0"
+  config MAX_JOBS=1
+  for key in JOB_BUDGET PROGRESS_TIMEOUT MAX_TURNS; do
+    for value in 0 1h; do
+      config "$key=$value"
+      ! dispatch status 2> "$T/err" || fail "accepted $key=$value"
+      has "$T/err" "$key must be a positive integer"
+    done
+    config "$key=5"
+    dispatch status > /dev/null || fail "refused $key=5"
+  done
 }
 test_build_lock() {
   local lock="$ROOT/build-lock.sh" i
@@ -397,6 +407,87 @@ test_stalled_session_is_killed_and_resumed() {
   eq "$(state 1 status)" stuck
   eventually test -s "$T/notified"
   eq "$(cat "$T/notified")" "stuck ABC-1 no progress for 100 seconds, after 1 resumes"
+}
+talk() { echo '{}' >> "$(state 1 log)"; } # the session of ABC-1 writes output
+test_session_over_its_budget_is_killed_and_resumed() {
+  local first
+  config JOB_BUDGET=100 STALL_TIMEOUT=60 MAX_RESUMES=1
+  queue 1
+  clock 5000; dispatch once; eventually started 1; eventually test -s "$(state 1 log)"
+  first="$(claude_pid 1)"
+  clock 5050; talk; dispatch once
+  # Commits do not extend the budget.
+  git -C "$T/wt/abc-1" commit -q --allow-empty -m work
+  clock 5099; talk; dispatch once
+  started 1 || fail "stopped a session within its budget"
+  clock 5100; talk; dispatch once; eventually started 2
+  gone "$first" || fail "the session over budget is still running"
+  has "$STUB/calls/ABC-1/args" --resume
+  has "$T/d/dispatch.log" "ABC-1: will resume: over budget of 100 seconds"
+  eq "$(state 1 status) $(state 1 resumes)" "running 1"
+  eventually test -s "$(state 1 log)"
+  clock 5150; talk; dispatch once
+  clock 5199; talk; dispatch once
+  eq "$(state 1 status)" running
+  clock 5200; talk; dispatch once
+  eq "$(state 1 status)" stuck
+  eventually test -s "$T/notified"
+  eq "$(cat "$T/notified")" "stuck ABC-1 over budget of 100 seconds, after 1 resumes"
+}
+test_session_without_commits_is_killed_and_resumed() {
+  local first
+  config PROGRESS_TIMEOUT=100 STALL_TIMEOUT=60
+  queue 1
+  clock 5000; dispatch once; eventually started 1; eventually test -s "$(state 1 log)"
+  first="$(claude_pid 1)"
+  clock 5050; talk; dispatch once
+  clock 5099; talk; git -C "$T/wt/abc-1" commit -q --allow-empty -m work; dispatch once
+  clock 5150; talk; dispatch once
+  # Neither a checkout nor a branch that git cannot read is a commit.
+  git -C "$T/wt/abc-1" checkout -q --detach origin/main
+  mv "$T/repo/.git/refs/heads/dispatch" "$T/away"; dispatch once
+  mv "$T/away" "$T/repo/.git/refs/heads/dispatch"
+  clock 5198; talk; dispatch once
+  started 1 || fail "a commit did not reset the clock"
+  clock 5199; talk; dispatch once; eventually started 2
+  gone "$first" || fail "the session without commits is still running"
+  has "$STUB/calls/ABC-1/args" --resume
+  has "$T/d/dispatch.log" "ABC-1: will resume: no commits for 100 seconds"
+  # The branch is the same, but the new attempt has its full time.
+  eventually test -s "$(state 1 log)"
+  clock 5250; talk; dispatch once
+  clock 5298; talk; dispatch once
+  eq "$(state 1 status) $(state 1 resumes) $(state 1 attempt)" "running 1 2"
+}
+test_sleep_does_not_count() {
+  # The stub clock stands still, as the real one does while the machine sleeps, and the time of day goes on.
+  config JOB_BUDGET=1 PROGRESS_TIMEOUT=1 STALL_TIMEOUT=1
+  queue 1
+  dispatch once; eventually started 1; eventually test -s "$(state 1 log)"
+  dispatch once; sleep 2.1; dispatch once
+  eq "$(state 1 status) $(state 1 attempt) $(state 1 resumes)" "running 1 "
+}
+test_parked_result_over_budget_is_not_resumed() {
+  local loop
+  config JOB_BUDGET=100
+  queue 1
+  dispatch once; eventually started 1; eventually test -s "$(state 1 log)"
+  echo '{"type":"result","result":"DISPATCH_RESULT: parked review-cap"}' >> "$(state 1 log)"
+  clock 1100; dispatch once
+  start_loop; sleep 1.2; stop_loop
+  eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
+  started 1 || fail "launched a parked ticket"
+}
+test_max_turns() {
+  export MAX_TURNS=9
+  queue 1
+  dispatch once; eventually started 1
+  ! grep -qxF -e --max-turns "$STUB/calls/ABC-1/args" || fail "passed --max-turns without a setting"
+  finish 1
+  config MAX_TURNS=42
+  queue 2
+  dispatch once; eventually started 2
+  eq "$(grep -A 1 -xF -e --max-turns "$STUB/calls/ABC-2/args" | tr '\n' ' ')" "--max-turns 42 "
 }
 second_dispatcher() { # starts its own ABC-1 and prints the pid of that job
   sed -e "s|$T/d\"|$T/d2\"|" -e "s|$T/wt|$T/wt2|" "$T/config.sh" > "$T/config2.sh"
