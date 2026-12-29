@@ -39,7 +39,7 @@ flowchart TD
   running -->|git push| local_review
   local_review -->|none, the push goes on| running
   local_review -->|DEFECT, the push is refused| running
-  local_review -->|third refusal in a row| parked
+  local_review -->|DEFECT in the third commit in a row| parked
   waiting -->|resume| running
   waiting -->|merge detected| merged
   waiting -->|cannot start| stuck
@@ -108,8 +108,8 @@ flowchart TD
 - **Push.** The session pushes the ticket branch to the branch of the same name on `origin`. A git hook refuses a
   push to the base branch or the default branch.
 - **Local review.** If the project sets `LOCAL_REVIEW`, the same hook runs the review of the CI on the pushed commit, and
-  refuses the push if it finds a DEFECT. The status stays `running`. After the third refusal in a row, the engine parks the
-  ticket when its session ends. [Local review](../README.md#local-review) has the rules.
+  refuses the push if it finds a DEFECT. The status stays `running`. After the third reviewed commit in a row with a DEFECT,
+  the engine parks the ticket when its session ends. [Local review](../README.md#local-review) has the rules.
 
 ## Keep it in sync
 

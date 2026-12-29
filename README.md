@@ -105,13 +105,13 @@ the subscription, also if the CI pays for its own with API credits.
 
 - With a DEFECT, the push is refused, and the session gets all findings. It fixes them and pushes again. Other findings are
   printed too, but do not stop the push.
-- The third refusal in a row parks the ticket as `review-cap`. The engine does so when the session ends, whatever it
+- The third reviewed commit in a row with a DEFECT parks the ticket as `review-cap`. The engine does so when the session ends, whatever it
   reports, and `dispatch.log` has the places of the DEFECTs. A push that passes gives the ticket its 2 fix rounds again.
 - If a DEFECT is wrong, the session says so in a commit message. The review reads the commits, and also the title and the
   description of the open pull request.
 - A review that does not finish refuses the push too, but is not a round. This happens if GitHub or Claude does not answer,
-  or if the hook cannot read an input of the workflow. It reads plain and quoted text and `|` blocks, but no expressions
-  such as `${{ vars.MODEL }}`.
+  or if the hook cannot read the workflow. As inputs it reads plain and quoted text on one line and `|` blocks, but no
+  expressions such as `${{ vars.MODEL }}`.
 - Each commit is reviewed once. If a push fails after its review, for example because an SSH connection was closed
   meanwhile, the next push of the same commit needs no new review.
 - A review can take as long as `timeout-minutes` of the workflow, by default 25 minutes, without any output of the session.

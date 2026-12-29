@@ -12,46 +12,53 @@ const { composeSummary, nitsBlockFrom, prepareFindings, reviewOptions, reviewPro
 const { highRiskReasons, riskRulesFrom } = await load('risk.ts');
 const { required, withInputs } = await load('signIn.ts');
 
-/** The YAML mapping below the line that matches `start`, as the lines of each value. Node cannot read YAML itself. */
-function mapping(lines, start) {
-  const from = lines.findIndex((line) => start.test(line)) + 1;
-  assert(from > 0 && lines[from], `found no ${start}`);
-  const indent = lines[from].search(/\S/);
+// Node cannot read YAML. These functions read the forms that the two files use, and fail on every other one, because a
+// skipped input could make this another review than that of the CI.
+
+/** The entries of a block mapping, each with the lines of its value. */
+function mapping(lines) {
+  const indent = lines.find((line) => /^\s*[^\s#]/.test(line))?.search(/\S/) ?? 0;
   const values = {};
   let name;
-  for (const line of lines.slice(from)) {
+  for (const line of lines) {
     const depth = line.search(/\S/);
-    if (depth !== -1 && depth < indent) break;
-    if (depth !== indent) values[name]?.push(line);
-    else if (line[depth] !== '#') {
-      const [, key, value] = /^ *([\w-]+): *(.*)$/.exec(line) ?? assert.fail(`cannot read: ${line}`);
-      values[(name = key)] = [value];
+    if (depth === -1 || depth > indent) values[name]?.push(line);
+    else if (line[depth] === '#') continue;
+    else if (depth < indent) break;
+    else {
+      const [, , key, value] = /^ *(['"]?)([\w-]+)\1:(?: +(.*))?$/.exec(line) ?? assert.fail(`cannot read: ${line}`);
+      values[(name = key)] = [value ?? ''];
     }
   }
   return values;
 }
 
+function below([first, ...rest]) {
+  assert(/^(#.*)?$/.test(first), `cannot read: ${first}`);
+  return mapping(rest);
+}
+
 function scalar([first, ...rest]) {
+  assert(![first, ...rest].join().includes('${{'), `cannot read an expression: ${first}`);
   if (/^\|-?$/.test(first)) {
     const indent = rest.find((line) => line.trim())?.search(/\S/) ?? 0;
     return rest.map((line) => line.slice(indent)).join('\n').trimEnd();
   }
-  // Fails on every other form, such as an expression, because a guess could review with other inputs than CI.
-  const plainOrQuoted = /^(?:(['"])([^'"\\]*)\1|((?!.*\$\{\{)[^'"|>&*{[#][^#]*?)?)(?: +#.*)?$/;
-  const [, , quoted, plain] = plainOrQuoted.exec(first) ?? assert.fail(`cannot read: ${first}`);
+  assert(rest.every((line) => /^\s*(#.*)?$/.test(line)), `cannot read a value of several lines: ${first}`);
+  const [, , quoted, plain] =
+    /^(?:(['"])([^'"\\]*)\1|([^'"|>&*{[#][^#]*?)?)(?: *#.*)?$/.exec(first) ?? assert.fail(`cannot read: ${first}`);
   return quoted ?? plain ?? '';
 }
 
-const linesOf = (file) => readFileSync(file, 'utf8').split('\n');
-const inputs = mapping(linesOf(`${action}/claude-review/action.yml`), /^inputs:$/);
+const fileMapping = (file) => mapping(readFileSync(file, 'utf8').split(/\r?\n/));
+const inputs = below(fileMapping(`${action}/claude-review/action.yml`).inputs);
 const defaults = Object.entries(inputs).map(([name, value]) => {
-  const inline = /^\{.*?\bdefault: ('[^']*'|[^,}]*)/.exec(value[0]);
-  const lines = inline ? [inline[1].trim()] : value[0] ? undefined : mapping(value, /^$/).default;
-  return [name, lines ? scalar(lines) : ''];
+  const inline = /^\{(?:.*?\bdefault: *('[^']*'|[^,}]*))?/.exec(value[0]);
+  return [name, scalar(inline ? [inline[1]?.trim() ?? ''] : (below(value).default ?? ['']))];
 });
-const lines = linesOf(workflow);
-const uses = lines.findIndex((line) => /^ *uses: *pcold\/actions\/\.github\/workflows\/claude-review\.yml@/.test(line));
-const given = Object.entries(mapping(lines.slice(uses), /^ *with:$/)).map(([name, value]) => [name, scalar(value)]);
+const jobs = Object.values(below(fileMapping(workflow).jobs)).map(below);
+const caller = jobs.find(({ uses }) => uses?.[0].startsWith('pcold/actions/.github/workflows/claude-review.yml@'));
+const given = Object.entries(below(caller.with)).map(([name, value]) => [name, scalar(value)]);
 const environment = {
   ...withInputs({ INPUTS: JSON.stringify(Object.fromEntries([...defaults, ...given])) }),
   BASE_SHA: base,

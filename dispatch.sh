@@ -777,7 +777,8 @@ END
 Every push first runs the review of the CI on the pushed commit, and is refused if that finds a DEFECT. So run your other
 checks before it, and give the push command a timeout of 1800000 ms. A refused push prints the findings. Fix all of them
 and commit before you push again. If a DEFECT is wrong, give the reason in a commit message, which the review reads. The
-third refusal in a row parks the ticket. Do not use --no-verify, because the pull request then stays a draft.
+third commit in a row that is reviewed and has a DEFECT parks the ticket. Do not use --no-verify, because the pull request
+then stays a draft.
 
 END
   if [ -s "$STATE/$1.round" ]; then

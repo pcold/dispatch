@@ -18,7 +18,7 @@ setup() {
   export STUB="$T/stub" HOME="$T/home" PATH="$ROOT/tests/stubs:$PATH"
   export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com
   export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
-  unset GIT_CONFIG_COUNT DISPATCH_GIT_CONFIG_COUNT DISPATCH_PUSH_GUARD DISPATCH_LOCAL_REVIEW LINEAR_API_KEY DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET
+  unset GIT_CONFIG_COUNT DISPATCH_GIT_CONFIG_COUNT DISPATCH_PUSH_GUARD DISPATCH_LOCAL_REVIEW BASH_MAX_TIMEOUT_MS LINEAR_API_KEY DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET
   mkdir -p "$STUB/release" "$STUB/linear" "$HOME" "$T/d/tickets"
   printf '%s\n' usage example-plugin:poteto-mode my-mode > "$STUB/commands"
   printf '#!/bin/sh\necho "$@" >> "%s/notified"\n' "$T" > "$T/notify"
@@ -1466,25 +1466,27 @@ END
   git -C "$T/actions" init -q -b main
   git -C "$T/actions" add . && git -C "$T/actions" commit -q -m action
   cat > "$T/repo/review.yml" << 'END'
+"on": pull_request
 jobs:
   status:
     uses: pcold/actions/.github/workflows/review-status.yml@main
     with:
       starting: true
   review:
-    # A comment: with a colon
-    uses: pcold/actions/.github/workflows/claude-review.yml@main
-    with:
+    with: # a comment
       contract: docs/contract.md
-      # Bills the subscription.
+  # A comment: with a colon
       review-auth: sub
       max-turns: '7' # fewer
       instructions: |
         First line.
 
           Second line.
-    secrets:
-      TOKEN: x
+    uses: pcold/actions/.github/workflows/claude-review.yml@main
+  ready:
+    uses: pcold/actions/.github/workflows/mark-ready.yml@main
+    with:
+      contract: of-another-job
 END
   git -C "$T/repo" add review.yml && git -C "$T/repo" commit -q -m workflow && git -C "$T/repo" push -q origin main
 }
@@ -1560,11 +1562,14 @@ test_local_review_that_does_not_finish_blocks() {
   [ ! -s "$T/d/state/ABC-1.reviews" ] || fail "counted a round"
   finds
   touch "$STUB/gh-down"; push_refused "the local review did not finish"; rm "$STUB/gh-down"
-  # An input that it cannot read, such as an expression, must not be left out.
-  sed 's/docs.contract.md/${{ x }}/' "$T/repo/review.yml" > "$T/wt/abc-1/review.yml"
-  git -C "$T/wt/abc-1" commit -q -a -m broken
-  push_refused 'cannot read: ${{ x }}'
-  git -C "$T/wt/abc-1" checkout -q HEAD~1 -- review.yml
+  # An input that it cannot read must not be left out.
+  local form
+  for form in '${{ x }}' "'\${{ x }}'" 'two\n        lines' '\n        below' '|\n        ${{ x }}' '>-\n        folded' '[a]'; do
+    FORM="$form" perl -pe 's/docs.contract.md/$ENV{FORM} =~ s{\\n}{\n}gr/e' "$T/repo/review.yml" > "$T/wt/abc-1/review.yml"
+    git -C "$T/wt/abc-1" commit -q -a -m broken
+    push_refused "cannot read"
+  done
+  cp -f "$T/repo/review.yml" "$T/wt/abc-1/review.yml"; git -C "$T/wt/abc-1" add review.yml
   work repaired; push_passes
 }
 test_local_review_is_the_one_of_the_ci() {
