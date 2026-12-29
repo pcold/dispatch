@@ -23,9 +23,10 @@ The engine contains no project settings. Each project keeps a config file and a 
 ./dispatch.sh /path/to/config.sh release ABC-12   # end the hold
 ```
 
-Only one dispatcher runs per `DISPATCH_HOME`. Stop it with `kill <loop pid>`, using the pid from `status`.
-Sessions keep running, and the next start collects their results. Restart it after you update the engine. To stop one session for good, run
-`hold ABC-12` and then `pkill -P <ticket pid>`. Use `nohup` to keep the loop running after you log out.
+Only one dispatcher runs per `DISPATCH_HOME`. Stop it with `kill <loop pid>`, using the pid from `status`. Sessions
+keep running, and the next start collects their results. Restart it after you update the engine. To stop one
+session for good, run `hold ABC-12` and then `pkill -P <ticket pid>`. Use `nohup` to keep the loop running after
+you log out.
 
 ## Queue a ticket
 

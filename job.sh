@@ -13,7 +13,10 @@ export DISPATCH_JOB_PID="$$"
 
 worktree="$2" base="$3" exit_file="$4" model="$5" permission_mode="$6" session_flag="$7" session="$8"
 finish() { echo "$1" > "$exit_file.tmp" && mv -f "$exit_file.tmp" "$exit_file"; exit "$1"; }
-no_guard() { echo "dispatch: session not started, because the push guard is not active. $1" > "$base.stderr"; finish 98; }
+no_guard() { # <what to do>
+  echo "dispatch: session not started, because the push guard is not active. $1" > "$base.stderr"
+  finish 98
+}
 
 cd "$worktree" || finish 97
 # Applies the push guard to the ticket's repository and all its worktrees, but not to other repositories that the
