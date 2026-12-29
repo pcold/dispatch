@@ -187,8 +187,10 @@ Claude would run a session without a skill that it does not have. `run` and `onc
 for its commands first, and stop with a message if the skill is missing. They also stop if `claude` gives no list of
 commands within 60 seconds, and `dispatch.log` then has its error output. The check takes a few seconds and uses no
 tokens.
-Install the skill for the user, or for the project so that its worktrees have it too. A skill that is only an
-uncommitted file in `REPO_DIR` passes the check, but the worktrees do not have it.
+
+It is best to install the skill for the user. A skill of the project must be on `origin/<BASE_BRANCH>`, because new
+worktrees start from there. The check sees the files that are checked out in `REPO_DIR`, so it does not notice a skill
+that is only there. A ticket branch that is older than the skill does not have it either.
 
 ### Linear API key
 
