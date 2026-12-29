@@ -783,7 +783,7 @@ The engine does not mark the pull request ready while a finding that blocks has 
 
 END
   if [ -s "$STATE/$1.round" ]; then
-    echo "This session is a fix round. This was open when it was queued. Handle all of it in this round:"
+    echo "This session is a fix round or a conflict round. This was open when it was queued. Handle all of it in this round:"
     echo
     cat "$STATE/$1.round"
     echo

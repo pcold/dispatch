@@ -1736,6 +1736,7 @@ test_merge_conflict_starts_a_conflict_round() {
   eventually started 2
   has "$T/d/dispatch.log" "ABC-1: conflict round 1: PR #7 has merge conflicts"
   eq "$(state 1 session)" "$session"
+  has "$prompt" "This session is a fix round or a conflict round. "
   has "$prompt" '"git merge origin/main". Never rebase, and never force-push.'
   has "$prompt" "- DEFECT at a.sh:5: https://r/0"
   # A session that crashes in the round is resumed in the same round.

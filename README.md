@@ -244,8 +244,9 @@ session reported as ready, also if it is resolved. The fields are `ticket`, `pr`
 
 ### Fix rounds
 
-If a finding that blocks is open once at least one check has run at the head and none is still running, the engine makes
-the pull request a draft and resumes the session for a fix round. The prompt lists all open findings at the head, also
+If a finding that blocks is open once at least one check has run at the head and none is still running, and GitHub reports
+no merge conflict, the engine makes the pull request a draft and resumes the session for a fix round. With a conflict, the
+rules of [conflict rounds](#conflict-rounds) apply instead. The prompt lists all open findings at the head, also
 the NITs. It tells the session to put every fix, including those for failed checks, into one push, and to ask for a new
 review only after that push. If answers are enough, the session pushes nothing and reports the same head, and the next
 pass checks that head again.
