@@ -82,8 +82,8 @@ DISPATCH_RESULT: ready 7 $SHA}" > "$T/release.tmp"
 }
 only_declared_transitions() {
   local found
-  found="$(find "$T" -name dispatch.log -exec grep -F "undeclared transition" {} +)"
-  [ -z "$found" ] || fail "add it to TRANSITIONS in dispatch.sh: $found"
+  found="$(find "$T" -name dispatch.log -exec grep -F -e "undeclared transition" -e "undeclared pull request action" {} +)"
+  [ -z "$found" ] || fail "add it to TRANSITIONS or PR_ACTIONS in dispatch.sh: $found"
 }
 finish() { release "$@"; eventually test -f "$T/d/state/ABC-$1.exit"; }
 
@@ -1611,6 +1611,72 @@ test_ready_check_refuses() {
   checked ".isDraft = false | .checks += [$PASSED | $old | .conclusion = \"FAILURE\"]" ready_to_merge "PR #7 is ready to merge at $SHA" ""
   checked '.isDraft = false | .checks[0].conclusion = "FAILURE"' in_review "failed checks: test" "$back"
 }
+test_readme_shows_the_pull_request_actions() {
+  cp "$ROOT/README.md" "$T/doc"
+  "$BASH" "$ROOT/update-docs.sh" "$T/doc" || fail "could not generate the table"
+  cmp -s "$ROOT/README.md" "$T/doc" || fail "the README differs from PR_ACTIONS in dispatch.sh; run ./update-docs.sh"
+  # It repairs an edit by hand, and does not write without the markers.
+  sed '/^| .*`the ready check passed`/d' "$ROOT/README.md" > "$T/doc"
+  ! cmp -s "$ROOT/README.md" "$T/doc" || fail "the README has no row for the action ready"
+  "$BASH" "$ROOT/update-docs.sh" "$T/doc"
+  cmp -s "$ROOT/README.md" "$T/doc" || fail "did not repair the table"
+  sed '/PR_ACTIONS end/d' "$ROOT/README.md" > "$T/doc"; cp "$T/doc" "$T/before"
+  ! "$BASH" "$ROOT/update-docs.sh" "$T/doc" 2> /dev/null || fail "accepted a file without the end marker"
+  cmp -s "$T/before" "$T/doc" || fail "changed a file without the end marker"
+}
+test_every_pull_request_action_is_exercised() {
+  local engine="$ROOT" ROOT="$T/engine" review='{name: "review", status: "COMPLETED", conclusion: "SUCCESS"}' n loop
+  # A copy of the engine that also records each row that it uses.
+  mkdir "$ROOT"; cp "$engine"/*.sh "$ROOT"
+  awk '{ print } /^    if \[\[ ",\$tickets,"/ { print "echo \"$tickets $prs $checks $merges\" >> \"$STUB/rows\"" }' \
+    "$engine/dispatch.sh" > "$ROOT/dispatch.sh"
+  printf '#!/bin/sh\nexit "$(cat "%s/gate-exit")"\n' "$T" > "$T/gate"; chmod +x "$T/gate"; echo 0 > "$T/gate-exit"
+  config MAX_JOBS=9 REVIEW_CHECKS=review "FINDINGS_GATE='$T/gate'"
+  row() { checked ".isDraft = false | .checks += [$review] | $1" "${4:-in_review}" "$2" "$3"; }
+  reported
+  dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "done could not read PR #7; see dispatch.log"
+  row '.headRefName = "other"' "PR #7 is not from the branch of the ticket" ""
+  row '.state = "CLOSED"' "PR #7 is CLOSED" ""
+  row '.headRefOid = "x"' "the head is x, not the reported $SHA" "7 draft=true"
+  row '.oid = "x"' "GitHub does not list the checks of the head yet" ""
+  row '.total = 101' "more than 100 checks at the head, which the engine cannot read" ""
+  row '.checks[0].status = "QUEUED"' "checks are still running" ""
+  row '.checks = []' "no check has run at the head" "7 draft=true"
+  # A newer bash can give "&" a meaning in a replacement.
+  row '.checks[0] += {name: "a & <pr>", conclusion: "FAILURE"}' "failed checks: a & <pr>" "7 draft=true"
+  row '.checks |= .[:1]' "review checks without a success at the head: review" "7 draft=true"
+  row '.threads = [false]' "unresolved review threads: 1" "7 draft=true"
+  row "$FINDINGS | .comments = [outside]" "unaddressed review findings: NIT at b c.sh:9" "7 draft=true"
+  row '.comment_total = 101' "more than 100 comments, which the engine cannot read" ""
+  row "$FINDINGS | .comments = [counts(1)]" "the AI review counts findings, but the engine finds none in its comments" ""
+  row '.checks[0].checkSuite = "x"' "could not read the checks of PR #7" ""
+  echo 1 > "$T/gate-exit"; row . "the findings gate reports open findings" "7 draft=true"
+  echo 2 > "$T/gate-exit"; row . "the findings gate gave no answer" ""
+  echo 0 > "$T/gate-exit"
+  row '.mergeable = "CONFLICTING"' "PR #7 has merge conflicts" ""
+  row '.isDraft = true | .mergeable = "UNKNOWN"' "GitHub has not checked PR #7 for merge conflicts yet" ""
+  row '.isDraft = true' "PR #7 is marked ready, not confirmed yet" "7 draft=false"
+  row '.mergeStateStatus = "BLOCKED"' "the merge state of PR #7 is BLOCKED" ""
+  row . "PR #7 is ready to merge at $SHA" "" ready_to_merge
+  row '.state = "MERGED"' "PR #7 is merged" "" merged
+  # The rows for a search by the branch.
+  rm "${STUB:?}/order"; queue 2 3 4; dispatch once; eventually started 3
+  dispatch hold 2; dispatch hold 3
+  for n in 2 3; do finish "$n" 0 ""; done; finish 4 0 "DISPATCH_RESULT: stuck x"
+  open_pr; rm -f "${STUB:?}/flips"; dispatch once
+  has "$T/d/dispatch.log" "ABC-2: PR #7 -> draft at $SHA: a resume is queued: exit code 0"
+  open_pr; rm -f "${STUB:?}/flips"; dispatch once
+  eq "$(state 2 status) $(state 4 status) $(cat "$STUB/flips")" "waiting stuck 7 draft=true"
+  grep -q "ABC-2: PR #7 -> draft at $SHA: a resume is queued\$" "$T/d/dispatch.log" || fail "the log does not say why"
+  open_pr; dispatch release 2; dispatch once; eventually started 4
+  open_pr; start_loop; eventually started 5; stop_loop
+  has "$T/d/dispatch.log" "ABC-4: PR #7 -> draft at $SHA: a retry is queued"
+  echo '[{"number":9,"state":"MERGED"}]' > "$STUB/prs.json"; dispatch once
+  eq "$(state 3 status) $(state 3 reason)" "merged PR #9 is merged"
+  eq "$(sort -u "$STUB/rows")" \
+    "$(sed -n '/^PR_ACTIONS="$/,/^"$/p' "$engine/dispatch.sh" | awk 'NF > 1 { print $1, $2, $3, $4 }' | sort)"
+}
 test_draft_of_a_protected_branch_is_marked_ready() {
   reported
   checked '.mergeStateStatus = "BLOCKED"' in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
@@ -1634,7 +1700,86 @@ second'"
   checked ".isDraft = false | .checks += [$review, ($review | .name = \"second\" | .conclusion = \"NEUTRAL\")]" in_review "$missing: second" "7 draft=true"
   checked ".checks += [$review, {context: \"second\", state: \"SUCCESS\"}]" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
 }
-test_findings_gate() {
+# What the shared review and a worker write, as jq functions for the filter of "pr". The review is from January 2.
+FIX=aaaaaaa1111111111111111111111111111111aa EARLY=bbbbbbb2222222222222222222222222222222bb MERGE=ccccccc3333333333333333333333333333333cc
+FINDINGS="def by(\$who; \$body): {author: {login: \$who}, viewerDidAuthor: (\$who == \"owner\"), createdAt: \"2026-01-02T00:00:00Z\", body: \$body};
+  def review(\$body): by(\"github-actions\"; \$body);
+  def thread(\$first; \$last): {isResolved: false, isOutdated: false, path: \"a.sh\", line: 5, originalLine: 4, first: {nodes: [\$first]}, last: {nodes: [\$last]}};
+  def found(\$label): review(\"**\(\$label)** It is wrong.\") | thread(.; .);
+  def answered(\$body): thread(review(\"**DEFECT** It is wrong.\"); by(\"owner\"; \$body));
+  def comment(\$id; \$c): \$c + {url: \"https://github.com/o/r/pull/7#issuecomment-\(\$id)\"};
+  def outside: comment(12; review(\"\`b c.sh:9\` **NIT** [docs] It is unclear.\"));
+  def counts(\$n): comment(1; review(\"<!-- claude-review -->\\n**Verdict: CLEAN** at \`0123456\`\\r\\n\\r\\n- DEFECT: 0\\r\\n- NIT: \(\$n)\\r\\n\"));
+  .commits = [{oid: \"$FIX\", committedDate: \"2026-01-03T00:00:00Z\", parents: {totalCount: 1}},
+    {oid: \"$EARLY\", committedDate: \"2026-01-01T00:00:00Z\", parents: {totalCount: 1}},
+    {oid: \"$MERGE\", committedDate: \"2026-01-03T00:00:00Z\", parents: {totalCount: 2}}]"
+FIXED="🤖 dispatch: Fixed in ${FIX:0:7}: it is right now."
+test_findings_block_until_they_are_addressed() {
+  local link="https://github.com/o/r/pull/7#issuecomment-12"
+  reported
+  open() { checked "$FINDINGS | $1" in_review "unaddressed review findings: $2" ""; }
+  addressed() { checked "$FINDINGS | $1" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"; }
+
+  # Findings in threads.
+  open '.threads = [found("DEFECT")]' "DEFECT at a.sh:5"
+  open '.threads = [found("NEEDS JUSTIFICATION")]' "NEEDS JUSTIFICATION at a.sh:5"
+  open '.threads = [found("NIT")]' "NIT at a.sh:5"
+  open '.threads = [found("NIT") | .isOutdated = true | .line = null]' "NIT at a.sh:4"
+  addressed '.threads = [found("DEFECT") | .isResolved = true]'
+  open '.threads = [found("DEFECT") | .isResolved = true] + [found("NIT"), found("NEEDS JUSTIFICATION")]' \
+    "NIT at a.sh:5, NEEDS JUSTIFICATION at a.sh:5"
+
+  # Only the reply of a worker that names a later commit of the pull request replaces the resolution.
+  addressed ".threads = [answered(\"$FIXED\")]"
+  addressed ".threads = [answered(\"🤖 dispatch: Fixed in $FIX.\"), answered(\"$FIXED\")]"
+  open ".threads = [answered(\"$FIXED\"), found(\"NIT\")]" "NIT at a.sh:5"
+  open '.threads = [answered("🤖 dispatch: Left for a follow-up.")]' "DEFECT at a.sh:5"
+  open ".threads = [answered(\"🤖 dispatch: Fixed in ${EARLY:0:7}.\")]" "DEFECT at a.sh:5"
+  open ".threads = [answered(\"🤖 dispatch: Fixed in ${MERGE:0:7}.\")]" "DEFECT at a.sh:5"
+  open '.threads = [answered("🤖 dispatch: Fixed in ddddddd.")]' "DEFECT at a.sh:5"
+  open ".threads = [answered(\"Fixed in $FIX.\")]" "DEFECT at a.sh:5"
+  open ".threads = [answered(\"$FIXED\") | .last.nodes[0].viewerDidAuthor = false]" "DEFECT at a.sh:5"
+
+  # A finding outside the diff is a comment without a thread.
+  open '.comments = [outside]' "NIT at b c.sh:9"
+  addressed '.comments = [outside + {minimizedReason: "resolved"}]'
+  open '.comments = [outside + {minimizedReason: "outdated"}]' "NIT at b c.sh:9"
+  addressed ".comments = [outside, comment(13; by(\"owner\"; \"$FIXED See $link.\"))]"
+  open ".comments = [outside, comment(13; by(\"owner\"; \"$FIXED\"))]" "NIT at b c.sh:9"
+  open ".comments = [outside, comment(13; by(\"owner\"; \"$FIXED See ${link}3.\"))]" "NIT at b c.sh:9"
+  open ".comments = [outside, comment(13; by(\"stranger\"; \"$FIXED See $link.\"))]" "NIT at b c.sh:9"
+  open ".comments = [outside, comment(13; by(\"owner\"; \"$FIXED See $link.\")),
+    comment(14; by(\"owner\"; \"🤖 dispatch: Reverted, see $link.\"))]" "NIT at b c.sh:9"
+  open '.threads = [found("DEFECT")] | .comments = [outside]' "DEFECT at a.sh:5, NIT at b c.sh:9"
+  checked "$FINDINGS | .isDraft = false | .comments = [outside]" in_review "unaddressed review findings: NIT at b c.sh:9" "7 draft=true"
+}
+test_other_threads_and_comments_are_not_findings() {
+  reported
+  pass() { checked "$FINDINGS | $1" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"; }
+  # The reply that addresses a finding does not address the thread of a person.
+  checked "$FINDINGS | .threads = [thread(by(\"person\"; \"**DEFECT** No.\"); by(\"owner\"; \"$FIXED\"))]" in_review "unresolved review threads: 1" ""
+  checked "$FINDINGS | .threads = [found(\"Note\")]" in_review "unresolved review threads: 1" ""
+  pass '.comments = [comment(2; by("person"; "`a.sh:1` **DEFECT** No.")), comment(3; review("A **DEFECT** in the text.")), comment(4; by(null; "x") | .author = null)]'
+}
+test_unreadable_findings_do_not_pass() {
+  local lost="the AI review counts findings, but the engine finds none in its comments"
+  reported
+  checked "$FINDINGS | .comments = [counts(1)]" in_review "$lost" ""
+  checked "$FINDINGS | .isDraft = false | .comments = [counts(1)]" in_review "$lost" ""
+  checked "$FINDINGS | .comment_total = 101" in_review "more than 100 comments, which the engine cannot read" ""
+  checked "$FINDINGS | .comments = [counts(1)] | .threads = [found(\"NIT\") | .isResolved = true]" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
+  checked "$FINDINGS | .comments = [counts(0)]" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
+}
+test_finding_labels_are_configurable() {
+  config "FINDING_LABELS='Bug (sure)
+NIT'"
+  reported
+  checked "$FINDINGS | .threads = [found(\"Bug (sure)\"), found(\"NIT\")]" in_review \
+    "unaddressed review findings: Bug (sure) at a.sh:5, NIT at a.sh:5" ""
+  checked "$FINDINGS | .threads = [found(\"DEFECT\")]" in_review "unresolved review threads: 1" ""
+  checked "$FINDINGS | .comments = [outside | .body |= sub(\"NIT\"; \"DEFECT\")]" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
+}
+test_findings_gate_of_the_project() {
   local pass parent child
   printf '#!/bin/sh\necho "$@" > "%s/asked"\nenv > "%s/gate-env"\necho finding\nexit "$(cat "%s/gate-exit")"\n' "$T" "$T" "$T" > "$T/gate"
   export ANTHROPIC_API_KEY=x
@@ -1793,6 +1938,7 @@ test_sessions_are_told_to_open_a_draft() {
   queue 1
   dispatch once; eventually started 1
   has "$STUB/calls/ABC-1/stdin" "gh pr create --draft"
+  has "$STUB/calls/ABC-1/stdin" 'start with "🤖 dispatch: Fixed in <commit sha>:"'
 }
 test_webhook_is_signed_and_private() {
   local body config signed

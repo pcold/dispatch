@@ -20,7 +20,7 @@ flowchart TD
   removed["removed<br/>worktree and state are gone"]
   ready_to_push["Ready to push, local branch only<br/>planned SCA-305"]:::planned
   in_review["in_review<br/>pull request, CI and review, checked in every pass"]
-  findings_gate{"Findings gate<br/>planned SCA-297"}:::planned
+  findings_gate{"Findings gate<br/>are all findings of the AI review addressed?"}:::step
   fix_round["Batched fix round, one push<br/>planned SCA-302"]:::planned
   ready_to_merge["ready_to_merge<br/>the ready check passed, sends the ready event"]
   merged["merged<br/>sends the merged event"]
@@ -57,14 +57,15 @@ flowchart TD
   ready_to_push -.->|planned SCA-305: base merged, gate fails| running
   done -->|check the pull request at its head| in_review
   done -->|merged under an older engine| merged
-  in_review -->|ready check passed, not a draft| ready_to_merge
+  in_review -->|ready check with the findings gate passed, not a draft| ready_to_merge
   in_review -->|merge detected| merged
   in_review -->|cleanup| removed
   ready_to_merge -->|ready check no longer passes| in_review
   ready_to_merge -->|cleanup| removed
-  in_review -.->|planned SCA-297: read the review findings| findings_gate
+  in_review -->|read the review findings in every pass| findings_gate
+  findings_gate -->|open findings, so it stays or becomes a draft| in_review
   findings_gate -.->|planned SCA-302: open findings| fix_round
-  findings_gate -.->|planned SCA-297: all addressed, CI green| ready_to_merge
+  findings_gate -->|all addressed, CI green| ready_to_merge
   fix_round -.->|planned SCA-302: new CI run and review| in_review
   fix_round -.->|planned SCA-302: replies only, same head| findings_gate
   fix_round -.->|planned SCA-302: review and CI cap reached, escalate| parked
@@ -84,10 +85,10 @@ flowchart TD
   resume and a restart of `run` all leave the ticket alone. Only `cleanup` or a merge of its pull request ends the
   status.
 - **Ready check.** In every pass the engine checks the pull request that the session reported, at the reported head
-  SHA. It marks the draft ready when the check passes. Some failures make it a draft again, and [Ready
-  check](../README.md#ready-check) lists them.
-- **Draft.** Before the engine queues or starts a session, it makes the open pull request of the ticket a draft. If that
-  fails, the session does not start.
+  SHA. The table in [Ready check](../README.md#ready-check) shows what it then does to the pull request, also before it
+  queues or starts a session.
+- **Findings gate.** This part of the ready check holds back a pull request while a finding of the AI review is not
+  addressed. [Review findings](../README.md#review-findings) says when it is.
 - **Merged.** Only `cleanup` removes a merged ticket for now. Automatic cleanup is planned.
 - **Hold and blockers.** Neither is a status, and a `Blocked by:` line in the ticket does not park it. They only stop
   the engine from starting or resuming a ticket, until `release` or until each blocker has a pull request that is
@@ -106,6 +107,10 @@ flowchart TD
 - A planned entry names no ticket, or is already in the table.
 - A line has another form than these: `a -->|label| b`, `a -.->|label| b`, `id["label"]` or `id{"label"}`. A box can
   end in `:::planned` or `:::step`. Each line and each box needs its own line of text, and every end needs a box.
+
+`PR_ACTIONS` in `dispatch.sh` declares what the engine does to a pull request. `./update-docs.sh` writes it into the
+README, and the `test` check fails if the two differ. `test_every_pull_request_action_is_exercised` must reach each
+row, so add a case for a new one.
 
 When a planned change lands, add its rows to `TRANSITIONS`, draw them solid (`-->`, without `:::planned`) and
 remove the `planned SCA-n` text.
