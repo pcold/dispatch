@@ -15,3 +15,5 @@ BUILD_LOCK="/tmp/example-build.lock"
 JOB_BUDGET=3600       # seconds that one session attempt may run
 PROGRESS_TIMEOUT=2400 # seconds without a new commit
 # MAX_TURNS=300       # no limit if unset
+# FINDING_LABELS=$'DEFECT\nNEEDS JUSTIFICATION\nNIT' # the last one requires zero findings, also no NITs
+# DEFER_NITS=1        # a session may defer a NIT to a follow-up ticket
