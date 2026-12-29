@@ -171,7 +171,7 @@ change is tried again in the next pass.
   a push skipped the [local review](#local-review), and `unknown` if the engine could not read the checks. A merge
   conflict is not part of it, but of the merge state.
 - **Merge state** is `mergeStateStatus/mergeable`, as GitHub reports them. The engine adds `/again` to a conflict if the
-  head has had its [conflict round](#conflict-rounds), and `/capped` if `CI_CAP` allows no other push.
+  head has had its [conflict round](#conflict-rounds), and `/capped` if a [cap](#caps) allows none.
 - **Reason** is what `status` or `dispatch.log` shows. `<detail>` is what the engine found, such as names of checks.
 
 | Action | Meaning |
@@ -201,7 +201,7 @@ change is tried again in the next pass.
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `running` | any | `wait` | `checks are still running` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | any | `*/CONFLICTING` | `conflict` | `PR #<pr> has merge conflicts` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | any | `*/CONFLICTING/again` | `draft` | `PR #<pr> still has merge conflicts after a conflict round at this head` |
-| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | any | `*/CONFLICTING/capped` | `park` | `PR #<pr> has merge conflicts, and CI_CAP allows no other push` |
+| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | any | `*/CONFLICTING/capped` | `park` | `PR #<pr> has merge conflicts, and no round is left under <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `no-checks` | any | `draft` | `no check has run at the head` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `unaddressed` | any | `round` | `unaddressed review findings: <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `still-unaddressed` | any | `draft` | `review findings are still open after a fix round at this head: <detail>` |
@@ -349,14 +349,16 @@ Reviews and CI runs cost money, also on runners of your own. So each ticket has 
 
 A ticket may use its caps fully. It is parked as `review-cap` when it needs more:
 
-- A finding that blocks would start another fix round, or a merge conflict another conflict round, and a cap is used up.
+- A finding that blocks would start another fix round, and `REVIEW_CAP` or `CI_CAP` is used up.
+- A merge conflict would start another conflict round, and `CI_CAP` is used up. If a finding that blocks is open too, a
+  used-up `REVIEW_CAP` also parks the ticket, because the conflict round would fix that finding.
 - The hook has refused a push because of `CI_CAP`, and the session then ends without a ready pull request.
 - The [local review](#local-review) parks the ticket.
 - The session itself reports `parked review-cap`, for example because of a limit in your prompt.
 
 The engine then makes the pull request a draft and escalates once, with `NOTIFY_CMD parked <ticket> <reason>` and the
 webhook event `parked`. The reason can contain text from the session, so treat it as untrusted. If the engine cannot
-change it to a draft or save the event, the next pass tries again. To go on, raise the cap if you want, and then follow
+change the pull request or save the event, the next pass tries again. To go on, raise the cap if you want, and then follow
 the last item under [Parked tickets](#parked-tickets). `cleanup` sets both counts to zero.
 
 A review and a fix within one session is no fix round of the engine. `CI_CAP` limits these, because each needs a push.

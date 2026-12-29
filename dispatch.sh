@@ -116,7 +116,7 @@ merged removed
 #   pull request: the reported one, or "branch-..." for what a search by the ticket's branch found
 #   check: the result of ready_check, is_unreviewed or FINDINGS_GATE
 #   merge: mergeStateStatus/mergeable of GitHub, and "/again" after a conflict that is still there after its round, or
-#     "/capped" if CI_CAP allows no other push
+#     "/capped" if a cap allows no conflict round
 #   action: see check_pr
 #   reason: the rest of the line
 PR_ACTIONS="
@@ -131,7 +131,7 @@ done,in_review,ready_to_merge draft,ready too-many * wait more than 100 checks a
 done,in_review,ready_to_merge draft,ready running * wait checks are still running
 done,in_review,ready_to_merge draft,ready * */CONFLICTING conflict PR #<pr> has merge conflicts
 done,in_review,ready_to_merge draft,ready * */CONFLICTING/again draft PR #<pr> still has merge conflicts after a conflict round at this head
-done,in_review,ready_to_merge draft,ready * */CONFLICTING/capped park PR #<pr> has merge conflicts, and CI_CAP allows no other push
+done,in_review,ready_to_merge draft,ready * */CONFLICTING/capped park PR #<pr> has merge conflicts, and no round is left under <detail>
 done,in_review,ready_to_merge draft,ready no-checks * draft no check has run at the head
 done,in_review,ready_to_merge draft,ready unaddressed * round unaddressed review findings: <detail>
 done,in_review,ready_to_merge draft,ready still-unaddressed * draft review findings are still open after a fix round at this head: <detail>
@@ -654,8 +654,10 @@ check_pr() { # <ticket>; its session reported a ready pull request
         elif [ -n "$cap" ]; then check=capped detail="$cap: $detail"; fi
       fi
       if [[ "$merge" = */CONFLICTING ]]; then
+        # A conflict round also fixes the open findings. So if one blocks, it needs what a fix round needs.
+        cap="$(cap_reached "$t" "$(printf '%s' "$info" | jq -r 'if .findings == [] then "conflict" else "round" end')")"
         if [[ "$(sget "$t" conflict)" = *" $sha" ]]; then merge="$merge/again"
-        elif [ -n "$(cap_reached "$t" conflict)" ]; then merge="$merge/capped"; fi
+        elif [ -n "$cap" ]; then merge="$merge/capped"; fi
       fi
       ;;
   esac
@@ -679,6 +681,8 @@ check_pr() { # <ticket>; its session reported a ready pull request
     detail="${merge%%/*}"
     [[ "$merge" != */MERGEABLE ]] || close_nits "$t" "$pr" "$info"
   fi
+  # The row for another head comes first, and names that head.
+  [[ "$merge" != */capped ]] || [ "$check" = other-head ] || detail="$cap"
   pr_action "$t" "$(sget "$t" status)" "$found" "${check:-unknown}" "$merge" "$pr" "$sha" "$detail"
   case "$action" in
     leave) because "$t" "$reason"; return 0 ;;

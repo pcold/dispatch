@@ -2266,7 +2266,24 @@ test_ci_cap_parks_instead_of_a_conflict_round() {
   checked . in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
   echo "$SHA" > "$T/d/push-guard/ABC-1/pushes"
   checked "$CONFLICT | .isDraft = false" parked review-cap "7 draft=true"
-  parked_once "PR #7 has merge conflicts, and CI_CAP allows no other push"
+  parked_once "PR #7 has merge conflicts, and no round is left under CI_CAP=1"
+}
+test_conflict_round_is_no_way_around_the_review_cap() {
+  local other="${SHA%7}8"
+  webhook
+  reported
+  echo "round=3 $FIX" >> "$T/d/state/ABC-1.state"
+  checked "$FINDINGS | $CONFLICT | .threads = [found(\"DEFECT\")] | .headRefOid = \"$other\"" in_review \
+    "the head is $other, not the reported $SHA" ""
+  # GitHub may start no checks while there is a conflict, and the findings count all the same.
+  checked "$FINDINGS | $CONFLICT | .isDraft = false | .checks = [] | .threads = [found(\"DEFECT\")]" parked review-cap "7 draft=true"
+  parked_once "PR #7 has merge conflicts, and no round is left under REVIEW_CAP=3"
+}
+test_conflict_without_a_blocking_finding_needs_no_fix_round() {
+  reported
+  echo "round=3 $FIX" >> "$T/d/state/ABC-1.state"
+  checked "$FINDINGS | $CONFLICT | .threads = [found(\"NIT\")]" running "" ""
+  has "$T/d/dispatch.log" "ABC-1: conflict round 1: PR #7 has merge conflicts"
 }
 test_project_hook_that_refuses_uses_no_push() {
   config CI_CAP=1
