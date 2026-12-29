@@ -112,14 +112,14 @@ its state file is exactly one of these:
 - `DISPATCH_RESULT: stuck <reason>` also parks the ticket if the text after `stuck` starts with one of these reasons,
   and a space, `,`, `;`, `:` or the end of the line follows, with or without one `.` before it. With any other text, for
   example `size-limit.txt is missing`, the ticket is `stuck`.
-- After `parked`, any other text counts as `awaiting-human`.
+- After `parked`, any other text counts as `awaiting-human`. `result` in the state file keeps what the session reported.
 - `blocked-by:` needs the full ID of a ticket of `LINEAR_TEAM`. Without one, it counts as other text.
-  `result` in the state file keeps what the session reported.
 - The queue, a resume and a restart of `run` all refuse a parked ticket, also after its blocker is `done`. A queue line
   for it is dropped, and `dispatch.log` says why.
 - Parking does not run `NOTIFY_CMD`.
-- To start the ticket again after you remove the cause, run `cleanup` and add it to the queue. It continues from its
-  branch if that has unpushed commits or is on `origin`.
+- To start the ticket again after you remove the cause, commit or discard the uncommitted files in its worktree, run
+  `cleanup` and add the ticket to the queue. It continues from its branch if that has unpushed commits or is on
+  `origin`.
 
 ## Config
 
