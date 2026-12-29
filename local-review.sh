@@ -19,10 +19,12 @@ review() { # prints the result as JSON
   # The files of the commit, because those in the worktree can differ.
   GIT_INDEX_FILE="$tmp/index" git read-tree "$sha" &&
     GIT_INDEX_FILE="$tmp/index" git checkout-index -q -a --prefix="$tmp/tree/" || return
-  # The same text as in CI. Before the pull request exists, that is only the commits and the diff.
+  # The same text as in CI, whatever the git config of the host says. Before the pull request exists, that is only the
+  # commits and the diff.
   prs="$(gh pr list -R "$DISPATCH_GH_REPO" --head "$branch" --state open --json title,body,isCrossRepository)" || return
   { printf '%s' "$prs" | jq -r '.[] | select(.isCrossRepository != true) | .title, .body' &&
-    git log "$base..$sha" && git diff --patch-with-raw "$base...$sha"; } > "$tmp/changes" || return
+    git log --no-color --no-show-signature --pretty=medium "$base..$sha" &&
+    git diff --no-color --no-ext-diff --no-textconv --patch-with-raw "$base...$sha"; } > "$tmp/changes" || return
   ref="$(sed -nE 's|^ *uses: *pcold/actions/\.github/workflows/claude-review\.yml@([A-Za-z0-9][^ ]*).*|\1|p' \
     "$tmp/tree/$DISPATCH_LOCAL_REVIEW" | head -n 1)"
   [ -n "$ref" ] || { echo "$DISPATCH_LOCAL_REVIEW does not use the review of pcold/actions" >&2; return 1; }

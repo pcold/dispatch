@@ -1474,7 +1474,7 @@ jobs:
       starting: true
   review:
     with: # a comment
-      contract: docs/contract.md
+      contract: docs/c#.md  # why
   # A comment: with a colon
       review-auth: sub
       max-turns: '7' # fewer
@@ -1544,6 +1544,7 @@ test_third_local_review_with_a_defect_parks() {
   work third; push_refused "End with DISPATCH_RESULT: parked review-cap"
   # Even a clean commit does not get out of it, and does not cost a review.
   finds; work fourth; push_refused "End with DISPATCH_RESULT: parked review-cap"
+  grep -qx BASH_MAX_TIMEOUT_MS "$STUB/calls/ABC-1/env" || fail "the session cannot wait for a review"
   eq "$(rounds) $(reviews)" "1 BLOCK 2,2 BLOCK 2,3 BLOCK 2 3"
   # The engine parks the ticket, whatever the session says.
   finish 1; dispatch once
@@ -1565,7 +1566,7 @@ test_local_review_that_does_not_finish_blocks() {
   # An input that it cannot read must not be left out.
   local form
   for form in '${{ x }}' "'\${{ x }}'" 'two\n        lines' '\n        below' '|\n        ${{ x }}' '>-\n        folded' '[a]'; do
-    FORM="$form" perl -pe 's/docs.contract.md/$ENV{FORM} =~ s{\\n}{\n}gr/e' "$T/repo/review.yml" > "$T/wt/abc-1/review.yml"
+    FORM="$form" perl -pe 's/docs.c#.md  # why/$ENV{FORM} =~ s{\\n}{\n}gr/e' "$T/repo/review.yml" > "$T/wt/abc-1/review.yml"
     git -C "$T/wt/abc-1" commit -q -a -m broken
     push_refused "cannot read"
   done
@@ -1577,20 +1578,24 @@ test_local_review_is_the_one_of_the_ci() {
   reviewed_session
   finds
   echo '[{"title":"The title","body":"## Review"},{"title":"Of a fork","body":"","isCrossRepository":true}]' > "$STUB/prs.json"
-  touch "$T/wt/abc-1/committed"; git -C "$T/wt/abc-1" add committed; work "a reason"
+  git config --global format.pretty oneline
+  git config --global color.ui always
+  touch "$T/wt/abc-1/committed"; git -C "$T/wt/abc-1" add committed; work "a subject
+
+a reason"
   touch "$T/wt/abc-1/uncommitted"
   push_passes
   eq "$(cat "$STUB/review-files")" "committed
 review.yml"
-  eq "$(grep -v ^changes: "$STUB/review-stdin")" "contract: docs/contract.md
+  eq "$(grep -v ^changes: "$STUB/review-stdin")" "contract: docs/c#.md
 paths: **/auth/**
 *.tf
 First line.
 
   Second line."
   eq "$(head -n 2 "$STUB/review-changes" | paste -s -d ' ' -)" "The title ## Review"
-  has "$STUB/review-changes" "    a reason"
-  has "$STUB/review-changes" "diff --git a/committed b/committed"
+  grep -qx "    a reason" "$STUB/review-changes" || fail "the review does not see the text of a commit"
+  grep -qx "diff --git a/committed b/committed" "$STUB/review-changes" || fail "the review does not see the diff"
   ! grep -q "Of a fork" "$STUB/review-changes" || fail "read the pull request of a fork"
   eq "$(paste -s -d ' ' "$STUB/review-args")" "-p --model standard-model --max-turns 7 --effort high --tools Read,Grep --allowedTools Read,Grep --disallowedTools Read(//proc/**) --permission-mode dontAsk --setting-sources  --json-schema {\"type\":\"object\"} --output-format json --no-session-persistence --strict-mcp-config"
   ! grep -E '^(ANTHROPIC_|CLAUDE_CODE_USE_)' "$STUB/review-env" || fail "billing variable reached the review"
@@ -1606,6 +1611,12 @@ test_push_that_skips_the_local_review_stays_a_draft() {
   finish 1 0 "DISPATCH_RESULT: ready 7 $head"
   pr ".headRefOid = \"$head\" | .oid = \"$head\""; dispatch once; dispatch once
   eq "$(state 1 status) $(state 1 reason)" "in_review the local review has not passed at $head"
+}
+test_local_review_needs_a_node_that_runs_typescript() {
+  config LOCAL_REVIEW=review.yml
+  mkdir "$T/bin"; printf '#!/bin/sh\necho undefined\n' > "$T/bin/node"; chmod +x "$T/bin/node"
+  ! PATH="$T/bin:$PATH" dispatch once 2> "$T/err" || fail "started with an old Node.js"
+  has "$T/err" "LOCAL_REVIEW needs Node.js 22.18 or later"
 }
 test_local_review_is_off_by_default() {
   queue 1

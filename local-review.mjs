@@ -27,7 +27,7 @@ function mapping(lines) {
     else if (depth < indent) break;
     else {
       const [, , key, value] = /^ *(['"]?)([\w-]+)\1:(?: +(.*))?$/.exec(line) ?? assert.fail(`cannot read: ${line}`);
-      values[(name = key)] = [value ?? ''];
+      values[(name = key)] = [value?.trimEnd() ?? ''];
     }
   }
   return values;
@@ -46,7 +46,7 @@ function scalar([first, ...rest]) {
   }
   assert(rest.every((line) => /^\s*(#.*)?$/.test(line)), `cannot read a value of several lines: ${first}`);
   const [, , quoted, plain] =
-    /^(?:(['"])([^'"\\]*)\1|([^'"|>&*{[#][^#]*?)?)(?: *#.*)?$/.exec(first) ?? assert.fail(`cannot read: ${first}`);
+    /^(?:(['"])([^'"\\]*)\1|([^'"|>&*!{[#].*?)?)(?:(?:^| +)#.*)?$/.exec(first) ?? assert.fail(`cannot read: ${first}`);
   return quoted ?? plain ?? '';
 }
 
@@ -85,7 +85,10 @@ const flags = {
   'strict-mcp-config': null,
   ...options.extraArgs,
 };
-const args = Object.entries(flags).flatMap(([name, value]) => [`--${name}`, ...(value === null ? [] : [String(value)])]);
+const args = Object.entries(flags).flatMap(([name, value]) => [
+  `--${name}`,
+  ...(value === null ? [] : [String(value)]),
+]);
 const { stdout, error } = spawnSync('claude', ['-p', ...args], {
   cwd: tree,
   input: reviewPrompt(environment),
