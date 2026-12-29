@@ -411,14 +411,14 @@ pr_info() { # <pr>; one query, so that the head, its checks, the threads and the
         } } } } } }
       } }
     }' < /dev/null 2>> "$DISPATCH_HOME/dispatch.log")" || return 1
-  printf '%s' "$pages" | findings_gate 2>> "$DISPATCH_HOME/dispatch.log"
+  printf '%s' "$pages" | read_review_findings 2>> "$DISPATCH_HOME/dispatch.log"
 }
 # Reads the pages of pr_info. Prints the pull request with these fields instead of its threads and comments:
 #   open      number of unresolved threads that are not findings of the AI review
 #   findings  the findings that are not addressed, as "NIT at a.sh:5"
 #   unread    true if there are more comments than the query returns
 #   lost      true if the review counts findings, but none of its comments is one
-findings_gate() {
+read_review_findings() {
   jq -sce --arg labels "$FINDING_LABELS" '
     ($labels | split("\n") | map(select(. != ""))) as $labels | [.[].data.repository.pullRequest] |
     .[0] as $pr | [.[].reviewThreads.nodes[]] as $threads | $pr.comments.nodes as $comments |
