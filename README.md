@@ -97,7 +97,8 @@ The engine tells sessions to open pull requests as drafts. When a session report
 checks it. The check passes if all of this is true:
 
 - The pull request is open, comes from the ticket's branch, and its head is the full SHA that the session reported.
-- At least one check ran at the head, and all are green. Skipped runs do not count, so your CI must also run on drafts.
+- At least one check ran at the head, and all are green, which includes neutral ones. Skipped runs do not count, so
+  your CI must also run on drafts.
 - Only the newest run of a check counts. Jobs with the same name in the same workflow, or in two workflows with the
   same name, are one check, as in `gh pr checks`, so an earlier failure of one can be hidden. Give the jobs of a
   matrix different names.
@@ -107,10 +108,10 @@ checks it. The check passes if all of this is true:
 - GitHub reports that there is no merge conflict.
 
 The engine then marks the draft ready. The next pass reads the pull request again. If it still passes, is not a draft
-and its merge state is `CLEAN`, the ticket becomes `ready_to_merge`. The merge state is not a condition for marking it
-ready, because branch protection can keep a draft `BLOCKED`. If the protection requires an approval, the ticket stays
-`in_review` until somebody approves, and only then does the `ready` event go out. The event does not ask for that
-approval.
+and its merge state is `CLEAN`, the ticket becomes `ready_to_merge`. It goes back to `in_review` if that is no longer
+so in a later pass. The merge state is not a condition for marking it ready, because branch protection can keep a
+draft `BLOCKED`. If the protection requires an approval, the ticket stays `in_review` until somebody approves, and
+only then does the `ready` event go out. The event does not ask for that approval.
 
 The engine makes the reported pull request a draft again, also after a person marked it ready, in these cases:
 
@@ -132,8 +133,9 @@ The engine does not start a session for a pull request that fails the check. To 
 ticket again. It also never accepts a head that the session did not report. It cannot read more than 100 check runs at
 one head, and such a pull request stays `in_review`.
 
-A merge makes the ticket `merged` in the next pass, whatever the check says. This also applies to a ticket that is
-`waiting`, `stuck` or `parked`, if a pull request from its branch is merged and none is open.
+A merge makes the ticket `merged` in the next pass, whatever the check says. If the reported pull request is closed, a
+merge of another one from the same branch counts. A ticket that is `waiting`, `stuck` or `parked` also becomes
+`merged`, if a pull request from its branch is merged and none is open.
 
 **Review checks.** `REVIEW_CHECKS` has one check name per line, for example `review / AI review`. `gh pr checks` lists
 the names. The page of the pull request can also show the name of the workflow and the event, which do not belong to
@@ -158,14 +160,16 @@ module `Digest::SHA`. The engine never logs the two values or passes them on to 
 | `stuck` | The ticket became `stuck`. `note` has the reason, which can contain text from the session. |
 
 The body is JSON with the strings `id`, `event`, `ticket`, `pr`, `sha` and `note`, and the number `time`, the Unix
-time of the event. After a failure, events can arrive in another order, so compare `time`. The header
-`X-Dispatch-Signature: t=<unix time>,v1=<signature>` has the hex HMAC-SHA256 of `<unix time>.<body>` with the secret
-as the key. Compare it before you trust the body, and refuse an old time.
+time of the event. After a failure, events can arrive in another order, so compare `time`. `note` has at most 300
+characters, and `[redacted]` for what looks like a token.
 
-An event that is refused, or that finds no connection, is sent again in the next pass, except for a `ready` event
-whose pull request is not ready any more. It counts as sent after a `2xx` answer, and also if the connection ends
-without an answer, because it may have arrived. The same applies if `curl` or the engine is stopped during the
-delivery, even before there is a connection.
+The header `X-Dispatch-Signature: t=<unix time>,v1=<signature>` has the hex HMAC-SHA256 of `<unix time>.<body>` with
+the secret as the key. Compare it before you trust the body, and refuse an old time.
+
+An event that is refused, or that finds no connection, is sent again in the next pass, except for a `ready` event if
+its pull request is merged or not ready any more, or if you ran `cleanup` for its ticket. It counts as sent after a
+`2xx` answer, and also if the connection ends without an answer, because it may have arrived. The same applies if
+`curl` or the engine is stopped during the delivery, even before there is a connection.
 
 ## Resume and retry
 
