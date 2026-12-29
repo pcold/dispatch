@@ -18,7 +18,7 @@ setup() {
   export STUB="$T/stub" HOME="$T/home" PATH="$ROOT/tests/stubs:$PATH"
   export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com
   export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
-  unset GIT_CONFIG_COUNT DISPATCH_GIT_CONFIG_COUNT
+  unset GIT_CONFIG_COUNT DISPATCH_GIT_CONFIG_COUNT DISPATCH_PUSH_GUARD
   mkdir -p "$STUB/release" "$HOME" "$T/d/tickets"
   printf '#!/bin/sh\necho "$@" >> "%s/notified"\n' "$T" > "$T/notify"
   chmod +x "$T/notify"
@@ -253,6 +253,7 @@ test_worktree_lifecycle() {
   eq "$(git -C "$T/repo" branch --list "$branch")" ""
   eq "$(git -C "$T/repo" worktree list | wc -l | tr -d ' ')" 1
   eq "$(dispatch status | grep -c ABC-1)" 0
+  [ ! -e "$T/d/push-guard/ABC-1" ] || fail "the push guard still exists"
 }
 test_cleanup_keeps_unpushed_commits_for_requeue() {
   queue 1
@@ -850,7 +851,7 @@ test_push_guard_keeps_the_hooks_of_the_project() {
   session_git commit -q --allow-empty -m work
   eq "$(git -C "$T/wt/abc-1" log -1 --format=%s)" "work relative"
   # Installed only for a project that has it.
-  [ ! -e "$T/d/push-guard/hooks/reference-transaction" ] || fail "a slow hook that the project lacks"
+  [ ! -e "$T/d/push-guard/ABC-1/hooks/reference-transaction" ] || fail "a slow hook that the project lacks"
   printf '#!/bin/sh\ntouch "%s/transaction"\n' "$T" > "$T/wt/abc-1/.hooks/reference-transaction"
   chmod +x "$T/wt/abc-1/.hooks/reference-transaction"
   finish 1 0 ""; dispatch once; eventually started 2
@@ -900,10 +901,10 @@ test_push_guard_is_repaired_at_the_next_launch() {
   queue 1
   dispatch once; eventually started 1
   git -C "$T/wt/abc-1" commit -q --allow-empty -m work
-  echo '#!/bin/sh' > "$T/d/push-guard/hooks/pre-push"
+  echo '#!/bin/sh' > "$T/d/push-guard/ABC-1/hooks/pre-push"
   finish 1 0 ""; dispatch once; eventually started 2
   refused main origin HEAD:main
-  chmod -x "$T/d/push-guard/hooks/pre-push"
+  chmod -x "$T/d/push-guard/ABC-1/hooks/pre-push"
   finish 1 0 ""; dispatch once; eventually started 3
   refused main origin HEAD:main
 }

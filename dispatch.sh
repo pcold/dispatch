@@ -207,8 +207,9 @@ fill_slots() {
 }
 
 # ---------- jobs ----------
-install_push_guard() { # <worktree>; job.sh points the git of each session at these hooks
-  local hook dir="$DISPATCH_HOME/push-guard"
+install_push_guard() { # <ticket>; job.sh points the git of its session at these hooks
+  local hook dir="$DISPATCH_HOME/push-guard/$1" wt
+  wt="$(sget "$1" worktree)"
   mkdir -p "$dir/hooks" && git config -f "$dir/gitconfig" core.hooksPath "$dir/hooks" &&
     git config -f "$dir/gitconfig" push.default simple || return 1
   # Git then ignores the project's hooks directory, so every hook that a session can trigger needs an entry.
@@ -218,7 +219,7 @@ install_push_guard() { # <worktree>; job.sh points the git of each session at th
     sendemail-validate post-index-change reference-transaction; do
     case "$hook" in post-index-change | reference-transaction)
       # Git runs these many times in a rebase or fetch, so only if the project has them.
-      (cd "$1" && [ -x "$(git rev-parse --git-path hooks)/$hook" ]) || continue ;;
+      (cd "$wt" && [ -x "$(git rev-parse --git-path hooks)/$hook" ]) || continue ;;
     esac
     { [ -x "$dir/hooks/$hook" ] && cmp -s "$ENGINE/git-hook.sh" "$dir/hooks/$hook"; } ||
       { cp "$ENGINE/git-hook.sh" "$dir/hook.tmp" && mv -f "$dir/hook.tmp" "$dir/hooks/$hook"; } || return 1
@@ -311,7 +312,7 @@ launch() { # <ticket>
   base="$LOGS/$t-$n"
   write_prompt "$t" > "$base.prompt.md"
   # Without the guard, job.sh does not start the session.
-  install_push_guard "$(sget "$t" worktree)" 2>> "$DISPATCH_HOME/dispatch.log" || log "$t: could not install the push guard"
+  install_push_guard "$t" 2>> "$DISPATCH_HOME/dispatch.log" || log "$t: could not install the push guard"
   rm -f "${STATE:?}/${t:?}.exit"
   session="$(sget "$t" session)"
   if [ -z "$(sget "$t" began)" ]; then
@@ -328,7 +329,7 @@ launch() { # <ticket>
   set_status "$t" running
   # nohup and /dev/null: the job outlives the loop and never shares its stdin.
   DISPATCH_ENGINE="$ENGINE" BUILD_LOCK="$BUILD_LOCK" DISPATCH_BASE_BRANCH="$BASE_BRANCH" \
-    DISPATCH_PUSH_GUARD="$DISPATCH_HOME/push-guard" nohup "$BASH" "$ENGINE/job.sh" "$t" \
+    DISPATCH_PUSH_GUARD="$DISPATCH_HOME/push-guard/$t" nohup "$BASH" "$ENGINE/job.sh" "$t" \
     "$(sget "$t" worktree)" "$base" "$STATE/$t.exit" "$MODEL" "$PERMISSION_MODE" \
     "$flag" "$session" < /dev/null >> "$LOGS/job-wrapper.log" 2>&1 3<&- &
   sset "$t" pid "$!"
@@ -499,6 +500,7 @@ cleanup() { # <ticket>; removes the worktree and forgets the ticket, never disca
     fi
   fi
   check_transition "$t" removed
+  rm -rf "${DISPATCH_HOME:?}/push-guard/${t:?}"
   rm -f "${STATE:?}/${t:?}.state"
   log "$t: cleaned up"
 }
