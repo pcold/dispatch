@@ -4,7 +4,7 @@
 # $STUB/no-session makes it fail before the session begins, with the text of that file on stderr. $STUB/build is a command to run under the lock.
 # $STUB/commands lists the slash commands that it has, one per line. While $STUB/slow exists, it lists them after 10 seconds.
 # It records each plugin command in $STUB/plugin-calls. $STUB/plugins/<plugin> has the commands that installing the plugin adds. A plugin
-# without that file, or whose marketplace was not added in this project, fails to install.
+# without that file fails to install, and so does every plugin until some marketplace has been added.
 if [ "$1" = plugin ]; then
   cat > /dev/null # like a command that reads its input
   echo "$PWD: $*" >> "$STUB/plugin-calls"

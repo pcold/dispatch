@@ -191,8 +191,9 @@ tokens.
 If the skill is missing, the engine first installs the plugins that `.claude/settings.json` in `REPO_DIR` enables. It adds
 the marketplace of a plugin from `extraKnownMarketplaces`, installs the plugin and asks `claude` again, one plugin at a
 time until the skill is there. If `MODE` names a plugin, it only tries that one. It installs for the project, which
-includes the ticket worktrees, and not for the user's other projects. `dispatch.log` has the output. The sessions run
-with the plugin, so only enable plugins that you trust.
+includes the ticket worktrees, and not for the user's other projects. `dispatch.log` has the output. Each plugin
+command is stopped after 300 seconds, so a start that installs plugins can take minutes. The sessions run with
+the plugin, so only enable plugins that you trust.
 
 The engine adds a marketplace only if its `source` is one of these, without other fields, because `claude` would change
 the settings file for others: `github` with `repo`, `git` with a `url` that ends in `.git`, or `directory` or `file` with
