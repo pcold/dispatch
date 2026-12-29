@@ -11,9 +11,10 @@ engine="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 case "$kind" in review | interrogate) ;; *) echo "usage: local-review.sh [interrogate]" >&2; exit 1 ;; esac
 # Only one at a time, so that two cannot both be the first. The lock also stops the review when the job ends.
 if [ "${DISPATCH_REVIEW_LOCK:-}" != "$guard/review.lock" ]; then
-  export DISPATCH_REVIEW_LOCK="$guard/review.lock"
+  export DISPATCH_REVIEW_LOCK="$guard/review.lock" DISPATCH_BUILD_LOCK="${BUILD_LOCK:-}"
   BUILD_LOCK="$DISPATCH_REVIEW_LOCK" exec "$engine/build-lock.sh" "$BASH" "$engine/local-review.sh" "$@"
 fi
+export BUILD_LOCK="$DISPATCH_BUILD_LOCK" # a build in the review must not wait for the lock of the review
 
 log() { printf '%s %s: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${guard##*/}" "$*" >> "${guard%/push-guard/*}/dispatch.log"; }
 refuse() { log "refused a local review ($kind): $*"; echo "dispatch: refused a local review: $*" >&2; exit 3; }
@@ -44,9 +45,10 @@ if [ "$kind" = interrogate ]; then
     refuse "the diff is not high-risk, because it changes nothing in HIGH_RISK_PATHS"
   options=(--permission-mode "$DISPATCH_PERMISSION_MODE") # it proves its findings with runs
 else
-  options=(--permission-mode default "--allowedTools=Read,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git grep:*)")
+  options=(--permission-mode default) # without a person to ask, this refuses everything except reading
 fi
 
+labels="${DISPATCH_BLOCKING_LABELS:-none}"
 prompt() {
   [ "$kind" = review ] || echo /interrogate
   cat << END
@@ -54,7 +56,7 @@ Review the whole diff "git diff $range" of this repository, as its CI review doe
 file exists. Read the code around a line before you report it. Do not change the branch or its files, and never push.
 
 Start each finding with its place and its severity, such as "src/a.sh:12 **DEFECT**". These severities block:
-${DISPATCH_BLOCKING_LABELS//,/, }. A preference that no rule covers is a **NIT**, which does not block.
+${labels//,/, }. A preference that no rule covers is a **NIT**, which does not block.
 
 End your final message with one line, exactly one of:
 LOCAL_REVIEW: blocking

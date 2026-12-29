@@ -32,6 +32,7 @@ if [ "$2" = --model ]; then
   echo "$*" >> "$STUB/reviews"
   cat > "$STUB/review-prompt"
   env | cut -d= -f1 > "$STUB/review-env"
+  [ ! -f "$STUB/review-build" ] || "$DISPATCH_ENGINE/build-lock.sh" bash "$STUB/review-build"
   exec cat "$STUB/review"
 fi
 ticket="$(basename "$PWD" | tr '[:lower:]' '[:upper:]')"

@@ -84,7 +84,8 @@ session it also sets `push.default` to `simple`. A plain `git push` therefore ig
 In a session, a git hook refuses every push to `BASE_BRANCH` or to the default branch of the remote, and prints
 `dispatch: refused to push to <branch>`. It also refuses every push after the [cap](#caps). This applies to the clone in
 `REPO_DIR` and its other worktrees too, but only in the session. Other repositories, such as test fixtures and
-submodules, are not affected. The project's own git hooks still run. A session without the hook does not start, and its attempt ends with exit code 98.
+submodules, are not affected. The project's own git hooks still run. A session without the hook does not start, and its
+attempt ends with exit code 98.
 
 The hook prevents mistakes. `git push --no-verify` skips it, so protect the branch on GitHub too. The hook works through
 `core.hooksPath`, so install the project's git hooks in the clone and not in a session. An installer that
@@ -115,9 +116,9 @@ change is tried again in the next pass.
 
 - **Ticket** is the [status](#queue-a-ticket), or a step of the engine: `resume-queued`, `retry-queued`,
   `session-starting` or `parking`. No session starts while the change to a draft fails. `parking` is the step before a
-  session's `review-cap` parks the ticket. The steps except `session-starting` do not look for a merge.
-  A later step of the same pass does, or the next pass. The engine looks for the pull request of a `queued` or
-  `running` ticket only at these steps, and never for that of a `merged` one.
+  session's `review-cap` parks the ticket. The steps except `session-starting` do not look for a merge. A later step of
+  the same pass does, or the next pass. The engine looks for the pull request of a `queued` or `running` ticket only at
+  these steps, and never for that of a `merged` one.
 - **Pull request** is `unreadable` if the engine could not read the reported one, and `other-branch` if that one is from
   another branch or a fork, whatever its state. Otherwise it is `merged`, `closed`, or, if it is open, `draft` or
   `ready`. The values with `branch-` come from a search by the ticket's branch, which leaves out forks. The engine

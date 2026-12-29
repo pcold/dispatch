@@ -2028,7 +2028,7 @@ test_first_local_review_always_runs() {
   review_session
   finds NIT clean; local_review 0
   has "$T/out" "a.sh:1 **NIT**"
-  has "$STUB/reviews" "-p --model opus --permission-mode default --allowedTools=Read,"
+  has "$STUB/reviews" "-p --model opus --permission-mode default"
   has "$STUB/review-prompt" 'Review the whole diff "git diff origin/main...HEAD"'
   has "$STUB/review-prompt" "Follow docs/rules.md if"
   has "$STUB/review-prompt" "DEFECT, NEEDS JUSTIFICATION. A preference" # a NIT does not block here in any project
@@ -2076,6 +2076,17 @@ test_interrogate_needs_a_high_risk_diff() {
   refused_review "the diff has not changed since the first one"
   change a.sh; local_review 0
   change a.sh; refused_review "there were two before this push already"
+}
+test_build_in_a_local_review_uses_the_lock_of_the_project() {
+  local limit
+  config "BUILD_LOCK='$T/build.lock'" "HIGH_RISK_PATHS=a.sh"
+  review_session
+  echo "echo \"built under \$BUILD_LOCK\" > '$T/built'" > "$STUB/review-build"
+  finds NIT clean
+  # The lock of the review would never be free, so do not wait for it without a limit.
+  (BUILD_LOCK="$T/build.lock" local_review 0 interrogate) & limit="$!"
+  eventually gone "$limit"
+  eq "$(cat "$T/built" 2> /dev/null)" "built under $T/build.lock"
 }
 test_empty_high_risk_paths_turn_interrogate_off() {
   config "HIGH_RISK_PATHS=''"
