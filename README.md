@@ -457,11 +457,17 @@ another order needs no restart.
 
 ## Automated review
 
-Claude reviews a pull request from this repository when it is opened or reopened, against the [review
-contract](.github/review-contract.md). A push does not start a review. To review a new head, add the
-`re-review` label, which the review removes when it ends. Other labels do not start a review. The `head-review
-/ Review at head` check fails until a completed review covers the head of a high-risk pull request, such as
-one that changes a workflow. It is not a required check.
+Claude reviews a pull request from this repository against the [review contract](.github/review-contract.md) when it is
+opened. The shared workflow decides [which pushes start another
+review](https://github.com/pcold/actions#when-it-reviews). To review a head in any other case, add the `re-review`
+label, which the review removes when it ends. Other labels do not start a review.
+
+The commit status `review/verdict` shows whether the review lets the head merge. It is pending until the review ends.
+The shared workflow also decides [when it succeeds](https://github.com/pcold/actions#mirror-the-verdict-as-a-status). A
+pull request from a fork gets no status.
+
+The `head-review / Review at head` check fails until a completed review covers the head of a high-risk pull request,
+such as one that changes a workflow. It is not a required check.
 
 ## License
 
