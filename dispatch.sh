@@ -46,6 +46,27 @@ load_config() { # <file>
   PIDFILE="$DISPATCH_HOME/dispatch.pid"
 }
 
+# Every status change the engine makes, as "from to". docs/workflow.md draws the same ones, and
+# tests/run.sh compares the two. A ticket without a status is "queued". "removed" is after cleanup.
+TRANSITIONS="
+queued running
+queued done
+queued stuck
+queued removed
+running done
+running waiting
+running stuck
+waiting running
+waiting done
+waiting stuck
+waiting removed
+stuck running
+stuck waiting
+stuck done
+stuck removed
+done removed
+"
+
 # ---------- ticket state: one key=value file per ticket ----------
 sget() { # <ticket> <key>
   [ -f "$STATE/$1.state" ] || return 0
@@ -56,13 +77,24 @@ sset() { # <ticket> <key> <value>
   { [ ! -f "$f" ] || LC_ALL=C grep -v "^$2=" "$f"; printf '%s=%s\n' "$2" "$3"; } > "$f.tmp"
   mv -f "$f.tmp" "$f"
 }
+check_transition() { # <ticket> <new status>; only logs, because losing a status is worse. The tests fail on it.
+  local from
+  from="$(sget "$1" status)"
+  from="${from:-queued}"
+  [ "$from" != "$2" ] || return 0
+  case "$TRANSITIONS" in *$'\n'"$from $2"$'\n'*) ;; *) log "$1: undeclared transition: $from $2" ;; esac
+}
+set_status() { # <ticket> <status>
+  check_transition "$1" "$2"
+  sset "$1" status "$2"
+}
 tickets_with_state() {
   local f
   for f in "$STATE"/*.state; do [ ! -f "$f" ] || basename "$f" .state; done
 }
 mark_stuck() { # <ticket> <reason>
   sset "$1" reason "$2"
-  sset "$1" status stuck
+  set_status "$1" stuck
   log "$1: stuck: $2"
   # In the background, so that a slow command cannot stop the loop.
   if [ -n "$NOTIFY_CMD" ]; then
@@ -196,7 +228,7 @@ prepare_worktree() { # <ticket>; 0 ready, 1 finished without a session, 2 tempor
   if [ -z "$pr" ]; then log "$t: could not list pull requests; will retry"; return 2; fi
   if [ "$pr" = merged ]; then
     sset "$t" reason "the pull request for $branch is merged"
-    sset "$t" status "done"
+    set_status "$t" "done"
     log "$t: done: the pull request for $branch is merged"
     return 1
   fi
@@ -264,7 +296,7 @@ launch() { # <ticket>
   sset "$t" pid ""
   sset "$t" progress ""
   sset "$t" reason ""
-  sset "$t" status running
+  set_status "$t" running
   # nohup and /dev/null: the job outlives the loop and never shares its stdin.
   DISPATCH_ENGINE="$ENGINE" BUILD_LOCK="$BUILD_LOCK" nohup "$BASH" "$ENGINE/job.sh" "$t" \
     "$(sget "$t" worktree)" "$base" "$STATE/$t.exit" "$MODEL" "$PERMISSION_MODE" \
@@ -290,7 +322,7 @@ finish_job() { # <ticket> [why the engine stopped it]
   sset "$t" exit_code "${code:-unknown}"
   sset "$t" result "$result"
   if [ "${code:-0}" = 0 ] && [[ "$result" =~ ^ready\ [0-9]+\ [0-9a-f]{40}$ ]]; then
-    sset "$t" status "done"
+    set_status "$t" "done"
     log "$t: done: $result"
   elif [ "${result#stuck }" != "$result" ]; then
     mark_stuck "$t" "${result#stuck }"
@@ -302,7 +334,7 @@ finish_job() { # <ticket> [why the engine stopped it]
     else
       sset "$t" resumes "$((${n:-0} + 1))"
       sset "$t" reason "$why"
-      sset "$t" status waiting
+      set_status "$t" waiting
       log "$t: will resume: $why"
     fi
   fi
@@ -358,7 +390,7 @@ retry_incomplete() { # a restart gives every unfinished ticket its full number o
       stuck)
         [ ! -e "$STATE/$t.held" ] || continue
         sset "$t" resumes 0
-        sset "$t" status waiting
+        set_status "$t" waiting
         log "$t: retrying after a restart; it was stuck: $(sget "$t" reason)"
         ;;
     esac
@@ -436,6 +468,7 @@ cleanup() { # <ticket>; removes the worktree and forgets the ticket, never disca
       echo "$t: kept local branch $branch because it has unpushed commits"
     fi
   fi
+  check_transition "$t" removed
   rm -f "${STATE:?}/${t:?}.state"
   log "$t: cleaned up"
 }

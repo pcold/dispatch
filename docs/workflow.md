@@ -1,0 +1,91 @@
+# Workflow
+
+How a ticket moves through the engine. Solid lines and boxes are implemented. Dashed ones are planned, and each
+names the ticket that will add it.
+
+```mermaid
+flowchart TD
+  %% One node or edge per line. tests/run.sh reads this block and compares it with TRANSITIONS in dispatch.sh.
+  classDef planned stroke-dasharray: 5 5
+  classDef step stroke-width: 3px
+
+  linear["Linear ticket is ready<br/>planned SCA-295"]:::planned
+  queued["queued<br/>waits for a free slot, its blockers and the end of a hold"]
+  footprint{"Footprint and streams<br/>planned SCA-305"}:::planned
+  running["running<br/>claude -p session: work, local gate, push, pull request"]
+  waiting["waiting<br/>resumes when a slot is free and it is not blocked or held"]
+  stuck["stuck<br/>runs NOTIFY_CMD"]
+  done["done<br/>session reported a ready pull request, or it is merged"]
+  removed["removed<br/>worktree and state are gone"]
+  ready_to_push["Ready to push, local branch only<br/>planned SCA-305"]:::planned
+  in_review["Pull request, CI and review<br/>planned SCA-296"]:::planned
+  findings_gate{"Findings gate<br/>planned SCA-297"}:::planned
+  fix_round["Batched fix round, one push<br/>planned SCA-302"]:::planned
+  parked["Park and escalate<br/>planned SCA-302"]:::planned
+  ready_to_merge["Ready to merge<br/>planned SCA-296"]:::planned
+  merged["Merged<br/>planned SCA-296"]:::planned
+  costs["CI and model costs<br/>planned SCA-307"]:::planned
+  runner_costs["Self-hosted runner costs<br/>planned SCA-310"]:::planned
+
+  queued -->|launch| running
+  queued -->|pull request already merged| done
+  queued -->|cannot start| stuck
+  queued -->|cleanup| removed
+  running -->|DISPATCH_RESULT: ready| done
+  running -->|no result, or the stall watchdog stopped it, and resumes are left| waiting
+  running -->|DISPATCH_RESULT: stuck, or MAX_RESUMES used| stuck
+  waiting -->|resume| running
+  waiting -->|pull request already merged| done
+  waiting -->|cannot start| stuck
+  waiting -->|cleanup| removed
+  stuck -->|queued again| running
+  stuck -->|restart of run, unless held| waiting
+  stuck -->|queued again, pull request already merged| done
+  stuck -->|cleanup| removed
+  done -->|cleanup| removed
+
+  linear -.->|planned SCA-295: auto-pull| queued
+  queued -.->|planned SCA-305: compare footprints| footprint
+  footprint -.->|planned SCA-305: no overlap, parallel stream| running
+  footprint -.->|planned SCA-305: overlap, held serial on top of the open branch| running
+  running -.->|planned SCA-305: gate passed, base not merged| ready_to_push
+  ready_to_push -.->|planned SCA-305: base changed, merge it and rerun the gate| ready_to_push
+  ready_to_push -.->|planned SCA-305: base merged, gate passes, push| in_review
+  ready_to_push -.->|planned SCA-305: base merged, gate fails| running
+  done -.->|planned SCA-296: check the pull request at its head| in_review
+  in_review -.->|planned SCA-297: read the review findings| findings_gate
+  findings_gate -.->|planned SCA-302: open findings| fix_round
+  findings_gate -.->|planned SCA-297: all addressed, CI green| ready_to_merge
+  fix_round -.->|planned SCA-302: new CI run and review| in_review
+  fix_round -.->|planned SCA-302: replies only, same head| findings_gate
+  fix_round -.->|planned SCA-302: review and CI cap reached| parked
+  ready_to_merge -.->|planned SCA-296: merge detected| merged
+  merged -.->|planned SCA-306: automatic cleanup| removed
+  running -.->|planned SCA-307: model usage| costs
+  in_review -.->|planned SCA-307: CI runs and minutes| costs
+  runner_costs -.->|planned SCA-310: runner spend per day| costs
+  costs -.->|planned SCA-307: CI and runner spend over the threshold| parked
+```
+
+- **Stall watchdog.** It stops a session whose output has not grown for `STALL_TIMEOUT` seconds. The ticket then
+  resumes, up to `MAX_RESUMES` times, and after that it is `stuck`.
+- **Hold and blockers.** Neither is a status. They only stop the engine from starting or resuming a ticket, until
+  `release` or until the blocker is `done` or merged. A running session continues.
+- **Local gate.** The engine puts `GATES` in the prompt, and the session runs it. The engine does not check it.
+
+## Keep it in sync
+
+`TRANSITIONS` in `dispatch.sh` declares every status change. The `test` check fails in these cases:
+
+- The table and the solid lines or boxes differ.
+- The code sets a status that the table lacks, or a test makes the engine log an undeclared change.
+- A planned entry names no ticket, or is already in the table.
+- A line has another form than these: `a -->|label| b`, `a -.->|label| b`, `id["label"]` or `id{"label"}`. A box can
+  end in `:::planned` or `:::step`. Each line and each box needs its own line of text, and every end needs a box.
+
+When a planned change lands, add its rows to `TRANSITIONS`, draw them solid (`-->`, without `:::planned`) and
+remove the `planned SCA-n` text.
+
+Some boxes are steps of the engine and not a ticket status, for example cost tracking. When such a step lands, give
+its box the class `:::step` instead. The box and its solid lines then need no rows in `TRANSITIONS`. The check cannot
+tell that a step is in the code, so remove its planned mark in the pull request that adds it.
