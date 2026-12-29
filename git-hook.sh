@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Runs as every git hook of a session in the ticket's repository, under the name of the hook. dispatch.sh and job.sh
-# set it up. A push to the base branch or to the default branch of the remote is refused. Then the project's own hook runs.
+# Runs as the git hooks of a session in the ticket's repository, under the name of each hook. dispatch.sh and job.sh
+# set it up. It refuses a push to the base branch or to the default branch of the remote, and then runs the project's
+# own hook.
 set -u
-name="$(basename "$0")"
+name="${0##*/}"
 # The hooks directory without the git settings that job.sh added.
 hook="$(GIT_CONFIG_COUNT="$DISPATCH_GIT_CONFIG_COUNT" git rev-parse --git-path hooks)/$name"
 if [ "$name" != pre-push ]; then

@@ -24,7 +24,7 @@ The engine contains no project settings. Each project keeps a config file and a 
 ```
 
 Only one dispatcher runs per `DISPATCH_HOME`. Stop it with `kill <loop pid>`, using the pid from `status`.
-Sessions keep running, and the next start collects their results. To stop one session for good, run
+Sessions keep running, and the next start collects their results. Restart it after you update the engine. To stop one session for good, run
 `hold ABC-12` and then `pkill -P <ticket pid>`. Use `nohup` to keep the loop running after you log out.
 
 ## Queue a ticket
@@ -57,16 +57,18 @@ until `release`.
 
 ## Pushes
 
-The engine sets the upstream of each ticket branch to the branch of the same name on `origin`, so a plain `git push`
-does not depend on the git config of the machine.
+The engine sets the upstream and the push remote of each ticket branch to the branch of the same name on `origin`. In a
+session it also sets `push.default` to `simple`, so a plain `git push` does not depend on the git config of the machine.
 
 In a session, a git hook refuses every push to `BASE_BRANCH` or to the default branch of the remote, and prints
 `dispatch: refused to push to <branch>`. This also applies to the clone in `REPO_DIR` and its other worktrees, but only
-in the session. Other repositories, such as test fixtures, are not affected. The project's own git hooks still run.
+in the session. Other repositories, such as test fixtures and submodules, are not affected. The project's own git hooks still run.
 A session without the hook does not start, and its attempt ends with exit code 98.
 
 The hook prevents mistakes. `git push --no-verify` skips it, so protect the branch on GitHub too. The hook works through
-`core.hooksPath`, so install the project's git hooks in the clone and not in a session.
+`core.hooksPath`, so install the project's git hooks in the clone and not in a session. In a session,
+`git rev-parse --git-path hooks` prints the engine's directory, also inside a project hook. The hooks
+`post-index-change` and `reference-transaction` run only if the project had them at a launch.
 
 ## Resume and retry
 

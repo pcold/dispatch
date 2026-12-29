@@ -207,20 +207,26 @@ fill_slots() {
 }
 
 # ---------- jobs ----------
-install_push_guard() { # job.sh points the git of each session at these hooks
+install_push_guard() { # <worktree>; job.sh points the git of each session at these hooks
   local hook dir="$DISPATCH_HOME/push-guard"
-  mkdir -p "$dir/hooks" && git config -f "$dir/gitconfig" core.hooksPath "$dir/hooks" || return 1
+  mkdir -p "$dir/hooks" && git config -f "$dir/gitconfig" core.hooksPath "$dir/hooks" &&
+    git config -f "$dir/gitconfig" push.default simple || return 1
   # Git then ignores the project's hooks directory, so every hook that a session can trigger needs an entry.
   # Copies, and checked at each launch, because a hook installer in a session can write to this directory.
   for hook in applypatch-msg pre-applypatch post-applypatch pre-commit pre-merge-commit prepare-commit-msg \
     commit-msg post-commit pre-rebase post-checkout post-merge pre-push pre-auto-gc post-rewrite \
     sendemail-validate post-index-change reference-transaction; do
-    cmp -s "$ENGINE/git-hook.sh" "$dir/hooks/$hook" ||
+    case "$hook" in post-index-change | reference-transaction)
+      # Git runs these many times in a rebase or fetch, so only if the project has them.
+      (cd "$1" && [ -x "$(git rev-parse --git-path hooks)/$hook" ]) || continue ;;
+    esac
+    { [ -x "$dir/hooks/$hook" ] && cmp -s "$ENGINE/git-hook.sh" "$dir/hooks/$hook"; } ||
       { cp "$ENGINE/git-hook.sh" "$dir/hook.tmp" && mv -f "$dir/hook.tmp" "$dir/hooks/$hook"; } || return 1
   done
 }
 track_own_branch() { # <branch>; a plain push must not depend on the git config of the host
   git -C "$REPO_DIR" config --replace-all "branch.$1.remote" origin &&
+    git -C "$REPO_DIR" config --replace-all "branch.$1.pushRemote" origin &&
     git -C "$REPO_DIR" config --replace-all "branch.$1.merge" "refs/heads/$1"
 }
 prepare_worktree() { # <ticket>; 0 ready, 1 finished without a session, 2 temporary failure
@@ -305,7 +311,7 @@ launch() { # <ticket>
   base="$LOGS/$t-$n"
   write_prompt "$t" > "$base.prompt.md"
   # Without the guard, job.sh does not start the session.
-  install_push_guard 2>> "$DISPATCH_HOME/dispatch.log" || log "$t: could not install the push guard"
+  install_push_guard "$(sget "$t" worktree)" 2>> "$DISPATCH_HOME/dispatch.log" || log "$t: could not install the push guard"
   rm -f "${STATE:?}/${t:?}.exit"
   session="$(sget "$t" session)"
   if [ -z "$(sget "$t" began)" ]; then

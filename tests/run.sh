@@ -18,7 +18,7 @@ setup() {
   export STUB="$T/stub" HOME="$T/home" PATH="$ROOT/tests/stubs:$PATH"
   export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com
   export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
-  unset GIT_CONFIG_COUNT
+  unset GIT_CONFIG_COUNT DISPATCH_GIT_CONFIG_COUNT
   mkdir -p "$STUB/release" "$HOME" "$T/d/tickets"
   printf '#!/bin/sh\necho "$@" >> "%s/notified"\n' "$T" > "$T/notify"
   chmod +x "$T/notify"
@@ -769,7 +769,8 @@ refused() { # <branch> <git push arguments...>
   local branch="$1" before
   shift
   before="$(origin_ref "$branch")"
-  ! session_git push "$@" 2> "$T/err" || fail "not refused: git push $*"
+  if [ "${1:-}" = -c ]; then set -- "$1" "$2" push; else set -- push "$@"; fi
+  ! session_git "$@" 2> "$T/err" || fail "not refused: git $*"
   has "$T/err" "dispatch: refused to push to $branch"
   eq "$(origin_ref "$branch")" "$before"
 }
@@ -812,7 +813,7 @@ test_push_to_the_default_branch_is_refused() {
   eq "$(origin_ref dispatch/abc-1-fix-the-thing-1)" ""
   # Even if the session makes its branch track main.
   git -C "$T/wt/abc-1" branch -q --set-upstream-to=origin/main
-  refused main
+  refused main -c push.default=upstream
   session_git push -q origin HEAD:refs/heads/feature/main HEAD:refs/tags/main || fail "refused another ref named main"
 }
 test_push_to_base_and_default_branch_is_refused() {
@@ -848,6 +849,13 @@ test_push_guard_keeps_the_hooks_of_the_project() {
   chmod +x "$T/wt/abc-1/.hooks/commit-msg"
   session_git commit -q --allow-empty -m work
   eq "$(git -C "$T/wt/abc-1" log -1 --format=%s)" "work relative"
+  # Installed only for a project that has it.
+  [ ! -e "$T/d/push-guard/hooks/reference-transaction" ] || fail "a slow hook that the project lacks"
+  printf '#!/bin/sh\ntouch "%s/transaction"\n' "$T" > "$T/wt/abc-1/.hooks/reference-transaction"
+  chmod +x "$T/wt/abc-1/.hooks/reference-transaction"
+  finish 1 0 ""; dispatch once; eventually started 2
+  session_git commit -q --allow-empty -m work
+  [ -f "$T/transaction" ] || fail "the project's reference-transaction hook did not run"
 }
 test_push_guard_covers_the_whole_ticket_repository_only() {
   mv "$T/repo" "$T/re[p]o*"
@@ -863,6 +871,10 @@ test_push_guard_covers_the_whole_ticket_repository_only() {
   git -C "$T/re[p]o*" commit -q --allow-empty -m "in the clone itself"
   ! session_git -C "$T/re[p]o*" push -q origin main 2> "$T/err" || fail "not refused in the clone itself"
   has "$T/err" "dispatch: refused to push to main"
+  git -C "$T/wt/abc-1" -c protocol.file.allow=always submodule --quiet add "$T/origin.git" sub
+  git -C "$T/wt/abc-1/sub" commit -q --allow-empty -m "in a submodule"
+  session_git -C "$T/wt/abc-1/sub" push -q origin HEAD:main || fail "refused a push from a submodule"
+  git -C "$T/other" pull -q --rebase
   session_git -C "$T/other" push -q origin main || fail "refused a push from another repository"
 }
 test_session_does_not_start_without_the_push_guard() {
@@ -873,7 +885,7 @@ test_session_does_not_start_without_the_push_guard() {
   eventually test -f "$T/d/state/ABC-1.exit"
   dispatch once
   eq "$(state 1 status) $(state 1 exit_code)" "stuck 98"
-  has "$T/d/logs/ABC-1-1.stderr" "push guard is not active"
+  has "$T/d/logs/ABC-1-1.stderr" "the push guard is not active"
   rm "$T/d/push-guard"
   # A setting with a higher priority turns the guard off.
   echo 1 >> "$T/d/queue.txt"
@@ -887,10 +899,46 @@ test_push_guard_is_repaired_at_the_next_launch() {
   host_tracks_main
   queue 1
   dispatch once; eventually started 1
+  git -C "$T/wt/abc-1" commit -q --allow-empty -m work
   echo '#!/bin/sh' > "$T/d/push-guard/hooks/pre-push"
   finish 1 0 ""; dispatch once; eventually started 2
-  git -C "$T/wt/abc-1" commit -q --allow-empty -m work
   refused main origin HEAD:main
+  chmod -x "$T/d/push-guard/hooks/pre-push"
+  finish 1 0 ""; dispatch once; eventually started 3
+  refused main origin HEAD:main
+}
+test_dispatcher_in_a_session_has_a_working_push_guard() {
+  host_tracks_main
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=outer
+  queue 1
+  dispatch once; eventually started 1
+  while IFS= read -r line; do export "${line?}"; done < "$STUB/calls/ABC-1/git-env"
+  finish 1 0 ""; dispatch once; eventually started 2
+  eq "$(session_git config user.name) $(sed -n 's/^GIT_CONFIG_COUNT=//p' "$STUB/calls/ABC-1/git-env")" "outer 3"
+  # A hook that calls itself never returns.
+  session_git commit -q --allow-empty -m work &
+  eventually gone "$!"
+  eq "$(git -C "$T/wt/abc-1" log -1 --format=%s)" work
+  refused main origin HEAD:main
+}
+test_plain_push_ignores_the_push_settings_of_the_host() {
+  local setting branch="dispatch/abc-1-fix-the-thing-1"
+  git config --global remote.pushDefault fork
+  git init -q --bare "$T/fork.git"
+  git -C "$T/repo" remote add fork "$T/fork.git"
+  queue 1
+  dispatch once; eventually started 1
+  for setting in nothing matching upstream current simple; do
+    git config --global push.default "$setting"
+    git -C "$T/wt/abc-1" commit -q --allow-empty -m "$setting"
+    session_git push -q || fail "a plain push failed with push.default=$setting"
+    eq "$(origin_ref "$branch")" "$(git -C "$T/wt/abc-1" rev-parse HEAD)"
+  done
+}
+test_loop_of_an_older_engine_does_not_start_a_session() {
+  ! "$BASH" "$ROOT/job.sh" ABC-1 "$T/repo" "$T/log" "$T/exit" opus x --session-id x || fail "job.sh succeeded"
+  eq "$(cat "$T/exit")" 98
+  has "$T/log.stderr" "Restart the dispatcher"
 }
 
 echo "bash $BASH_VERSION"
