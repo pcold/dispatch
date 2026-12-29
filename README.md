@@ -216,12 +216,30 @@ it is refused. The engine then also needs `curl`. It does not log the key or pas
 ## Tests
 
 ```bash
-shellcheck ./*.sh example/*.sh tests/run.sh tests/stubs/*
+shellcheck ./*.sh example/*.sh self/*.sh tests/run.sh tests/stubs/*
 bash tests/run.sh
 ```
 
 The tests replace `claude`, `gh`, `curl` and the clock with stubs. CI runs them under the runner's bash and
 under bash 3.2.
+
+## Tickets of this repository
+
+The engine also runs the tickets of its own repository, with [self/config.sh](self/config.sh) and
+[self/prompt.md](self/prompt.md):
+
+```bash
+./dispatch.sh self/config.sh run
+```
+
+Run it from a clone that is only used for this. That clone is both the engine and `REPO_DIR`, and the queue is in
+`~/dispatch-self`. The gate needs `shellcheck`, and the sessions need the skill of the default [mode](#mode). To update
+the engine, stop the loop, pull and start it again.
+
+There is no list of tickets in the repository. A ticket that changes the same files as an earlier one, which is most
+often `dispatch.sh`, gets a `Blocked by:` line that names it. It then starts once the earlier one is merged, and other
+tickets can run at the same time. The loop reads the queue and the ticket files again in every pass, so a new ticket or
+another order needs no restart.
 
 ## Automated review
 
