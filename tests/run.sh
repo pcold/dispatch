@@ -1754,15 +1754,23 @@ First line.
   touch "$T/wt/abc-1/x.tf"; git -C "$T/wt/abc-1" add x.tf; work risky; push_passes
   has "$STUB/review-args" risky-model
 }
-test_push_that_skips_the_local_review_stays_a_draft() {
+skipping_the_review() { # ABC-1 pushes the refused commit with --no-verify and reports it
   local head
-  reviewed_session
-  finds DEFECT; push_refused "the local review found a DEFECT"
   session_git push -q --no-verify
   head="$(git -C "$T/wt/abc-1" rev-parse HEAD)"
   finish 1 0 "DISPATCH_RESULT: ready 7 $head"
   pr ".headRefOid = \"$head\" | .oid = \"$head\""; dispatch once; dispatch once
   eq "$(state 1 status) $(state 1 reason)" "in_review the local review has not passed at $head"
+}
+test_push_that_skips_the_local_review_stays_a_draft() {
+  reviewed_session
+  finds DEFECT; push_refused "the local review found a DEFECT"
+  skipping_the_review
+}
+test_push_after_an_unfinished_local_review_stays_a_draft() {
+  reviewed_session
+  push_refused "the local review did not finish"
+  skipping_the_review
 }
 test_local_review_needs_a_node_that_runs_typescript() {
   config LOCAL_REVIEW=review.yml

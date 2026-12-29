@@ -568,9 +568,9 @@ ready_check() { # <pr info> <sha>; prints a value of the check column of PR_ACTI
     elif .lost then "lost-findings"
     else "pass" end | gsub("[[:cntrl:]]"; " ")' 2>> "$DISPATCH_HOME/dispatch.log"
 }
-is_unreviewed() { # <ticket> <sha>; true if the ticket has local reviews, but none that passed this head
-  # Without any review, the head can be older than the setting.
-  [ -n "$LOCAL_REVIEW" ] && [ -s "$STATE/$1.reviews" ] &&
+is_unreviewed() { # <ticket> <sha>; true if a local review of the ticket has started, but none passed this head
+  # Before the first one, the head can be older than the setting.
+  [ -n "$LOCAL_REVIEW" ] && [ -f "$STATE/$1.reviews" ] &&
     [ "$(jq -s --arg head "$2" 'any(.[]; .head == $head and .defects == 0)' "$STATE/$1.reviews" 2>> "$DISPATCH_HOME/dispatch.log")" != true ]
 }
 check_pr() { # <ticket>; its session reported a ready pull request

@@ -41,6 +41,8 @@ review() { # prints the result as JSON
 record="$(jq -sc --arg head "$sha" '(last | select(.parks)) // ([.[] | select(.head == $head)] | last) // empty' \
   "$DISPATCH_REVIEWS" 2> /dev/null)"
 if [ -z "$record" ]; then
+  # Even if the review does not finish, the engine must see that the ticket needs one.
+  : >> "$DISPATCH_REVIEWS" || refuse "could not write the local reviews"
   tmp="$(mktemp -d)" || refuse "no temporary directory"
   trap 'rm -rf "${tmp:?}"' EXIT
   echo "dispatch: reviewing $sha before the push. This can take many minutes." >&2

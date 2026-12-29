@@ -121,8 +121,9 @@ the subscription, also if the CI pays for its own with API credits.
   if a ticket needs more rounds. The engine raises the limit for one command of a session to 30 minutes. The whole push
   must fit into that, with the project's own `pre-push` hook, or it is stopped and its review is lost.
 - `REPO_DIR` must be a full clone, neither shallow nor partial.
-- `git push --no-verify` skips the review. If the session then reports a head that has not passed, although the ticket has
-  other local reviews, the [ready check](#ready-check) keeps the pull request a draft.
+- `git push --no-verify` skips the review. If the session then reports a head that has not passed, the
+  [ready check](#ready-check) keeps the pull request a draft. This applies from the first push of the ticket that starts a
+  review, also if that review does not finish.
 
 `state/ABC-12.reviews` has one line of JSON for each review, with the fields `ticket`, `time`, `head`, `round`, `verdict`,
 `defects`, `model`, `findings` and `parks`. `cleanup` moves the lines to `local-reviews.jsonl`. Compare them with
@@ -141,7 +142,7 @@ checks it. The check passes if all of this is true:
   matrix different names.
 - Each check in `REVIEW_CHECKS` succeeded at the head. Leave it unset if the repository has no AI review.
 - No [finding of the AI review](#review-findings) that blocks is open, and no other review thread is unresolved.
-- If the ticket has [local reviews](#local-review), one of them found no DEFECT in this head.
+- If a [local review](#local-review) of the ticket has started, one has found no DEFECT in this head.
 - `FINDINGS_GATE`, if it is set, exits with 0.
 - GitHub reports that there is no merge conflict.
 
