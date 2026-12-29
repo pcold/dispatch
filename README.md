@@ -112,12 +112,20 @@ ready, because branch protection can keep a draft `BLOCKED`. If the protection r
 `in_review` until somebody approves, and only then does the `ready` event go out. The event does not ask for that
 approval.
 
-If the check fails, the engine makes the pull request a draft again, also after a person marked it ready. It does not
-do so while checks run, or because of the merge state. It also marks a draft ready again that a person made a draft,
-even if the ticket is held. To prevent that, leave a review thread unresolved. Before it queues or starts another
-session for a ticket, it makes the ticket's open pull request a draft too, and the session does not start until that
-succeeds. The repository must therefore support draft pull requests. `dispatch.log` has each change and each failed
-one, with the pull request, the direction, the reason and the SHA. A failed change is tried again in the next pass.
+The engine makes the pull request a draft again, also after a person marked it ready, in these cases:
+
+- Its head is not the reported one, even if checks still run there.
+- At the reported head, all checks have ended, and one failed, none ran, or one of `REVIEW_CHECKS` did not succeed.
+- All checks are green, and a review thread is unresolved or the findings gate reports open findings.
+
+In every other case, such as running checks at the reported head or a merge conflict, it leaves a pull request that is
+ready for review as it is. It also marks a draft ready again that a person made a draft, even if the ticket is held.
+To prevent that, leave a review thread unresolved.
+
+Before it queues or starts another session for a ticket, it makes the ticket's open pull request a draft too, and the
+session does not start until that succeeds. The repository must therefore support draft pull requests. `dispatch.log`
+has each change and each failed one, with the pull request, the direction, the reason and the SHA. A failed change is
+tried again in the next pass.
 
 The engine does not start a session for a pull request that fails the check. To do that, run `cleanup` and queue the
 ticket again. It also never accepts a head that the session did not report. It cannot read more than 100 check runs at
