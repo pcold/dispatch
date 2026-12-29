@@ -1501,6 +1501,7 @@ test_session_does_not_start_before_the_pull_request_is_a_draft() {
   eq "$(state 1 status)" waiting
   started 1 || fail "resumed while the pull request was ready for review"
   has "$T/d/dispatch.log" "ABC-1: could not change PR #7 to draft"
+  eq "$(state 1 reason)" "could not make its pull request a draft; see dispatch.log"
   rm "${STUB:?}/flip-down"
   dispatch once; eventually started 2
   eq "$(cat "$STUB/flips")" "7 draft=true"
@@ -1580,6 +1581,30 @@ test_outdated_ready_event_is_not_sent() {
   eq "$(sent)" ""
   checked '.isDraft = false' ready_to_merge "PR #7 is ready to merge at $SHA" ""
   eq "$(sent)" "ready "
+}
+test_cleanup_withdraws_a_ready_event() {
+  webhook
+  reported
+  echo 500 0.1 > "$STUB/webhook-code"
+  checked '.isDraft = false' ready_to_merge "PR #7 is ready to merge at $SHA" ""
+  rm "${STUB:?}/webhook-code" "${STUB:?}"/webhook/*
+  dispatch cleanup 1; dispatch once
+  eq "$(sent)" ""
+}
+test_merge_of_another_pull_request_of_the_branch_counts() {
+  local filter
+  config MAX_JOBS=9
+  for filter in '.state = "CLOSED"' '.headRefName = "other"' unreadable; do
+    rm -f "${STUB:?}/prs.json" "${STUB:?}/pr.json" "${STUB:?}/order"
+    reported
+    [ "$filter" = unreadable ] || pr "$filter"
+    dispatch once
+    [ "$(state 1 status)" != merged ] || fail "$filter: merged without a merge"
+    echo '[{"number":9,"state":"MERGED"},{"number":7,"state":"CLOSED"}]' > "$STUB/prs.json"
+    dispatch once
+    eq "$filter: $(state 1 status) $(state 1 reason)" "$filter: merged PR #9 is merged"
+    dispatch cleanup 1
+  done
 }
 test_no_webhook_without_a_setting() {
   echo 1 > "$T/d/queue.txt"

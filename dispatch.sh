@@ -365,10 +365,19 @@ check_pr() { # <ticket>; its session reported a ready pull request
   local t="$1" pr sha info state draft head merge branch verdict why
   [[ "$(sget "$t" result)" =~ ^ready\ ([0-9]+)\ ([0-9a-f]{40})$ ]] || { check_branch "$t"; return 0; }
   pr="${BASH_REMATCH[1]}" sha="${BASH_REMATCH[2]}"
-  info="$(pr_info "$pr")" || { because "$t" "could not read PR #$pr; see dispatch.log"; return 0; }
+  info="$(pr_info "$pr")" || {
+    check_branch "$t"
+    [ "$(sget "$t" status)" = merged ] || because "$t" "could not read PR #$pr; see dispatch.log"
+    return 0
+  }
   [ "$(sget "$t" status)" != "done" ] || set_status "$t" in_review
   read -r state draft head merge branch <<< "$(printf '%s' "$info" |
     jq -r '"\(.state) \(.isDraft) \(.headRefOid) \(.mergeStateStatus) \(.headRefName)"')"
+  if [ "$branch" != "$(sget "$t" branch)" ] || [ "$state" = CLOSED ]; then
+    # Another pull request from the branch can be the one that is merged.
+    check_branch "$t"
+    [ "$(sget "$t" status)" != merged ] || return 0
+  fi
   verdict="wait" why="PR #$pr is $state"
   if [ "$branch" != "$(sget "$t" branch)" ]; then
     why="PR #$pr is not from the branch of the ticket"
@@ -378,7 +387,7 @@ check_pr() { # <ticket>; its session reported a ready pull request
   elif [ "$state" = OPEN ]; then
     read -r verdict why <<< "$(ready_check "$info" "$sha")"
     if [ "$verdict" = pass ] && [ -n "$FINDINGS_GATE" ]; then
-      # A process group, so that nothing that the gate started stays behind.
+      # At the time limit this stops the whole process group, so that a child of the gate does not stay behind.
       perl -e 'my $limit = shift; my $pid = fork // exit 126;
         if (!$pid) { setpgrp; exec @ARGV or exit 127 }
         $SIG{ALRM} = sub { kill KILL => -$pid; exit 124 };
@@ -513,7 +522,10 @@ prepare_worktree() { # <ticket>; 0 ready, 1 finished without a session, 2 tempor
   # shellcheck disable=SC2086
   case "$pr" in
     merged*) mark_merged "$t" ${pr#merged }; return 1 ;;
-    open) draft_branch_prs "$t" "$branch" "a session is about to start" || return 3 ;;
+    open)
+      draft_branch_prs "$t" "$branch" "a session is about to start" ||
+        { because "$t" "could not make its pull request a draft; see dispatch.log"; return 3; }
+      ;;
   esac
   if [ -e "$wt/.git" ]; then
     track_own_branch "$branch" 2>> "$DISPATCH_HOME/dispatch.log" && return 0
@@ -829,6 +841,7 @@ cleanup() { # <ticket>; removes the worktree and forgets the ticket, never disca
   fi
   check_transition "$t" removed
   rm -rf "${DISPATCH_HOME:?}/push-guard/${t:?}"
+  withdraw_ready "$t"
   rm -f "${STATE:?}/${t:?}.state"
   log "$t: cleaned up"
 }

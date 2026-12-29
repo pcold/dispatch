@@ -97,21 +97,22 @@ The engine tells sessions to open pull requests as drafts. When a session report
 checks it. The check passes if all of this is true:
 
 - The pull request is open, comes from the ticket's branch, and its head is the full SHA that the session reported.
-- At least one check ran at the head, and all are green. Only the newest run of a check counts. Skipped runs do not count.
+- At least one check ran at the head, and all are green. Only the newest run of a check counts. Skipped runs do not
+  count.
 - Each check in `REVIEW_CHECKS` succeeded at the head. Leave it unset if the repository has no AI review.
 - No review thread is unresolved.
 - `FINDINGS_GATE`, if it is set, exits with 0.
 - There is no merge conflict.
 
-The engine then marks the draft ready. The next pass reads the pull request again. If it still passes, is not a draft and
-its merge state is `CLEAN`, the ticket becomes `ready_to_merge`. The merge state is not a condition for marking it ready,
-because branch protection can keep a draft `BLOCKED`.
+The engine then marks the draft ready. The next pass reads the pull request again. If it still passes, is not a draft
+and its merge state is `CLEAN`, the ticket becomes `ready_to_merge`. The merge state is not a condition for marking it
+ready, because branch protection can keep a draft `BLOCKED`.
 
-If the check fails, the engine makes the pull request a draft again, also after a person marked it ready. It does not do
-so while checks run, or because of the merge state. Before it queues or starts another session for a ticket, it makes the
-ticket's open pull request a draft too, and the session does not start until that succeeds. The repository must therefore
-support draft pull requests. `dispatch.log` has each change and each failed one, with the pull request, the direction, the
-reason and the SHA. A failed change is tried again in the next pass.
+If the check fails, the engine makes the pull request a draft again, also after a person marked it ready. It does not
+do so while checks run, or because of the merge state. Before it queues or starts another session for a ticket, it
+makes the ticket's open pull request a draft too, and the session does not start until that succeeds. The repository
+must therefore support draft pull requests. `dispatch.log` has each change and each failed one, with the pull request,
+the direction, the reason and the SHA. A failed change is tried again in the next pass.
 
 The engine does not start a session for a pull request that fails the check. To do that, run `cleanup` and queue the
 ticket again. It also never accepts a head that the session did not report. It cannot read more than 100 check runs at
@@ -123,15 +124,16 @@ A merge makes the ticket `merged` in the next pass, whatever the check says. Thi
 **Review checks.** `REVIEW_CHECKS` has one check name per line, as the pull request shows it, for example
 `review / AI review`. Name a check that succeeds only if the review is clean at the head, and that also runs on drafts.
 
-**Findings gate.** The engine runs `FINDINGS_GATE <ticket> <pr> <sha>` in every pass in which the rest of the check passes.
-Exit code 0 means that all findings are addressed, 1 that some are open. Any other code, or no end within 60 seconds,
-means that it could not tell, and the next pass asks again. `logs/ABC-12.findings` has its last output.
+**Findings gate.** The engine runs `FINDINGS_GATE <ticket> <pr> <sha>` in every pass in which the rest of the check
+passes. Exit code 0 means that all findings are addressed, 1 that some are open. Any other code, or no end within 60
+seconds, means that it could not tell, and the next pass asks again. `logs/ABC-12.findings` has its last output.
 
 ## Webhook
 
-Set `DISPATCH_WEBHOOK_URL` and `DISPATCH_WEBHOOK_SECRET`, in the config or in the environment of the dispatcher, to send
-events to a routine. The config has priority. The URL must start with `https://`. This needs `curl` and the perl module
-`Digest::SHA`. The engine never logs the two values or passes them on to sessions, `gh`, `NOTIFY_CMD` or `FINDINGS_GATE`.
+Set `DISPATCH_WEBHOOK_URL` and `DISPATCH_WEBHOOK_SECRET`, in the config or in the environment of the dispatcher, to
+send events to a routine. The config has priority. The URL must start with `https://`. This needs `curl` and the perl
+module `Digest::SHA`. The engine never logs the two values or passes them on to sessions, `gh`, `NOTIFY_CMD` or
+`FINDINGS_GATE`.
 
 | Event | When |
 | --- | --- |
@@ -143,9 +145,9 @@ The body is JSON with the strings `id`, `event`, `ticket`, `pr`, `sha` and `note
 `X-Dispatch-Signature: t=<unix time>,v1=<signature>` has the hex HMAC-SHA256 of `<unix time>.<body>` with the secret as
 the key. Compare it before you trust the body, and refuse an old time.
 
-An event that is refused, or that finds no connection, is sent again in the next pass, except for a `ready` event whose pull
-request is not ready any more. It counts as sent after a `2xx` answer, and also if the connection ends without an answer,
-because it may have arrived.
+An event that is refused, or that finds no connection, is sent again in the next pass, except for a `ready` event
+whose pull request is not ready any more. It counts as sent after a `2xx` answer, and also if the connection ends
+without an answer, because it may have arrived.
 
 ## Resume and retry
 
@@ -168,10 +170,10 @@ because it may have arrived.
 - When a ticket becomes `stuck`, the engine runs `NOTIFY_CMD stuck <ticket> <reason>`. The reason can contain
   text from the session, so treat it as untrusted.
 
-A ticket that is `running`, `waiting`, `parked`, `done`, `in_review`, `ready_to_merge` or `merged` is not launched again from the queue. `cleanup` removes its
-worktree and its state, so you can queue it again. It refuses to remove a `running` ticket or a worktree
-with uncommitted files, and it keeps a local branch that has unpushed commits.
-A hold stays after `cleanup`, so `release` the ticket before you queue it again.
+A ticket that is `running`, `waiting`, `parked`, `done`, `in_review`, `ready_to_merge` or `merged` is not launched
+again from the queue. `cleanup` removes its worktree and its state, so you can queue it again. It refuses to remove a
+`running` ticket or a worktree with uncommitted files, and it keeps a local branch that has unpushed commits. A hold
+stays after `cleanup`, so `release` the ticket before you queue it again.
 
 ## Parked tickets
 
@@ -202,9 +204,10 @@ its state file is exactly one of these:
 
 ## Config
 
-The config is a bash file that the engine sources, so only use one you trust. Except for the
-[Linear API key](#linear-api-key) and the [webhook](#webhook), settings come only from this file, not from the environment. `$CONFIG_DIR` is the
-directory that contains it. Paths must be absolute. Start from [example/config.sh](example/config.sh).
+The config is a bash file that the engine sources, so only use one you trust. Except for the [Linear API
+key](#linear-api-key) and the [webhook](#webhook), settings come only from this file, not from the environment.
+`$CONFIG_DIR` is the directory that contains it. Paths must be absolute. Start from
+[example/config.sh](example/config.sh).
 
 | Key | Required or default | Meaning |
 | --- | --- | --- |
@@ -272,8 +275,8 @@ it is refused. The engine then also needs `curl`. It does not log the key or pas
   the loop has not collected yet. `state/ABC-12.held` marks a held ticket.
 - `logs/ABC-12-<attempt>.*` has the prompt, stream-json output and stderr of each session.
 - `state/merged-prs.json` is the list of recent merges that the last pass used to check blockers.
-- `events/` has the webhook events, `.json` until they are sent and `.sent` after that. Keep the `.sent` files, because they
-  prevent a second delivery.
+- `events/` has the webhook events, `.json` until they are sent and `.sent` after that. Keep the `.sent` files,
+  because they prevent a second delivery.
 - `push-guard/ABC-12/` has the git hooks and the git config for the ticket's sessions. Each launch restores them, and
   `cleanup` removes them.
 - `dispatch.log` has launches, results and errors. Each start logs the checksum of `dispatch.sh`.

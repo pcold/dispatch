@@ -82,8 +82,8 @@ flowchart TD
 - **Park.** A `parked` ticket has one of these reasons: `review-cap`, `size-limit`, `nit-hold`, `awaiting-human` or
   `blocked-by:<ticket>`. The engine reads it from the session's result before it considers a resume. The queue, a
   resume and a restart of `run` all leave the ticket alone. Only `cleanup` or a merge of its pull request ends the status.
-- **Ready check.** In every pass the engine checks the pull request that the session reported, at the reported head SHA. It
-  marks the draft ready when the check passes, and makes it a draft again when it fails. See [Ready
+- **Ready check.** In every pass the engine checks the pull request that the session reported, at the reported head
+  SHA. It marks the draft ready when the check passes, and makes it a draft again when it fails. See [Ready
   check](../README.md#ready-check).
 - **Draft.** Before the engine queues or starts a session, it makes the open pull request of the ticket a draft. If that
   fails, the session does not start.
