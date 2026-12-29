@@ -17,7 +17,7 @@ load_config() { # <file>
   unset LINEAR_TEAM GH_REPO REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE GATES \
     BASE_BRANCH BRANCH_PREFIX MAX_JOBS MODEL MODE PERMISSION_MODE BUILD_LOCK LOOP_SLEEP \
     STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT MAX_TURNS MAX_RESUMES NOTIFY_CMD LINEAR_API_KEY \
-    REVIEW_CHECKS FINDINGS_GATE
+    REVIEW_CHECKS FINDINGS_GATE FINDING_LABELS
   [ -f "$1" ] || die "config file not found: $1"
   CONFIG_DIR="$(cd "$(dirname "$1")" && pwd)"
   # shellcheck source=/dev/null
@@ -37,7 +37,9 @@ load_config() { # <file>
   : "${PERMISSION_MODE:=bypassPermissions}" "${BUILD_LOCK:=}" "${LOOP_SLEEP:=30}"
   : "${STALL_TIMEOUT:=1800}" "${MAX_RESUMES:=2}" "${NOTIFY_CMD:=}"
   : "${JOB_BUDGET:=3600}" "${PROGRESS_TIMEOUT:=2400}" "${MAX_TURNS:=}"
-  : "${REVIEW_CHECKS:=}" "${FINDINGS_GATE:=}"
+  : "${REVIEW_CHECKS:=}" "${FINDINGS_GATE:=}" "${FINDING_LABELS:=DEFECT
+NEEDS JUSTIFICATION
+NIT}"
   : "${MODE=/poteto-mode}" # without a colon, because an empty value turns it off
   [[ "$MODE" =~ ^(/[^[:space:]]+)?$ ]] || die "config: MODE must be one slash command without arguments, or empty"
   for key in REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE BUILD_LOCK NOTIFY_CMD FINDINGS_GATE; do
@@ -97,7 +99,7 @@ merged removed
 # the README shows this table. A cell is a list of values or a pattern. The columns are:
 #   ticket: its status, or what the engine is about to do with it
 #   pull request: the reported one, or "branch-..." for what a search by the ticket's branch found
-#   check: the result of ready_check or of the findings gate
+#   check: the result of ready_check or of FINDINGS_GATE
 #   merge: mergeStateStatus/mergeable of GitHub
 #   action: see check_pr
 #   reason: the rest of the line
@@ -114,6 +116,9 @@ done,in_review,ready_to_merge draft,ready no-checks * draft no check has run at 
 done,in_review,ready_to_merge draft,ready failed * draft failed checks: <detail>
 done,in_review,ready_to_merge draft,ready review-missing * draft review checks without a success at the head: <detail>
 done,in_review,ready_to_merge draft,ready threads * draft unresolved review threads: <detail>
+done,in_review,ready_to_merge draft,ready unaddressed * draft unaddressed review findings: <detail>
+done,in_review,ready_to_merge draft,ready unread-comments * wait more than 100 comments, which the engine cannot read
+done,in_review,ready_to_merge draft,ready lost-findings * wait the AI review counts findings, but the engine finds none in its comments
 done,in_review,ready_to_merge draft,ready findings * draft the findings gate reports open findings
 done,in_review,ready_to_merge draft,ready findings-unknown * wait the findings gate gave no answer
 done,in_review,ready_to_merge draft,ready unknown * wait could not read the checks of PR #<pr>
@@ -386,22 +391,60 @@ check_branch() { # <ticket>; looks by the branch for a merge, or for an open pul
     draft) draft_branch_prs "$1" "$branch" "$reason" ;; # again, if it failed or a person changed it
   esac
 }
-pr_info() { # <pr>; one query, so that the head, its checks and the threads belong together
+pr_info() { # <pr>; one query, so that the head, its checks, the threads and the comments belong together
   local pages
   # shellcheck disable=SC2016
   pages="$(gh api graphql --paginate -f owner="${GH_REPO%%/*}" -f repo="${GH_REPO#*/}" -F pr="$1" -f query='
     query($owner: String!, $repo: String!, $pr: Int!, $endCursor: String) {
       repository(owner: $owner, name: $repo) { pullRequest(number: $pr) {
         state isDraft headRefName headRefOid isCrossRepository mergeStateStatus mergeable
-        reviewThreads(first: 100, after: $endCursor) { nodes { isResolved } pageInfo { hasNextPage endCursor } }
+        reviewThreads(first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes {
+          isResolved path line originalLine
+          first: comments(first: 1) { nodes { author { login } createdAt body } }
+          last: comments(last: 1) { nodes { viewerDidAuthor body } }
+        } }
+        comments(last: 100) { totalCount nodes { author { login } viewerDidAuthor createdAt url minimizedReason body } }
+        fixes: commits(last: 100) { nodes { commit { oid committedDate parents { totalCount } } } }
         commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { totalCount nodes {
           ... on CheckRun { name status conclusion startedAt checkSuite { app { slug } workflowRun { event workflow { name } } } }
           ... on StatusContext { context state createdAt }
         } } } } } }
       } }
     }' < /dev/null 2>> "$DISPATCH_HOME/dispatch.log")" || return 1
-  printf '%s' "$pages" | jq -sce '[.[].data.repository.pullRequest] |
-    .[0] + {open: [.[].reviewThreads.nodes[] | select(.isResolved | not)] | length}' 2>> "$DISPATCH_HOME/dispatch.log"
+  printf '%s' "$pages" | findings_gate 2>> "$DISPATCH_HOME/dispatch.log"
+}
+# Reads the pages of pr_info. Prints the pull request with these fields instead of its threads and comments:
+#   open      number of unresolved threads that are not findings of the AI review
+#   findings  the findings that are not addressed, as "NIT at a.sh:5"
+#   unread    true if there are more comments than the query returns
+#   lost      true if the review counts findings, but none of its comments is one
+findings_gate() {
+  jq -sce --arg labels "$FINDING_LABELS" '
+    ($labels | split("\n") | map(select(. != ""))) as $labels | [.[].data.repository.pullRequest] |
+    .[0] as $pr | [.[].reviewThreads.nodes[]] as $threads | $pr.comments.nodes as $comments |
+    [$pr.fixes.nodes[].commit | select(.parents.totalCount < 2)] as $commits |
+    # The format is that of the shared review in pcold/actions. The place is only in a comment outside the diff.
+    def by_review: .author.login == "github-actions";
+    def finding: select(by_review) | .body | capture("^(`(?<at>.+?:[0-9]+)` )?\\*\\*(?<severity>.+?)\\*\\* ") |
+      select(.severity as $severity | any($labels[]; . == $severity));
+    def by_worker: .viewerDidAuthor and (.body | startswith("🤖 dispatch:"));
+    def names_fix($since): by_worker and any(.body | scan("\\b[0-9a-f]{7,40}\\b"); . as $id |
+      any($commits[]; .committedDate > $since and (.oid | startswith($id))));
+    [$threads[] | . as $thread | .first.nodes[0] | .createdAt as $since | finding |
+      {severity, at: "\($thread.path):\($thread.line // $thread.originalLine)",
+        addressed: ($thread.isResolved or ($thread.last.nodes[0] | names_fix($since)))}] as $inline |
+    [$comments[] | . as $comment | (.url | split("#") | last) as $id | finding |
+      {severity, at, addressed: ($comment.minimizedReason == "resolved" or
+        ([$comments[] | select(by_worker and (.body | test("\($id)\\b")))] | last | names_fix($comment.createdAt)))}] as $outside |
+    [$comments[] | select(by_review and (.body | startswith("<!-- claude-review -->"))) | .body | splits("\r?\n") |
+      . as $line | $labels[] | . as $severity | $line | select(startswith("- \($severity): ")) | ltrimstr("- \($severity): ") |
+      tonumber? | select(. > 0)] as $counts |
+    $pr | del(.reviewThreads, .comments, .fixes) + {
+      open: [$threads[] | select((.isResolved | not) and ([.first.nodes[0] | finding] == []))] | length,
+      findings: [($inline + $outside)[] | select(.addressed | not) | "\(.severity) at \(.at)"],
+      unread: ($pr.comments.totalCount > ($comments | length)),
+      lost: ($counts != [] and $inline + $outside == [])
+    }'
 }
 ready_check() { # <pr info> <sha>; prints a value of the check column of PR_ACTIONS, and its <detail>
   printf '%s' "$1" | jq -r --arg sha "$2" --arg reviews "$REVIEW_CHECKS" '
@@ -423,6 +466,9 @@ ready_check() { # <pr info> <sha>; prints a value of the check column of PR_ACTI
     elif $failed != [] then "failed \($failed | unique | join(", "))"
     elif $missing != [] then "review-missing \($missing | join(", "))"
     elif .open > 0 then "threads \(.open)"
+    elif .findings != [] then "unaddressed \(.findings | join(", "))"
+    elif .unread then "unread-comments"
+    elif .lost then "lost-findings"
     else "pass" end | gsub("[[:cntrl:]]"; " ")' 2>> "$DISPATCH_HOME/dispatch.log"
 }
 check_pr() { # <ticket>; its session reported a ready pull request
@@ -641,6 +687,12 @@ commits and uncommitted changes, do not repeat finished work, and never open a s
 
 Open the pull request as a draft, with "gh pr create --draft", and leave it a draft. The engine marks it ready after its
 own check of the reported head.
+
+It does not do so while a finding of the AI review is open. After you push the fix of a finding, reply in its thread, and
+let the last comment there start with "🤖 dispatch: Fixed in <commit sha>:". If the finding is not in a thread, write a
+comment on the pull request that starts like this and has the link to the comment with the finding. Only a commit that you
+made after the finding counts. If a finding needs no change, reply with the reason and resolve its thread
+(resolveReviewThread), or hide its comment as resolved (minimizeComment).
 
 This is a headless session: the process exits when your turn ends. End your final message with one line, exactly one of:
 DISPATCH_RESULT: ready <pr-number> <full-head-sha>
