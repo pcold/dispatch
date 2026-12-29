@@ -32,6 +32,9 @@ while IFS= read -r line; do
   # A new head starts CI, so it counts, but only once if its push fails and is tried again.
   grep -qsxF "$sha" "$pushes" || new="$sha"
 done <<< "$refs"
+# A dry run starts no CI. Git runs this hook for it all the same, and only its command line tells the two apart.
+dry_run='(^| )(--dry[a-z-]*|-[a-zA-Z]*n[a-zA-Z]*)( |$)'
+[[ ! "$(ps -ww -o command= -p "$PPID")" =~ $dry_run ]] || new=""
 used="$(grep -sc . "$pushes")"
 # The dispatch.sh of an older engine, which can still run after an update, sets no cap.
 if [ -n "$new" ] && [ -n "${DISPATCH_CI_CAP:-}" ] && [ "${used:-0}" -ge "$DISPATCH_CI_CAP" ]; then

@@ -2231,7 +2231,11 @@ over_ci_cap() { # the second push of ABC-1 is refused
   commit one; session_git push -q origin HEAD || fail "refused the first push"
   session_git push -q origin HEAD:refs/heads/dispatch/again || fail "counted the same head twice"
   session_git push -q origin :dispatch/again || fail "counted a deletion"
-  commit two; refused origin
+  commit two
+  session_git push -q --dry-run origin HEAD || fail "refused a dry run"
+  session_git push -qn origin HEAD || fail "refused a dry run"
+  [ ! -e "$T/d/push-guard/ABC-1/refused" ] || fail "a dry run used up the cap"
+  refused origin
 }
 test_ci_cap_stops_pushes_and_parks() {
   webhook
@@ -2340,8 +2344,9 @@ test_second_self_review_needs_a_blocking_finding_and_a_changed_diff() {
   commit "no change of the diff"
   refused_self_review "the diff has not changed since the first one"
   change a.sh; self_finds NIT clean; self_review 0
-  # Never a third one, whatever the second one found.
+  # Never a third one, whatever the second one found. A dry run is no push.
   change a.sh
+  session_git push -q --dry-run origin HEAD
   refused_self_review "there were two before this push already"
   eq "$(self_reviews)" 2
 }
@@ -2387,6 +2392,7 @@ test_build_in_a_self_review_uses_the_lock_of_the_project() {
 test_empty_high_risk_paths_turn_interrogate_off() {
   config "HIGH_RISK_PATHS=''"
   self_review_session
+  ! grep -qF "self-review.sh interrogate" "$STUB/calls/ABC-1/stdin" || fail "offers a review that is always refused"
   change src/auth/login.sh
   refused_self_review "the diff is not high-risk" interrogate
 }
@@ -2425,7 +2431,8 @@ test_two_self_reviews_at_once_are_not_both_the_first() {
 test_self_review_leaves_plain_reviews_to_the_local_review() {
   workflow; config LOCAL_REVIEW=review.yml
   self_review_session
-  has "$STUB/calls/ABC-1/stdin" "Do not review the diff in another way"
+  has "$STUB/calls/ABC-1/stdin" "Do not review the diff in any other way"
+  ! grep -qF "If you review the diff yourself" "$STUB/calls/ABC-1/stdin" || fail "offers a plain self-review"
   self_finds NIT clean
   refused_self_review "every push runs the local review already"
   change src/auth/login.sh; self_review 0 interrogate
