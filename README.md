@@ -98,7 +98,7 @@ checks it. The check passes if all of this is true:
 
 - The pull request is open, comes from the ticket's branch, and its head is the full SHA that the session reported.
 - At least one check ran at the head, and all are green. Only the newest run of a check counts. Skipped runs do not
-  count.
+  count, so your CI must also run on drafts.
 - Each check in `REVIEW_CHECKS` succeeded at the head. Leave it unset if the repository has no AI review.
 - No review thread is unresolved.
 - `FINDINGS_GATE`, if it is set, exits with 0.
@@ -121,12 +121,14 @@ one head, and such a pull request stays `in_review`.
 A merge makes the ticket `merged` in the next pass, whatever the check says. This also applies to a ticket that is
 `waiting`, `stuck` or `parked`, if a pull request from its branch is merged and none is open.
 
-**Review checks.** `REVIEW_CHECKS` has one check name per line, as the pull request shows it, for example
-`review / AI review`. Name a check that succeeds only if the review is clean at the head, and that also runs on drafts.
+**Review checks.** `REVIEW_CHECKS` has one check name per line, for example `review / AI review`. `gh pr checks` lists
+the names. The page of the pull request can also show the name of the workflow and the event, which do not belong to
+it. Name a check that succeeds only if the review is clean at the head, and that also runs on drafts.
 
 **Findings gate.** The engine runs `FINDINGS_GATE <ticket> <pr> <sha>` in every pass in which the rest of the check
 passes. Exit code 0 means that all findings are addressed, 1 that some are open. Any other code, or no end within 60
-seconds, means that it could not tell, and the next pass asks again. `logs/ABC-12.findings` has its last output.
+seconds, means that it could not tell, and the next pass asks again. As in a session, the variables for API billing are
+removed. `logs/ABC-12.findings` has its last output.
 
 ## Webhook
 

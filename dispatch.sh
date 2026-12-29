@@ -315,6 +315,10 @@ branch_pr() { # <branch>; prints "open", "merged <pr> <sha>" or "none", or nothi
 check_branch() { # <ticket>; for a ticket without a reported pull request
   local branch pr
   branch="$(sget "$1" branch)"
+  # For a merge that it found before a launch, an older engine saved the branch only in this reason.
+  if [ -z "$branch" ] && [[ "$(sget "$1" reason)" =~ ^the\ pull\ request\ for\ ([^ ]+)\ is\ merged$ ]]; then
+    branch="${BASH_REMATCH[1]}"
+  fi
   [ -n "$branch" ] || return 0
   pr="$(branch_pr "$branch")"
   # shellcheck disable=SC2086
@@ -388,11 +392,14 @@ check_pr() { # <ticket>; its session reported a ready pull request
     read -r verdict why <<< "$(ready_check "$info" "$sha")"
     if [ "$verdict" = pass ] && [ -n "$FINDINGS_GATE" ]; then
       # At the time limit this stops the whole process group, so that a child of the gate does not stay behind.
-      perl -e 'my $limit = shift; my $pid = fork // exit 126;
+      # A gate can call claude, so it gets no variables for API billing either.
+      # shellcheck source=/dev/null
+      (. "$ENGINE/subscription-only.sh" || exit 2
+        exec perl -e 'my $limit = shift; my $pid = fork // exit 126;
         if (!$pid) { setpgrp; exec @ARGV or exit 127 }
         $SIG{ALRM} = sub { kill KILL => -$pid; exit 124 };
         alarm $limit; waitpid $pid, 0; exit($? & 127 ? 125 : $? >> 8)' 60 "$FINDINGS_GATE" "$t" "$pr" "$sha" \
-        < /dev/null > "$LOGS/$t.findings" 2>&1
+        < /dev/null > "$LOGS/$t.findings" 2>&1)
       case "$?" in
         0) ;;
         1) verdict=draft why="the findings gate reports open findings" ;;

@@ -1394,13 +1394,15 @@ second'"
   checked ".checks += [$review, {context: \"second\", state: \"SUCCESS\"}]" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
 }
 test_findings_gate() {
-  printf '#!/bin/sh\necho "$@" > "%s/asked"\necho finding\nexit "$(cat "%s/gate-exit")"\n' "$T" "$T" > "$T/gate"
+  printf '#!/bin/sh\necho "$@" > "%s/asked"\nenv > "%s/gate-env"\necho finding\nexit "$(cat "%s/gate-exit")"\n' "$T" "$T" "$T" > "$T/gate"
+  export ANTHROPIC_API_KEY=x
   chmod +x "$T/gate"
   config "FINDINGS_GATE='$T/gate'"
   reported
   echo 1 > "$T/gate-exit"
   checked . in_review "the findings gate reports open findings" ""
   eq "$(cat "$T/asked") $(cat "$T/d/logs/ABC-1.findings")" "ABC-1 7 $SHA finding"
+  ! grep '^ANTHROPIC_' "$T/gate-env" || fail "billing variable reached the gate"
   checked '.isDraft = false' in_review "the findings gate reports open findings" "7 draft=true"
   echo 2 > "$T/gate-exit"
   checked '.isDraft = false' in_review "the findings gate gave no answer" ""
@@ -1464,10 +1466,11 @@ test_merge_closes_a_ticket_without_a_reported_pull_request() {
   eq "$(for n in 1 2 3 4; do state "$n" status; done | tr '\n' ' ')" "parked stuck waiting done "
   # An older engine set "done" for a merged pull request that no session had reported.
   sed 's/^result=.*/result=/' "$T/d/state/ABC-4.state" > "$T/state"; cp -f "$T/state" "$T/d/state/ABC-4.state"
+  printf '%s\n' 'reason=the pull request for dispatch/abc-5-x is merged' 'status=done' > "$T/d/state/ABC-5.state"
   echo '[{"number":7,"state":"MERGED"}]' > "$STUB/prs.json"
   dispatch once
-  eq "$(for n in 1 2 3 4; do state "$n" status; done | tr '\n' ' ')" "merged merged merged merged "
-  eq "$(sent)" "stuck merged merged merged merged "
+  eq "$(for n in 1 2 3 4 5; do state "$n" status; done | tr '\n' ' ')" "merged merged merged merged merged "
+  eq "$(sent)" "stuck merged merged merged merged merged "
 }
 open_pr() { # an open pull request that is ready for review
   jq -n --arg sha "$SHA" '[{number: 7, state: "OPEN", isDraft: false, headRefOid: $sha},
