@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# local-review.sh <sha> <branch>: runs the review of the CI on a commit, and fails unless it finds no DEFECT.
+# git-hook.sh starts it before a push, in the worktree of the ticket. DISPATCH_LOCAL_REVIEW is the path of the project's
+# review workflow, and DISPATCH_REVIEWS is the file that gets one line of JSON for each round.
+set -u
+umask 077
+sha="$1" branch="$2" engine="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+fix_rounds=2 # a DEFECT after these parks the ticket
+refuse() { echo "dispatch: refused to push $branch: $*" >&2; exit 1; }
+
+review() { # prints the result as JSON
+  local base prs ref
+  # The variables of the hook tie git to the ticket's repository, and turn on the push guard.
+  # shellcheck disable=SC2046
+  unset $(git rev-parse --local-env-vars)
+  # shellcheck source=/dev/null
+  . "$engine/subscription-only.sh" || return
+  base="$(git rev-parse -q --verify "refs/remotes/origin/$DISPATCH_BASE_BRANCH")" || return
+  # The files of the commit, because those in the worktree can differ.
+  GIT_INDEX_FILE="$tmp/index" git read-tree "$sha" &&
+    GIT_INDEX_FILE="$tmp/index" git checkout-index -q -a --prefix="$tmp/tree/" || return
+  # The same text as in CI. Before the pull request exists, that is only the commits and the diff.
+  prs="$(gh pr list -R "$DISPATCH_GH_REPO" --head "$branch" --state open --json title,body,isCrossRepository)" || return
+  { printf '%s' "$prs" | jq -r '.[] | select(.isCrossRepository != true) | .title, .body' &&
+    git log "$base..$sha" && git diff --patch-with-raw "$base...$sha"; } > "$tmp/changes" || return
+  ref="$(sed -nE 's|^ *uses: *pcold/actions/\.github/workflows/claude-review\.yml@([A-Za-z0-9][^ ]*).*|\1|p' \
+    "$tmp/tree/$DISPATCH_LOCAL_REVIEW" | head -n 1)"
+  [ -n "$ref" ] || { echo "$DISPATCH_LOCAL_REVIEW does not use the review of pcold/actions" >&2; return 1; }
+  git init -q "$tmp/action" && git -C "$tmp/action" fetch -q --depth 1 https://github.com/pcold/actions "$ref" &&
+    git -C "$tmp/action" checkout -q FETCH_HEAD || return
+  node "$engine/local-review.mjs" "$tmp/action" "$tmp/tree/$DISPATCH_LOCAL_REVIEW" "$tmp/changes" "$tmp/tree" \
+    "$base" "$sha"
+}
+
+# A head keeps its result, so that a push that failed afterwards does not pay for another review.
+record="$(jq -sc --arg head "$sha" '(last | select(.parks)) // ([.[] | select(.head == $head)] | last) // empty' \
+  "$DISPATCH_REVIEWS" 2> /dev/null)"
+if [ -z "$record" ]; then
+  tmp="$(mktemp -d)" || refuse "no temporary directory"
+  trap 'rm -rf "${tmp:?}"' EXIT
+  echo "dispatch: reviewing $sha before the push. This can take many minutes." >&2
+  result="$(review)" || refuse "the local review did not finish. Push again to repeat it."
+  last="$(tail -n 1 "$DISPATCH_REVIEWS" 2> /dev/null)"
+  # The same head twice in a row is one round. Two pushes of it can run at once.
+  record="$(printf '%s' "$result" | jq -c --arg ticket "$(basename "$DISPATCH_REVIEWS" .reviews)" --arg head "$sha" \
+    --argjson last "${last:-null}" --argjson fix_rounds "$fix_rounds" '
+      {ticket: $ticket, time: (now | floor), head: $head, round: (if ($last.defects // 0) == 0 then 1
+        elif $last.head == $head then $last.round else $last.round + 1 end)} + . |
+      .parks = (.defects > 0 and .round > $fix_rounds)')"
+  if [ -z "$record" ] || ! printf '%s\n' "$record" >> "$DISPATCH_REVIEWS"; then
+    refuse "could not save the local review"
+  fi
+fi
+read -r defects round parks verdict <<< "$(printf '%s' "$record" |
+  jq -r '"\(.defects) \(.round) \(.parks) \(.verdict)"')"
+echo "dispatch: local review of $sha: $verdict, $defects DEFECT" >&2
+printf '%s' "$record" | jq -r '.findings[] | "- \(.severity) at \(.path):\(.line): \(.body)"' >&2
+[ "$defects" != 0 ] || exit 0
+[ "$parks" != true ] ||
+  refuse "a DEFECT is left after $fix_rounds fix rounds, so the engine parks the ticket." \
+    "End with DISPATCH_RESULT: parked review-cap"
+refuse "the local review found a DEFECT. Fix the findings, commit and push again." \
+  "This is fix round $round of $fix_rounds."

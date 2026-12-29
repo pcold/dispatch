@@ -17,7 +17,7 @@ load_config() { # <file>
   unset LINEAR_TEAM GH_REPO REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE GATES \
     BASE_BRANCH BRANCH_PREFIX MAX_JOBS MODEL MODE PERMISSION_MODE BUILD_LOCK LOOP_SLEEP \
     STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT MAX_TURNS MAX_RESUMES NOTIFY_CMD LINEAR_API_KEY \
-    REVIEW_CHECKS FINDINGS_GATE FINDING_LABELS DEFER_NITS
+    REVIEW_CHECKS FINDINGS_GATE FINDING_LABELS DEFER_NITS LOCAL_REVIEW
   [ -f "$1" ] || die "config file not found: $1"
   CONFIG_DIR="$(cd "$(dirname "$1")" && pwd)"
   # shellcheck source=/dev/null
@@ -37,7 +37,7 @@ load_config() { # <file>
   : "${PERMISSION_MODE:=bypassPermissions}" "${BUILD_LOCK:=}" "${LOOP_SLEEP:=30}"
   : "${STALL_TIMEOUT:=1800}" "${MAX_RESUMES:=2}" "${NOTIFY_CMD:=}"
   : "${JOB_BUDGET:=3600}" "${PROGRESS_TIMEOUT:=2400}" "${MAX_TURNS:=}"
-  : "${REVIEW_CHECKS:=}" "${FINDINGS_GATE:=}" "${DEFER_NITS:=}" "${FINDING_LABELS:=DEFECT
+  : "${REVIEW_CHECKS:=}" "${FINDINGS_GATE:=}" "${DEFER_NITS:=}" "${LOCAL_REVIEW:=}" "${FINDING_LABELS:=DEFECT
 NEEDS JUSTIFICATION}"
   : "${MODE=/poteto-mode}" # without a colon, because an empty value turns it off
   [[ "$MODE" =~ ^(/[^[:space:]]+)?$ ]] || die "config: MODE must be one slash command without arguments, or empty"
@@ -50,6 +50,7 @@ NEEDS JUSTIFICATION}"
   [[ "$MAX_RESUMES" =~ ^[0-9]+$ ]] || die "config: MAX_RESUMES must be a number"
   [[ "$LINEAR_TEAM" =~ ^[A-Z][A-Z0-9]*$ ]] || die "config: LINEAR_TEAM must be an uppercase team key"
   [[ "$DEFER_NITS" =~ ^1?$ ]] || die "config: DEFER_NITS must be 1 or empty"
+  [[ "$LOCAL_REVIEW" != /* ]] || die "config: LOCAL_REVIEW must be the path of a workflow in the repository"
   [ -z "$FINDINGS_GATE" ] || [ -x "$FINDINGS_GATE" ] || die "config: FINDINGS_GATE is not executable"
   [ -r "$PROMPT_FILE" ] || die "config: cannot read PROMPT_FILE $PROMPT_FILE"
   git -C "$REPO_DIR" rev-parse --git-dir > /dev/null 2>&1 || die "config: REPO_DIR is not a git repository"
@@ -100,7 +101,7 @@ merged removed
 # the README shows this table. A cell is a list of values or a pattern. The columns are:
 #   ticket: its status, or what the engine is about to do with it
 #   pull request: the reported one, or "branch-..." for what a search by the ticket's branch found
-#   check: the result of ready_check or of FINDINGS_GATE
+#   check: the result of ready_check, is_unreviewed or FINDINGS_GATE
 #   merge: mergeStateStatus/mergeable of GitHub
 #   action: see check_pr
 #   reason: the rest of the line
@@ -110,6 +111,7 @@ done,in_review,ready_to_merge unreadable * * leave could not read PR #<pr>; see 
 done,in_review,ready_to_merge other-branch * * wait PR #<pr> is not from the branch of the ticket
 done,in_review,ready_to_merge closed * * wait PR #<pr> is CLOSED
 done,in_review,ready_to_merge draft,ready other-head * draft the head is <detail>, not the reported <sha>
+done,in_review,ready_to_merge draft,ready unreviewed * draft the local review has not passed at <sha>
 done,in_review,ready_to_merge draft,ready unlisted * wait GitHub does not list the checks of the head yet
 done,in_review,ready_to_merge draft,ready too-many * wait more than 100 checks at the head, which the engine cannot read
 done,in_review,ready_to_merge draft,ready running * wait checks are still running
@@ -520,6 +522,11 @@ ready_check() { # <pr info> <sha>; prints a value of the check column of PR_ACTI
     elif .lost then "lost-findings"
     else "pass" end | gsub("[[:cntrl:]]"; " ")' 2>> "$DISPATCH_HOME/dispatch.log"
 }
+is_unreviewed() { # <ticket> <sha>; true if the ticket has local reviews, but none that passed this head
+  # Without any review, the head can be older than the setting.
+  [ -n "$LOCAL_REVIEW" ] && [ -s "$STATE/$1.reviews" ] &&
+    [ "$(jq -s --arg head "$2" 'any(.[]; .head == $head and .defects == 0)' "$STATE/$1.reviews" 2>> "$DISPATCH_HOME/dispatch.log")" != true ]
+}
 check_pr() { # <ticket>; its session reported a ready pull request
   local t="$1" pr sha info found=unreadable head="" merge="-" branch check="-" detail="" action reason
   [[ "$(sget "$t" result)" =~ ^ready\ ([0-9]+)\ ([0-9a-f]{40})$ ]] || { check_branch "$t"; return 0; }
@@ -540,6 +547,8 @@ check_pr() { # <ticket>; its session reported a ready pull request
     draft | ready)
       read -r check <<< "$(ready_check "$info" "$sha")"
       detail="${check#* }" check="${check%% *}"
+      # A push with --no-verify skips the hook that runs the local review.
+      if [ "$check" != other-head ] && is_unreviewed "$t" "$sha"; then check=unreviewed; fi
       # One round for each head. Another one would find the same, and only a push gives the review something new.
       if [ "$check" = unaddressed ] && [[ "$(sget "$t" round)" = *" $sha" ]]; then check=still-unaddressed; fi
       ;;
@@ -764,6 +773,13 @@ comment on the pull request with the link to the comment with the finding. Start
 The engine does not mark the pull request ready while a finding that blocks has no such answer.
 
 END
+  [ -z "$LOCAL_REVIEW" ] || cat << 'END'
+Every push first runs the review of the CI on the pushed commit, and is refused if that finds a DEFECT. So run your other
+checks before it, and give the push command a timeout of 1800000 ms. A refused push prints the findings. Fix all of them
+and commit before you push again. If a DEFECT is wrong, give the reason in a commit message, which the review reads. The
+third refusal in a row parks the ticket. Do not use --no-verify, because the pull request then stays a draft.
+
+END
   if [ -s "$STATE/$1.round" ]; then
     echo "This session is a fix round. These findings were open when it was queued. Handle all of them in this round:"
     echo
@@ -811,6 +827,7 @@ launch() { # <ticket>
   set_status "$t" running
   # nohup and /dev/null: the job outlives the loop and never shares its stdin.
   DISPATCH_ENGINE="$ENGINE" BUILD_LOCK="$BUILD_LOCK" DISPATCH_BASE_BRANCH="$BASE_BRANCH" \
+    DISPATCH_LOCAL_REVIEW="$LOCAL_REVIEW" DISPATCH_REVIEWS="$STATE/$t.reviews" DISPATCH_GH_REPO="$GH_REPO" \
     DISPATCH_PUSH_GUARD="$DISPATCH_HOME/push-guard/$t" nohup "$BASH" "$ENGINE/job.sh" "$t" \
     "$(sget "$t" worktree)" "$base" "$STATE/$t.exit" "$MODEL" "$PERMISSION_MODE" \
     "$flag" "$session" "$MAX_TURNS" "$MODE" < /dev/null >> "$LOGS/job-wrapper.log" 2>&1 3<&- &
@@ -818,7 +835,7 @@ launch() { # <ticket>
   log "$t: launched attempt $n, pid $!, $flag $session"
 }
 finish_job() { # <ticket> [why the engine stopped it]
-  local t="$1" file code result session block why n
+  local t="$1" file code result session block why n defects
   file="$(sget "$t" log)"
   code="$(cat "$STATE/$t.exit" 2>/dev/null)"
   result="$(jq -rR 'fromjson? | objects | select(.type == "result") | .result // empty' "$file" 2>/dev/null |
@@ -835,7 +852,14 @@ finish_job() { # <ticket> [why the engine stopped it]
   sset "$t" exit_code "${code:-unknown}"
   sset "$t" result "$result"
   block="$(rule_block "$result")"
-  if [ "${code:-0}" = 0 ] && [[ "$result" =~ ^ready\ [0-9]+\ [0-9a-f]{40}$ ]]; then
+  # local-review.sh decides when the fix rounds are used up. That counts, whatever the session reported.
+  defects="$(tail -n 1 "$STATE/$t.reviews" 2>/dev/null | jq -r 'select(.parks) |
+    [.findings[] | select(.severity == "DEFECT") | "\(.path):\(.line)"] | join(", ") | gsub("[[:cntrl:]]"; " ")')"
+  if [ -n "$defects" ]; then
+    block=review-cap
+    log "$t: the local review still finds DEFECTs, see state/$t.reviews: $defects"
+  fi
+  if [ -z "$block" ] && [ "${code:-0}" = 0 ] && [[ "$result" =~ ^ready\ [0-9]+\ [0-9a-f]{40}$ ]]; then
     rm -f "${STATE:?}/${t:?}.round"
     set_status "$t" "done"
     log "$t: done: $result"
@@ -997,9 +1021,11 @@ check_mode() { # stops the engine if claude does not have the skill of MODE; a s
 }
 run() { # <run|once>
   local tool pid stop="" retry="$1"
-  for tool in claude gh git jq perl ${LINEAR_API_KEY:+curl} ${DISPATCH_WEBHOOK_URL:+curl}; do
+  for tool in claude gh git jq perl ${LOCAL_REVIEW:+node} ${LINEAR_API_KEY:+curl} ${DISPATCH_WEBHOOK_URL:+curl}; do
     command -v "$tool" > /dev/null || die "$tool is not on PATH"
   done
+  # The shared review is written in TypeScript.
+  [ -z "$LOCAL_REVIEW" ] || [ "$(node -p process.features.typescript)" = strip ] || die "LOCAL_REVIEW needs Node.js 22.18 or later"
   if [ -n "$DISPATCH_WEBHOOK_URL$DISPATCH_WEBHOOK_SECRET" ]; then
     # Not in load_config, because the other commands must also work in a shell that does not have the secret.
     # Both go into a curl config or a pipe, where a quote or a line break would end them early.
@@ -1072,6 +1098,10 @@ cleanup() { # <ticket>; removes the worktree and forgets the ticket, never disca
   check_transition "$t" removed
   rm -rf "${DISPATCH_HOME:?}/push-guard/${t:?}"
   withdraw_ready "$t"
+  if [ -f "$STATE/$t.reviews" ]; then
+    # Kept outside the state, to compare it with findings.jsonl. If the ticket is queued again, it gets all its fix rounds.
+    cat "$STATE/$t.reviews" >> "$DISPATCH_HOME/local-reviews.jsonl" && rm -f "${STATE:?}/$t.reviews"
+  fi
   rm -f "${STATE:?}/${t:?}.state" "${STATE:?}/$t.round"
   log "$t: cleaned up"
 }

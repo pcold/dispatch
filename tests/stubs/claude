@@ -17,6 +17,17 @@ if [ "$1" = plugin ]; then
   esac
   exit
 fi
+case " $* " in *" --json-schema "*) # the local review: answers with $STUB/findings.json, and fails without it
+  echo review >> "$STUB/reviews"
+  printf '%s\n' "$@" > "$STUB/review-args"
+  env | cut -d= -f1 > "$STUB/review-env"
+  { cat; echo; } > "$STUB/review-stdin"
+  ls > "$STUB/review-files"
+  cat "$(sed -n 's/^changes: //p' "$STUB/review-stdin")" > "$STUB/review-changes"
+  [ -f "$STUB/findings.json" ] || { echo "stub: no review" >&2; exit 1; }
+  jq '{type: "result", subtype: "success", structured_output: {findings: ., notes: "x"}}' "$STUB/findings.json"
+  exit ;;
+esac
 case " $* " in *" --no-session-persistence "*) # the question of the engine for its commands
   printf '%s\n' "$@" > "$STUB/asked-args"
   pwd > "$STUB/asked"

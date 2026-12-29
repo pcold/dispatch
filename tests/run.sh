@@ -18,7 +18,7 @@ setup() {
   export STUB="$T/stub" HOME="$T/home" PATH="$ROOT/tests/stubs:$PATH"
   export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com
   export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
-  unset GIT_CONFIG_COUNT DISPATCH_GIT_CONFIG_COUNT DISPATCH_PUSH_GUARD LINEAR_API_KEY DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET
+  unset GIT_CONFIG_COUNT DISPATCH_GIT_CONFIG_COUNT DISPATCH_PUSH_GUARD DISPATCH_LOCAL_REVIEW LINEAR_API_KEY DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET
   mkdir -p "$STUB/release" "$STUB/linear" "$HOME" "$T/d/tickets"
   printf '%s\n' usage example-plugin:poteto-mode my-mode > "$STUB/commands"
   printf '#!/bin/sh\necho "$@" >> "%s/notified"\n' "$T" > "$T/notify"
@@ -1417,6 +1417,199 @@ test_loop_of_an_older_engine_does_not_start_a_session() {
   has "$T/log.stderr" "Restart the dispatcher"
 }
 
+workflow() { # commits a review workflow to main, and serves a small copy of the shared review that it uses
+  local actions="$T/actions/claude-review"
+  mkdir -p "$actions/src"
+  git config --global "url.$T/actions.insteadOf" https://github.com/pcold/actions
+  cat > "$actions/action.yml" << 'END'
+name: Claude review
+inputs:
+  contract: { required: true, description: Path of the review contract }
+  instructions: { default: '', description: Text }
+  standard-model: { default: standard-model, description: Model ID }
+  high-risk-model: { default: risky-model, description: Model ID }
+  high-risk-paths:
+    description: Globs on a line each
+    default: |
+      **/auth/**
+      *.tf
+  max-turns: { default: '80', description: Turns }
+  timeout-minutes: { default: '25', description: Minutes }
+
+runs:
+  using: composite
+END
+  cat > "$actions/src/review.ts" << 'END'
+export const reviewPrompt = (e: NodeJS.ProcessEnv): string =>
+  `contract: ${e.CONTRACT}\nchanges: ${e.CHANGES_FILE}\npaths: ${e.HIGH_RISK_PATHS}\n${e.INSTRUCTIONS}`;
+export const reviewOptions = (e: NodeJS.ProcessEnv, model: string) => ({
+  model, maxTurns: Number(e.MAX_TURNS), effort: 'high', tools: ['Read', 'Grep'], allowedTools: ['Read', 'Grep'],
+  disallowedTools: ['Read(//proc/**)'], permissionMode: 'dontAsk', settingSources: [],
+  outputFormat: { schema: { type: 'object' } }, extraArgs: {},
+});
+export const prepareFindings = (findings: object[]) => findings;
+export const nitsBlockFrom = () => false;
+export const composeSummary = ({ findings }: { findings: { severity: string }[] }, head: string): string =>
+  `### Verdict: ${findings.some((f) => f.severity === 'DEFECT') ? 'BLOCK' : 'CLEAN'} at \`${head}\``;
+END
+  cat > "$actions/src/risk.ts" << 'END'
+import { execFileSync } from 'node:child_process';
+export const riskRulesFrom = (e: NodeJS.ProcessEnv) => e.HIGH_RISK_PATHS;
+export const highRiskReasons = (rules: string, base: string, head: string, cwd: string): string[] =>
+  execFileSync('git', ['diff', '--name-only', `${base}...${head}`], { cwd, encoding: 'utf8' }).split('\n').filter((f) => f.endsWith('.tf'));
+END
+  cat > "$actions/src/signIn.ts" << 'END'
+export const withInputs = ({ INPUTS }: { INPUTS: string }) =>
+  Object.fromEntries(Object.entries(JSON.parse(INPUTS)).map(([name, value]) => [name.toUpperCase().replaceAll('-', '_'), value]));
+export const required = (e: NodeJS.ProcessEnv, name: string): string => e[name] || (() => { throw new Error(`${name} is not set`); })();
+END
+  git -C "$T/actions" init -q -b main
+  git -C "$T/actions" add . && git -C "$T/actions" commit -q -m action
+  cat > "$T/repo/review.yml" << 'END'
+jobs:
+  status:
+    uses: pcold/actions/.github/workflows/review-status.yml@main
+    with:
+      starting: true
+  review:
+    # A comment: with a colon
+    uses: pcold/actions/.github/workflows/claude-review.yml@main
+    with:
+      contract: docs/contract.md
+      # Bills the subscription.
+      review-auth: sub
+      max-turns: '7' # fewer
+      instructions: |
+        First line.
+
+          Second line.
+    secrets:
+      TOKEN: x
+END
+  git -C "$T/repo" add review.yml && git -C "$T/repo" commit -q -m workflow && git -C "$T/repo" push -q origin main
+}
+reviewed_session() { # runs ABC-1 with the local review, and commits its first work
+  workflow
+  config LOCAL_REVIEW=review.yml
+  queue 1
+  dispatch once; eventually started 1
+  work first
+}
+work() { git -C "$T/wt/abc-1" commit -q --allow-empty -m "$1"; }
+finds() { # <severity...>; what the next local reviews find
+  jq -n '[$ARGS.positional[] | {path: "a.sh", line: 5, severity: ., body: "\(.) text"}]' --args "$@" > "$STUB/findings.json"
+}
+reviews() { wc -l 2> /dev/null < "$STUB/reviews" | tr -d ' ' | grep . || echo 0; }
+rounds() { jq -r '"\(.round) \(.verdict) \(.defects)"' "$T/d/state/ABC-1.reviews" | paste -s -d , -; }
+THING=dispatch/abc-1-fix-the-thing-1
+push_refused() { # <message>
+  local before; before="$(origin_ref "$THING")"
+  ! session_git push -q 2> "$T/err" || fail "the push was not refused"
+  has "$T/err" "$1"
+  eq "$(origin_ref "$THING")" "$before"
+}
+push_passes() {
+  session_git push -q 2> "$T/err" || fail "the push failed: $(cat "$T/err")"
+  eq "$(origin_ref "$THING")" "$(git -C "$T/wt/abc-1" rev-parse HEAD)"
+}
+test_local_review_blocks_every_push_with_a_defect() {
+  reviewed_session
+  finds DEFECT NIT
+  push_refused "- DEFECT at a.sh:5: DEFECT text"
+  has "$T/err" "- NIT at a.sh:5: NIT text"
+  has "$T/err" "This is fix round 1 of 2."
+  # The same commit is not reviewed twice.
+  finds
+  push_refused "the local review found a DEFECT"
+  eq "$(reviews)" 1
+  work fixed; push_passes
+  # A later push is reviewed too, and gets all its fix rounds again.
+  finds DEFECT; work later
+  push_refused "This is fix round 1 of 2."
+  finds "NEEDS JUSTIFICATION" NIT; work fixed; push_passes
+  has "$T/err" "- NEEDS JUSTIFICATION at a.sh:5"
+  eq "$(rounds)" "1 BLOCK 1,2 CLEAN 0,1 BLOCK 1,2 CLEAN 0"
+  eq "$(reviews)" 4
+  # A push that deletes a branch or only sends a tag has nothing to review.
+  session_git push -q origin HEAD:refs/tags/x ":$THING" || fail "the push failed"
+  eq "$(reviews)" 4
+}
+test_third_local_review_with_a_defect_parks() {
+  reviewed_session
+  finds DEFECT DEFECT
+  push_refused "This is fix round 1 of 2."
+  work second; push_refused "This is fix round 2 of 2."
+  work third; push_refused "End with DISPATCH_RESULT: parked review-cap"
+  # Even a clean commit does not get out of it, and does not cost a review.
+  finds; work fourth; push_refused "End with DISPATCH_RESULT: parked review-cap"
+  eq "$(rounds) $(reviews)" "1 BLOCK 2,2 BLOCK 2,3 BLOCK 2 3"
+  # The engine parks the ticket, whatever the session says.
+  finish 1; dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
+  has "$T/d/dispatch.log" "ABC-1: the local review still finds DEFECTs, see state/ABC-1.reviews: a.sh:5, a.sh:5"
+  eq "$(jq -r '.findings[0].body' "$T/d/state/ABC-1.reviews" | sort -u)" "DEFECT text"
+  # The log outlives cleanup, and the rounds do not.
+  dispatch cleanup 1 > /dev/null
+  eq "$(jq -r .ticket "$T/d/local-reviews.jsonl" | paste -s -d , -)" "ABC-1,ABC-1,ABC-1"
+  echo 1 >> "$T/d/queue.txt"; dispatch once; eventually started 2
+  push_passes
+}
+test_local_review_that_does_not_finish_blocks() {
+  reviewed_session
+  push_refused "the local review did not finish"
+  [ ! -s "$T/d/state/ABC-1.reviews" ] || fail "counted a round"
+  finds
+  touch "$STUB/gh-down"; push_refused "the local review did not finish"; rm "$STUB/gh-down"
+  # An input that it cannot read, such as an expression, must not be left out.
+  sed 's/docs.contract.md/${{ x }}/' "$T/repo/review.yml" > "$T/wt/abc-1/review.yml"
+  git -C "$T/wt/abc-1" commit -q -a -m broken
+  push_refused 'cannot read: ${{ x }}'
+  git -C "$T/wt/abc-1" checkout -q HEAD~1 -- review.yml
+  work repaired; push_passes
+}
+test_local_review_is_the_one_of_the_ci() {
+  export ANTHROPIC_API_KEY=x CLAUDE_CODE_USE_BEDROCK=1
+  reviewed_session
+  finds
+  echo '[{"title":"The title","body":"## Review"},{"title":"Of a fork","body":"","isCrossRepository":true}]' > "$STUB/prs.json"
+  touch "$T/wt/abc-1/committed"; git -C "$T/wt/abc-1" add committed; work "a reason"
+  touch "$T/wt/abc-1/uncommitted"
+  push_passes
+  eq "$(cat "$STUB/review-files")" "committed
+review.yml"
+  eq "$(grep -v ^changes: "$STUB/review-stdin")" "contract: docs/contract.md
+paths: **/auth/**
+*.tf
+First line.
+
+  Second line."
+  eq "$(head -n 2 "$STUB/review-changes" | paste -s -d ' ' -)" "The title ## Review"
+  has "$STUB/review-changes" "    a reason"
+  has "$STUB/review-changes" "diff --git a/committed b/committed"
+  ! grep -q "Of a fork" "$STUB/review-changes" || fail "read the pull request of a fork"
+  eq "$(paste -s -d ' ' "$STUB/review-args")" "-p --model standard-model --max-turns 7 --effort high --tools Read,Grep --allowedTools Read,Grep --disallowedTools Read(//proc/**) --permission-mode dontAsk --setting-sources  --json-schema {\"type\":\"object\"} --output-format json --no-session-persistence --strict-mcp-config"
+  ! grep -E '^(ANTHROPIC_|CLAUDE_CODE_USE_)' "$STUB/review-env" || fail "billing variable reached the review"
+  touch "$T/wt/abc-1/x.tf"; git -C "$T/wt/abc-1" add x.tf; work risky; push_passes
+  has "$STUB/review-args" risky-model
+}
+test_push_that_skips_the_local_review_stays_a_draft() {
+  local head
+  reviewed_session
+  finds DEFECT; push_refused "the local review found a DEFECT"
+  session_git push -q --no-verify
+  head="$(git -C "$T/wt/abc-1" rev-parse HEAD)"
+  finish 1 0 "DISPATCH_RESULT: ready 7 $head"
+  pr ".headRefOid = \"$head\" | .oid = \"$head\""; dispatch once; dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "in_review the local review has not passed at $head"
+}
+test_local_review_is_off_by_default() {
+  queue 1
+  dispatch once; eventually started 1
+  work first; push_passes
+  eq "$(reviews) $(grep -c -e --no-verify "$STUB/calls/ABC-1/stdin")" "0 0"
+  ! grep -qx BASH_MAX_TIMEOUT_MS "$STUB/calls/ABC-1/env" || fail "changed the time limit of commands"
+}
+
 PASSED='{name: "test", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-01-01T00:00:00Z", checkSuite: {app: {slug: "github-actions"}, workflowRun: {event: "pull_request", workflow: {name: "CI"}}}}'
 pr() { # <jq filter>; the pull request of ABC-1, by default a draft that passes the ready check, with the filter applied
   jq -n --arg sha "$SHA" "{state: \"OPEN\", isDraft: true, headRefName: \"dispatch/abc-1-fix-the-thing-1\",
@@ -1523,10 +1716,11 @@ test_every_pull_request_action_is_exercised() {
   local engine="$ROOT" ROOT="$T/engine" review='{name: "review", status: "COMPLETED", conclusion: "SUCCESS"}' n loop
   # A copy of the engine that also records each row that it uses.
   mkdir "$ROOT"; cp "$engine"/*.sh "$ROOT"
+  workflow
   awk '{ print } /^    if \[\[ ",\$tickets,"/ { print "echo \"$tickets $prs $checks $merges\" >> \"$STUB/rows\"" }' \
     "$engine/dispatch.sh" > "$ROOT/dispatch.sh"
   printf '#!/bin/sh\nexit "$(cat "%s/gate-exit")"\n' "$T" > "$T/gate"; chmod +x "$T/gate"; echo 0 > "$T/gate-exit"
-  config MAX_JOBS=9 REVIEW_CHECKS=review "FINDINGS_GATE='$T/gate'" "$ALL_LABELS"
+  config MAX_JOBS=9 REVIEW_CHECKS=review "FINDINGS_GATE='$T/gate'" "$ALL_LABELS" LOCAL_REVIEW=review.yml
   row() { checked ".isDraft = false | .checks += [$review] | $1" "${4:-in_review}" "$2" "$3"; }
   reported
   dispatch once
@@ -1534,6 +1728,9 @@ test_every_pull_request_action_is_exercised() {
   row '.headRefName = "other"' "PR #7 is not from the branch of the ticket" ""
   row '.state = "CLOSED"' "PR #7 is CLOSED" ""
   row '.headRefOid = "x"' "the head is x, not the reported $SHA" "7 draft=true"
+  echo '{"head":"other","defects":0}' > "$T/d/state/ABC-1.reviews"
+  row . "the local review has not passed at $SHA" "7 draft=true"
+  rm "$T/d/state/ABC-1.reviews"
   row '.oid = "x"' "GitHub does not list the checks of the head yet" ""
   row '.total = 101' "more than 100 checks at the head, which the engine cannot read" ""
   row '.checks[0].status = "QUEUED"' "checks are still running" ""
@@ -2076,6 +2273,7 @@ test_config_of_checks_and_webhook_is_validated() {
     ! grep -qF private "$T/err" || fail "printed a private value"
   }
   refuses "FINDINGS_GATE must be an absolute path" FINDINGS_GATE=gate
+  refuses "LOCAL_REVIEW must be the path of a workflow in the repository" LOCAL_REVIEW=/review.yml
   refuses "DEFER_NITS must be 1 or empty" DEFER_NITS=yes
   refuses "FINDINGS_GATE is not executable" "FINDINGS_GATE='$T/config.sh'"
   refuses "DISPATCH_WEBHOOK_SECRET must be" DISPATCH_WEBHOOK_URL=https://private.example

@@ -9,6 +9,7 @@ The engine contains no project settings. Each project keeps a config file and a 
 
 - bash 3.2 or later (macOS or Linux), `git` 2.31 or later, `jq`, `perl`, and `gh` logged in to the project's repository.
 - The [skill that sessions start in](#mode). The engine does not ship it.
+- For the [local review](#local-review) only: Node.js 22.18 or later.
 - `claude` logged in with a Claude subscription. The engine removes `ANTHROPIC_API_KEY` and the other
   API and cloud billing variables before it starts a session. It cannot see an `apiKeyHelper` or an `env`
   block in Claude settings files, so do not set API credentials there.
@@ -91,6 +92,37 @@ replaces `pre-push` in a session turns the refusal off for that ticket until its
 `git rev-parse --git-path hooks` prints the engine's directory, also inside a project hook. The hooks
 `post-index-change` and `reference-transaction` run only if the project had them at a launch.
 
+### Local review
+
+If the CI of your project uses the shared review of [pcold/actions](https://github.com/pcold/actions), the engine can
+run the same review before each push, so that no pull request opens with a DEFECT that it finds. Set `LOCAL_REVIEW` to the
+path of the workflow in the repository, such as `.github/workflows/claude-review.yml`.
+
+The same git hook then reviews the pushed commit against `origin/<BASE_BRANCH>`, after the project's own `pre-push` hook. It
+takes the inputs, such as the contract and the models, from the workflow in that commit. It fetches the version of
+`pcold/actions` that the workflow names and uses its prompt, model choice and verdict. The review runs through `claude -p` on
+the subscription, also if the CI pays for its own with API credits.
+
+- With a DEFECT, the push is refused, and the session gets all findings. It fixes them and pushes again. Other findings are
+  printed too, but do not stop the push.
+- The third refusal in a row parks the ticket as `review-cap`. The engine does so when the session ends, whatever it
+  reports, and `dispatch.log` has the places of the DEFECTs. A push that passes gives the ticket its 2 fix rounds again.
+- If a DEFECT is wrong, the session says so in a commit message. The review reads the commits, and also the title and the
+  description of the open pull request.
+- A review that does not finish refuses the push too, but is not a round. This happens if GitHub or Claude does not answer,
+  or if the hook cannot read an input of the workflow. It reads plain and quoted text and `|` blocks, but no expressions
+  such as `${{ vars.MODEL }}`.
+- Each commit is reviewed once. If a push fails after its review, for example because an SSH connection was closed
+  meanwhile, the next push of the same commit needs no new review.
+- A review can take as long as `timeout-minutes` of the workflow, by default 25 minutes, without any output of the session.
+  Keep `STALL_TIMEOUT` above that. The engine raises the limit for one command of a session to 30 minutes.
+- `git push --no-verify` skips the review. If the session then reports a head that has not passed, although the ticket has
+  other local reviews, the [ready check](#ready-check) keeps the pull request a draft.
+
+`state/ABC-12.reviews` has one line of JSON for each review, with the fields `ticket`, `time`, `head`, `round`, `verdict`,
+`defects`, `model`, `findings` and `parks`. `cleanup` moves the lines to `local-reviews.jsonl`. Compare them with
+[`findings.jsonl`](#review-findings) to see what only the CI found.
+
 ## Ready check
 
 The engine tells sessions to open pull requests as drafts. When a session reports one as ready, each pass of the loop
@@ -126,8 +158,8 @@ change is tried again in the next pass.
   - `branch-merged`: one is merged, and none is open.
   - `branch-none`: none is open or merged.
   - `branch-unknown`: GitHub did not answer. No session starts then.
-- **Check** is the first problem at the head, in the order of the table, or `pass` if there is none. It is `unknown` if
-  the engine could not read the checks. A merge conflict is not part of it, but of the merge state.
+- **Check** is the first problem at the head, in the order of the table, or `pass` if there is none. It is `unreviewed` if
+  a push skipped the [local review](#local-review), and `unknown` if the engine could not read the checks. A merge conflict is not part of it, but of the merge state.
 - **Merge state** is `mergeStateStatus/mergeable`, as GitHub reports them.
 - **Reason** is what `status` or `dispatch.log` shows. `<detail>` is what the engine found, such as names of checks.
 
@@ -150,6 +182,7 @@ change is tried again in the next pass.
 | `done`, `in_review`, `ready_to_merge` | `other-branch` | any | any | `wait` | `PR #<pr> is not from the branch of the ticket` |
 | `done`, `in_review`, `ready_to_merge` | `closed` | any | any | `wait` | `PR #<pr> is CLOSED` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `other-head` | any | `draft` | `the head is <detail>, not the reported <sha>` |
+| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `unreviewed` | any | `draft` | `the local review has not passed at <sha>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `unlisted` | any | `wait` | `GitHub does not list the checks of the head yet` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `too-many` | any | `wait` | `more than 100 checks at the head, which the engine cannot read` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `running` | any | `wait` | `checks are still running` |
@@ -316,7 +349,8 @@ its state file is exactly one of these:
 | `awaiting-human` | A person must decide or do something first. |
 | `blocked-by:ABC-10` | Another ticket must be finished first. |
 
-- The engine does not check these rules. It tells the session about the reasons, and your prompt says when they apply.
+- The engine does not check these rules, except for the limit of the [local review](#local-review). It tells the session
+  about the reasons, and your prompt says when they apply.
 - `DISPATCH_RESULT: stuck <reason>` also parks the ticket if the text after `stuck` starts with one of these reasons,
   and a space, `,`, `;`, `:` or the end of the line follows, with or without one `.` before it. With any other text, for
   example `size-limit.txt is missing`, the ticket is `stuck`.
@@ -363,6 +397,7 @@ key](#linear-api-key) and the [webhook](#webhook), settings come only from this 
 | `FINDING_LABELS` | `DEFECT`, `NEEDS JUSTIFICATION` | Labels of the AI review findings that block, one per line. Add `NIT` to require zero findings. See [Review findings](#review-findings). |
 | `DEFER_NITS` | unset | `1` lets a session defer a NIT to a follow-up ticket. See [Review findings](#review-findings). |
 | `FINDINGS_GATE` | unset | Executable with more rules for review findings. See [Ready check](#ready-check). |
+| `LOCAL_REVIEW` | unset | Path of the project's review workflow in the repository, to run its review before each push. See [Local review](#local-review). |
 | `DISPATCH_WEBHOOK_URL`, `DISPATCH_WEBHOOK_SECRET` | unset | Where to send events, and the key that signs them. See [Webhook](#webhook). |
 | `NOTIFY_CMD` | unset | Executable to run when a ticket becomes `stuck`. |
 
@@ -415,10 +450,11 @@ or `FINDINGS_GATE`. Without the key, or if Linear does not answer, only a merged
 - `state/ABC-12.state` has one `key=value` line each for status, reason, attempt, resumes, pid, log, budget,
   progress, commit, worktree, branch, session, began, exit_code, result and round. `state/ABC-12.exit` is an exit code
   that the loop has not collected yet. `state/ABC-12.held` marks a held ticket. `state/ABC-12.round` has the findings of
-  a fix round that has not ended.
+  a fix round that has not ended. `state/ABC-12.reviews` has the [local reviews](#local-review).
 - `logs/ABC-12-<attempt>.*` has the prompt, stream-json output and stderr of each session.
 - `state/merged-prs.json` is the list of recent merges that the last pass used to check blockers.
-- `findings.jsonl` is the [log of the review findings](#review-findings).
+- `findings.jsonl` is the [log of the review findings](#review-findings), and `local-reviews.jsonl` that of the
+  [local reviews](#local-review) of tickets after their `cleanup`.
 - `events/` has the webhook events, `.json` until they are sent and `.sent` after that. Keep the `.sent` files,
   because they prevent a second delivery.
 - `push-guard/ABC-12/` has the git hooks and the git config for the ticket's sessions. Each launch restores them, and
@@ -447,7 +483,7 @@ The engine also runs the tickets of its own repository, with [self/config.sh](se
 ```
 
 Run it from a clone that is only used for this. That clone is both the engine and `REPO_DIR`, and the queue is in
-`~/dispatch-self`. The gate needs `shellcheck`, and the engine installs the skill of the default [mode](#mode) if it is
+`~/dispatch-self`. The gate needs `shellcheck`, the [local review](#local-review) needs Node.js, and the engine installs the skill of the default [mode](#mode) if it is
 missing. To update the engine, stop the loop, pull and start it again.
 
 There is no list of tickets in the repository. A ticket that changes the same files as an earlier one, which is most

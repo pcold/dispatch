@@ -22,6 +22,7 @@ flowchart TD
   in_review["in_review<br/>pull request, CI and review, checked in every pass"]
   findings_gate{"Findings gate<br/>are all findings that block addressed?"}:::step
   fix_round["Batched fix round<br/>one session for all open findings, one push or only answers"]:::step
+  local_review{"Local review before each push<br/>does the review of the CI find a DEFECT?"}:::step
   ready_to_merge["ready_to_merge<br/>the ready check passed, sends the ready event"]
   merged["merged<br/>sends the merged event"]
   costs["CI and model costs<br/>planned SCA-307"]:::planned
@@ -35,6 +36,10 @@ flowchart TD
   running -->|no result, or the watchdog stopped it, and resumes are left| waiting
   running -->|DISPATCH_RESULT: stuck, or MAX_RESUMES used| stuck
   running -->|DISPATCH_RESULT: parked, or stuck with the name of a rule| parked
+  running -->|git push| local_review
+  local_review -->|none, the push goes on| running
+  local_review -->|DEFECT, the push is refused| running
+  local_review -->|third refusal in a row| parked
   waiting -->|resume| running
   waiting -->|merge detected| merged
   waiting -->|cannot start| stuck
@@ -102,6 +107,9 @@ flowchart TD
 - **Local gate.** The engine puts `GATES` in the prompt, and the session runs it. The engine does not check it.
 - **Push.** The session pushes the ticket branch to the branch of the same name on `origin`. A git hook refuses a
   push to the base branch or the default branch.
+- **Local review.** If the project sets `LOCAL_REVIEW`, the same hook runs the review of the CI on the pushed commit, and
+  refuses the push if it finds a DEFECT. The status stays `running`. After the third refusal in a row, the engine parks the
+  ticket when its session ends. [Local review](../README.md#local-review) has the rules.
 
 ## Keep it in sync
 
