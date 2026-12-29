@@ -1,82 +1,69 @@
 #!/usr/bin/env bash
-# local-review.sh [interrogate]
-# Reviews the commits of the ticket's branch in a Claude session of its own, before they are pushed. A dispatched session
-# runs it. It allows one review before each push, and a second one only if the first found something that blocks and the
-# diff has changed since. "interrogate" is a review by several models, which counts as one and needs a high-risk diff.
-# Exit code 0: reviewed. 1: failed, which does not count as a review. 3: refused.
+# local-review.sh <sha> <branch>: runs the review of the CI on a commit, and fails unless it finds no DEFECT.
+# git-hook.sh starts it before a push, in the worktree of the ticket. DISPATCH_LOCAL_REVIEW is the path of the project's
+# review workflow, and DISPATCH_REVIEWS is the file that gets one line of JSON for each round.
 set -u
-kind="${1:-review}" n=0 result="" risky="" globs=()
-guard="${DISPATCH_PUSH_GUARD:?local-review.sh runs only in a dispatched session}"
-engine="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-[ -n "${DISPATCH_REVIEW_CONTRACT:-}" ] || { echo "dispatch: the engine was updated while it ran. Restart the dispatcher." >&2; exit 1; }
-case "$kind" in review | interrogate) ;; *) echo "usage: local-review.sh [interrogate]" >&2; exit 1 ;; esac
-# Only one at a time, so that two cannot both be the first. The lock also stops the review when the job ends.
-if [ "${DISPATCH_REVIEW_LOCK:-}" != "$guard/review.lock" ]; then
-  export DISPATCH_REVIEW_LOCK="$guard/review.lock" DISPATCH_BUILD_LOCK="${BUILD_LOCK:-}"
-  BUILD_LOCK="$DISPATCH_REVIEW_LOCK" exec "$engine/build-lock.sh" "$BASH" "$engine/local-review.sh" "$@"
-fi
-export BUILD_LOCK="$DISPATCH_BUILD_LOCK" # a build in the review must not wait for the lock of the review
+umask 077
+sha="$1" branch="$2" engine="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+fix_attempts=2 # a DEFECT after these parks the ticket
+refuse() { echo "dispatch: refused to push $branch: $*" >&2; exit 1; }
 
-log() { printf '%s %s: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${guard##*/}" "$*" >> "${guard%/push-guard/*}/dispatch.log"; }
-refuse() { log "refused a local review ($kind): $*"; echo "dispatch: refused a local review: $*" >&2; exit 3; }
-failed() { log "a local review ($kind) failed: $*"; echo "dispatch: the local review failed: $*" >&2; exit 1; }
-
-range="origin/$DISPATCH_BASE_BRANCH...HEAD"
-cd "$(git rev-parse --show-toplevel)" || failed "not in the worktree"
-[ -z "$(git status --porcelain --untracked-files=no)" ] || failed "commit your changes first"
-git diff --quiet "$range"
-case "$?" in 0) failed "there is no diff" ;; 1) ;; *) failed "git diff failed" ;; esac
-diff="$(git diff "$range" | git hash-object --stdin)"
-
-# Each line of the file is one review: the last push before it, its diff and its result.
-pushed="$(tail -n 1 "$guard/pushes" 2> /dev/null)"
-pushed="${pushed:-none}"
-while read -r push reviewed found; do
-  [ "$push" != "$pushed" ] || { n=$((n + 1)); last="$reviewed" result="$found"; }
-done < <(cat "$guard/reviews" 2> /dev/null)
-[ "$n" -lt 2 ] || refuse "there were two before this push already"
-if [ "$n" = 1 ]; then
-  [ "$result" = blocking ] || refuse "the first one before this push found nothing that blocks"
-  [ "$last" != "$diff" ] || refuse "the diff has not changed since the first one"
-fi
-if [ "$kind" = interrogate ]; then
-  read -ra globs <<< "$DISPATCH_HIGH_RISK_PATHS"
-  # Without a pathspec, git would list every file.
-  [ "${#globs[@]}" = 0 ] || risky="$(git diff --name-only "$range" -- "${globs[@]/#/:(glob)}")"
-  [ -n "$risky" ] || refuse "the diff is not high-risk, because it changes nothing in HIGH_RISK_PATHS"
-  options=(--permission-mode "$DISPATCH_PERMISSION_MODE") # it proves its findings with runs
-else
-  options=(--permission-mode default) # without a person to ask, this refuses everything except reading
-fi
-
-labels="${DISPATCH_BLOCKING_LABELS:-none}"
-prompt() {
-  [ "$kind" = review ] || echo /interrogate
-  cat << END
-Review the whole diff "git diff $range" of this repository, as its CI review does. Follow $DISPATCH_REVIEW_CONTRACT if that
-file exists. Read the code around a line before you report it. Do not change the branch or its files, and never push.
-
-Start each finding with its place and its severity, such as "src/a.sh:12 **DEFECT**". These severities block:
-${labels//,/, }. A preference that no rule covers is a **NIT**, which does not block.
-
-End your final message with one line, exactly one of:
-LOCAL_REVIEW: blocking
-LOCAL_REVIEW: clean
-Use blocking if at least one finding has a severity that blocks. Use clean if there are only NITs or no findings.
-END
+plain_git() { # git in a repository of its own, so that no setting of the clone, the user or the session applies
+  env -i PATH="$PATH" HOME=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$tmp/tree" "$@"
 }
-# shellcheck source=/dev/null
-. "$engine/subscription-only.sh" || failed "subscription-only.sh is missing"
-log "local review $((n + 1)) before this push ($kind)"
-# At the time limit, what the review started must end too.
-# shellcheck disable=SC2016
-out="$(prompt | perl -e 'my ($limit, $kill_tree) = splice(@ARGV, 0, 2); my $pid = fork // exit 126;
-  if (!$pid) { exec @ARGV or exit 127 }
-  $SIG{ALRM} = sub { system($kill_tree, $pid); exit 124 };
-  alarm $limit; waitpid $pid, 0; exit($? & 127 ? 125 : $? >> 8)' 1500 "$engine/kill-tree.sh" \
-  claude -p --model opus "${options[@]}")" ||
-  failed "claude ended with exit code $?"
-result="$(printf '%s\n' "$out" | sed -nE 's/^[*`]*LOCAL_REVIEW: *([a-z]+).*/\1/p' | tail -n 1)"
-case "$result" in blocking | clean) ;; *) failed "it reported no result" ;; esac
-echo "$pushed $diff $result" >> "$guard/reviews" || failed "could not save its result"
-printf '%s\n' "$out" # last, because the review must also count if nobody reads all of its output
+review() { # prints the result as JSON
+  local base prs ref objects
+  # The variables of the hook tie git to the ticket's repository, and turn on the push guard.
+  # shellcheck disable=SC2046
+  unset $(git rev-parse --local-env-vars)
+  # shellcheck source=/dev/null
+  . "$engine/subscription-only.sh" || return
+  base="$(git rev-parse -q --verify "refs/remotes/origin/$DISPATCH_BASE_BRANCH")" || return
+  # A checkout of the commit, as in CI, because the files in the worktree can differ. It uses the objects of the clone.
+  objects="$(git rev-parse --path-format=absolute --git-path objects)" && mkdir "$tmp/tree" && plain_git init -q &&
+    printf '%s\n' "$objects" > "$tmp/tree/.git/objects/info/alternates" &&
+    plain_git checkout -q --detach "$sha" || return
+  # The same text as in CI. Before the pull request exists, that is only the commits and the diff.
+  prs="$(gh pr list -R "$DISPATCH_GH_REPO" --head "$branch" --state open --json title,body,isCrossRepository)" || return
+  { printf '%s' "$prs" | jq -r '.[] | select(.isCrossRepository != true) | .title, .body' &&
+    plain_git log "$base..$sha" && plain_git diff --patch-with-raw "$base...$sha"; } > "$tmp/changes" || return
+  ref="$(sed -nE 's|^ *uses: *pcold/actions/\.github/workflows/claude-review\.yml@([A-Za-z0-9][^[:space:]]*).*|\1|p' \
+    "$tmp/tree/$DISPATCH_LOCAL_REVIEW" | head -n 1)"
+  [ -n "$ref" ] || { echo "$DISPATCH_LOCAL_REVIEW does not use the review of pcold/actions" >&2; return 1; }
+  git init -q "$tmp/action" && git -C "$tmp/action" fetch -q --depth 1 https://github.com/pcold/actions "$ref" &&
+    git -C "$tmp/action" checkout -q FETCH_HEAD || return
+  cd "$tmp/tree" && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 node "$engine/local-review.mjs" "$tmp/action" \
+    "$DISPATCH_LOCAL_REVIEW" "$tmp/changes" "$base" "$sha"
+}
+
+# A head keeps its result, so that a push that failed afterwards does not pay for another review.
+record="$(jq -sc --arg head "$sha" '(last | select(.parks)) // ([.[] | select(.head == $head)] | last) // empty' \
+  "$DISPATCH_REVIEWS" 2> /dev/null)"
+if [ -z "$record" ]; then
+  # Even if the review does not finish, the engine must see that the ticket needs one.
+  : >> "$DISPATCH_REVIEWS" || refuse "could not write the local reviews"
+  tmp="$(mktemp -d)" || refuse "no temporary directory"
+  trap 'rm -rf "${tmp:?}"' EXIT
+  echo "dispatch: reviewing $sha before the push. This can take many minutes." >&2
+  result="$(review)" || refuse "the local review did not finish. Push again to repeat it."
+  last="$(tail -n 1 "$DISPATCH_REVIEWS" 2> /dev/null)"
+  # The same head twice in a row is one round. Two pushes of it can run at once.
+  record="$(printf '%s' "$result" | jq -c --arg ticket "$(basename "$DISPATCH_REVIEWS" .reviews)" --arg head "$sha" \
+    --argjson last "${last:-null}" --argjson fix_attempts "$fix_attempts" '
+      {ticket: $ticket, time: (now | floor), head: $head, round: (if ($last.defects // 0) == 0 then 1
+        elif $last.head == $head then $last.round else $last.round + 1 end)} + . |
+      .parks = (.defects > 0 and .round > $fix_attempts)')"
+  if [ -z "$record" ] || ! printf '%s\n' "$record" >> "$DISPATCH_REVIEWS"; then
+    refuse "could not save the local review"
+  fi
+fi
+read -r reviewed defects round parks verdict <<< "$(printf '%s' "$record" |
+  jq -r '"\(.head) \(.defects) \(.round) \(.parks) \(.verdict)"')"
+echo "dispatch: local review of $reviewed: $verdict, $defects DEFECT" >&2
+printf '%s' "$record" | jq -r '.findings[] | "- \(.severity) at \(.path):\(.line): \(.body)"' >&2
+[ "$defects" != 0 ] || exit 0
+[ "$parks" != true ] ||
+  refuse "a DEFECT is left after $fix_attempts fix attempts, so the engine parks the ticket." \
+    "End with DISPATCH_RESULT: parked review-cap"
+refuse "the local review found a DEFECT. Fix the findings, commit and push again." \
+  "This is fix attempt $round of $fix_attempts."

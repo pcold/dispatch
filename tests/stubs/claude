@@ -3,7 +3,7 @@
 # and removes it. The file holds the exit code on line 1 and the final message after it.
 # $STUB/no-session makes it fail before the session begins, with the text of that file on stderr. $STUB/build is a command to run under the lock.
 # $STUB/commands lists the slash commands that it has, one per line. While $STUB/slow exists, it lists them after 10 seconds.
-# A call without a session is a local review: it records its arguments and its prompt, and prints $STUB/review, or fails without that file.
+# A call without a session is a self-review: it records its arguments and its prompt, and prints $STUB/self-review, or fails without that file.
 # It records each plugin command in $STUB/plugin-calls. $STUB/plugins/<plugin> has the commands that installing the plugin adds. A plugin
 # without that file fails to install, and so does every plugin until some marketplace has been added.
 if [ "$1" = plugin ]; then
@@ -18,6 +18,18 @@ if [ "$1" = plugin ]; then
   esac
   exit
 fi
+case " $* " in *" --json-schema "*) # the local review: answers with $STUB/findings.json, and fails without it, or is slow while $STUB/slow-review exists
+  echo review >> "$STUB/reviews"
+  printf '%s\n' "$@" > "$STUB/review-args"
+  env | cut -d= -f1 > "$STUB/review-env"
+  { cat; echo; } > "$STUB/review-stdin"
+  ls > "$STUB/review-files"
+  cat "$(sed -n 's/^changes: //p' "$STUB/review-stdin")" > "$STUB/review-changes"
+  [ ! -f "$STUB/slow-review" ] || exec sleep 20
+  [ -f "$STUB/findings.json" ] || { echo "stub: no review" >&2; exit 1; }
+  jq '{type: "result", subtype: "success", structured_output: {findings: ., notes: "x"}}' "$STUB/findings.json"
+  exit ;;
+esac
 case " $* " in *" --no-session-persistence "*) # the question of the engine for its commands
   printf '%s\n' "$@" > "$STUB/asked-args"
   pwd > "$STUB/asked"
@@ -29,11 +41,11 @@ case " $* " in *" --no-session-persistence "*) # the question of the engine for 
   exit ;;
 esac
 if [ "$2" = --model ]; then
-  echo "$*" >> "$STUB/reviews"
-  cat > "$STUB/review-prompt"
-  env | cut -d= -f1 > "$STUB/review-env"
-  [ ! -f "$STUB/review-build" ] || "$DISPATCH_ENGINE/build-lock.sh" bash "$STUB/review-build"
-  exec cat "$STUB/review"
+  echo "$*" >> "$STUB/self-reviews"
+  cat > "$STUB/self-review-prompt"
+  env | cut -d= -f1 > "$STUB/self-review-env"
+  [ ! -f "$STUB/self-review-build" ] || "$DISPATCH_ENGINE/build-lock.sh" bash "$STUB/self-review-build"
+  exec cat "$STUB/self-review"
 fi
 ticket="$(basename "$PWD" | tr '[:lower:]' '[:upper:]')"
 mkdir -p "$STUB/calls/$ticket"

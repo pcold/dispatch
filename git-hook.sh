@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs as the git hooks of a session in the ticket's repository, under the name of each hook. dispatch.sh and job.sh
 # set it up. It refuses a push to the base branch or to the default branch of the remote, and every push after CI_CAP. Then
-# it runs the project's own hook.
+# it runs the project's own hook. The local review, if the project has one, comes last, because it takes the longest.
 set -u
 name="${0##*/}"
 # The hooks directory without the git settings that job.sh added.
@@ -15,17 +15,22 @@ pushes="$DISPATCH_PUSH_GUARD/pushes" new=""
 refuse() { echo "dispatch: refused to push to $*" >&2; exit 1; }
 refs="$(cat)" # <local ref> <local id> <remote ref> <remote id> on each line; the local ref can contain spaces
 [ -z "$refs" ] || head="$(git ls-remote --symref "$2" HEAD)" || refuse "$1: could not read its default branch"
+heads=""
 while IFS= read -r line; do
   line="${line% *}"
   branch="${line##* }"
+  sha="${line% *}"
+  sha="${sha##* }"
   case "$branch" in refs/heads/*) ;; *) continue ;; esac
   if [ "$branch" = "refs/heads/$DISPATCH_BASE_BRANCH" ] ||
     printf '%s\n' "$head" | grep -qxF "ref: $branch	HEAD"; then
     refuse "${branch#refs/heads/}. Push to the ticket's own branch."
   fi
-  # A new head starts CI, so it counts, but only once if its push fails and is tried again. A deletion has only zeros.
-  line="${line% *}" id="${line##* }"
-  case "$id" in *[!0]*) grep -qsxF "$id" "$pushes" || new="$id" ;; esac
+  # Only zeros means that the push deletes the branch.
+  [[ "$sha" = *[1-9a-f]* ]] || continue
+  heads="$heads$sha ${branch#refs/heads/}"$'\n'
+  # A new head starts CI, so it counts, but only once if its push fails and is tried again.
+  grep -qsxF "$sha" "$pushes" || new="$sha"
 done <<< "$refs"
 used="$(grep -sc . "$pushes")"
 # The dispatch.sh of an older engine, which can still run after an update, sets no cap.
@@ -35,5 +40,10 @@ if [ -n "$new" ] && [ -n "${DISPATCH_CI_CAP:-}" ] && [ "${used:-0}" -ge "$DISPAT
 fi
 if [ -x "$hook" ]; then
   if [ -n "$refs" ]; then printf '%s\n' "$refs"; fi | "$hook" "$@" || exit
+fi
+if [ -n "${DISPATCH_LOCAL_REVIEW:-}" ]; then
+  while read -r sha branch; do
+    [ -z "$sha" ] || "$DISPATCH_ENGINE/local-review.sh" "$sha" "$branch" < /dev/null || exit 1
+  done <<< "$heads"
 fi
 [ -z "$new" ] || echo "$new" >> "$pushes"
