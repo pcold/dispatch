@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# local-review.sh [interrogate]
+# Reviews the commits of the ticket's branch in a Claude session of its own, before they are pushed. A dispatched session
+# runs it. It allows one review before each push, and a second one only if the first found something that blocks and the
+# diff has changed since. "interrogate" is a review by several models, which counts as one and needs a high-risk diff.
+# Exit code 0: reviewed. 1: failed, which does not count as a review. 3: refused.
+set -u
+kind="${1:-review}" n=0 result="" globs=()
+guard="${DISPATCH_PUSH_GUARD:?local-review.sh runs only in a dispatched session}"
+engine="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+case "$kind" in review | interrogate) ;; *) echo "usage: local-review.sh [interrogate]" >&2; exit 1 ;; esac
+# Only one at a time, so that two cannot both be the first. The lock also stops the review when the job ends.
+if [ "${DISPATCH_REVIEW_LOCK:-}" != "$guard/review.lock" ]; then
+  export DISPATCH_REVIEW_LOCK="$guard/review.lock"
+  BUILD_LOCK="$DISPATCH_REVIEW_LOCK" exec "$engine/build-lock.sh" "$BASH" "$engine/local-review.sh" "$@"
+fi
+
+log() { printf '%s %s: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${guard##*/}" "$*" >> "${guard%/push-guard/*}/dispatch.log"; }
+refuse() { log "refused a local review ($kind): $*"; echo "dispatch: refused a local review: $*" >&2; exit 3; }
+failed() { log "a local review ($kind) failed: $*"; echo "dispatch: the local review failed: $*" >&2; exit 1; }
+
+range="origin/$DISPATCH_BASE_BRANCH...HEAD"
+cd "$(git rev-parse --show-toplevel)" || failed "not in the worktree"
+[ -z "$(git status --porcelain --untracked-files=no)" ] || failed "commit your changes first"
+git diff --quiet "$range"
+case "$?" in 0) failed "there is no diff" ;; 1) ;; *) failed "git diff failed" ;; esac
+diff="$(git diff "$range" | git hash-object --stdin)"
+
+# Each line of the file is one review: the last push before it, its diff and its result.
+pushed="$(tail -n 1 "$guard/pushes" 2> /dev/null)"
+pushed="${pushed:-none}"
+while read -r push reviewed found; do
+  [ "$push" != "$pushed" ] || { n=$((n + 1)); last="$reviewed" result="$found"; }
+done < <(cat "$guard/reviews" 2> /dev/null)
+[ "$n" -lt 2 ] || refuse "there were two before this push already"
+if [ "$n" = 1 ]; then
+  [ "$result" = blocking ] || refuse "the first one before this push found nothing that blocks"
+  [ "$last" != "$diff" ] || refuse "the diff has not changed since the first one"
+fi
+if [ "$kind" = interrogate ]; then
+  read -ra globs <<< "$DISPATCH_HIGH_RISK_PATHS"
+  # Without a pathspec, git would list every file.
+  [ "${#globs[@]}" -gt 0 ] && [ -n "$(git diff --name-only "$range" -- "${globs[@]/#/:(glob)}")" ] ||
+    refuse "the diff is not high-risk, because it changes nothing in HIGH_RISK_PATHS"
+  options=(--permission-mode "$DISPATCH_PERMISSION_MODE") # it proves its findings with runs
+else
+  options=(--permission-mode default "--allowedTools=Read,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git grep:*)")
+fi
+
+prompt() {
+  [ "$kind" = review ] || echo /interrogate
+  cat << END
+Review the whole diff "git diff $range" of this repository, as its CI review does. Follow $DISPATCH_REVIEW_CONTRACT if that
+file exists. Read the code around a line before you report it. Do not change the branch or its files, and never push.
+
+Start each finding with its place and its severity, such as "src/a.sh:12 **DEFECT**". These severities block:
+${DISPATCH_BLOCKING_LABELS//,/, }. A preference that no rule covers is a **NIT**, which does not block.
+
+End your final message with one line, exactly one of:
+LOCAL_REVIEW: blocking
+LOCAL_REVIEW: clean
+Use blocking if at least one finding has a severity that blocks. Use clean if there are only NITs or no findings.
+END
+}
+# shellcheck source=/dev/null
+. "$engine/subscription-only.sh" || failed "subscription-only.sh is missing"
+log "local review $((n + 1)) before this push ($kind)"
+out="$(prompt | perl -e 'alarm shift; exec @ARGV' 1500 claude -p --model opus "${options[@]}")" ||
+  failed "claude ended with exit code $?"
+result="$(printf '%s\n' "$out" | sed -nE 's/^[*`]*LOCAL_REVIEW: *([a-z]+).*/\1/p' | tail -n 1)"
+case "$result" in blocking | clean) ;; *) failed "it reported no result" ;; esac
+echo "$pushed $diff $result" >> "$guard/reviews" || failed "could not save its result"
+printf '%s\n' "$out" # last, because the review must also count if nobody reads all of its output

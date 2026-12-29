@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs as the git hooks of a session in the ticket's repository, under the name of each hook. dispatch.sh and job.sh
-# set it up. It refuses a push to the base branch or to the default branch of the remote, and then runs the project's
-# own hook.
+# set it up. It refuses a push to the base branch or to the default branch of the remote, and every push after CI_CAP. Then
+# it runs the project's own hook.
 set -u
 name="${0##*/}"
 # The hooks directory without the git settings that job.sh added.
@@ -11,6 +11,7 @@ if [ "$name" != pre-push ]; then
   exec "$hook" "$@"
 fi
 
+pushes="$DISPATCH_PUSH_GUARD/pushes" new=""
 refuse() { echo "dispatch: refused to push to $*" >&2; exit 1; }
 refs="$(cat)" # <local ref> <local id> <remote ref> <remote id> on each line; the local ref can contain spaces
 [ -z "$refs" ] || head="$(git ls-remote --symref "$2" HEAD)" || refuse "$1: could not read its default branch"
@@ -22,6 +23,17 @@ while IFS= read -r line; do
     printf '%s\n' "$head" | grep -qxF "ref: $branch	HEAD"; then
     refuse "${branch#refs/heads/}. Push to the ticket's own branch."
   fi
+  # A new head starts CI, so it counts, but only once if its push fails and is tried again. A deletion has only zeros.
+  line="${line% *}" id="${line##* }"
+  case "$id" in *[!0]*) grep -qsxF "$id" "$pushes" || new="$id" ;; esac
 done <<< "$refs"
-[ -x "$hook" ] || exit 0
-if [ -n "$refs" ]; then printf '%s\n' "$refs"; fi | "$hook" "$@"
+used="$(grep -sc . "$pushes")"
+# The dispatch.sh of an older engine, which can still run after an update, sets no cap.
+if [ -n "$new" ] && [ -n "${DISPATCH_CI_CAP:-}" ] && [ "${used:-0}" -ge "$DISPATCH_CI_CAP" ]; then
+  : > "$DISPATCH_PUSH_GUARD/refused"
+  refuse "$1: the ticket has used its $DISPATCH_CI_CAP pushes (CI_CAP). End with DISPATCH_RESULT: parked review-cap"
+fi
+if [ -x "$hook" ]; then
+  if [ -n "$refs" ]; then printf '%s\n' "$refs"; fi | "$hook" "$@" || exit
+fi
+[ -z "$new" ] || echo "$new" >> "$pushes"

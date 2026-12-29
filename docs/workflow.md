@@ -15,7 +15,7 @@ flowchart TD
   running["running<br/>claude -p session: work, local gate, push, pull request"]
   waiting["waiting<br/>resumes when a slot is free and it is not blocked or held"]
   stuck["stuck<br/>runs NOTIFY_CMD"]
-  parked["parked<br/>a rule blocks it, so the engine never starts it again"]
+  parked["parked<br/>a rule blocks it, so the engine never starts it again. Escalates once for review-cap"]
   done["done<br/>session reported a ready pull request"]
   removed["removed<br/>worktree and state are gone"]
   ready_to_push["Ready to push, local branch only<br/>planned SCA-305"]:::planned
@@ -74,7 +74,7 @@ flowchart TD
   in_review -->|merge conflicts, first time at this head, becomes a draft| conflict_round
   conflict_round -->|resumes the session| waiting
   conflict_round -->|one push, new CI run| in_review
-  fix_round -.->|planned SCA-327: review and CI cap reached, escalate| parked
+  in_review -->|needs a round that REVIEW_CAP or CI_CAP does not allow, becomes a draft| parked
   ready_to_merge -->|merge detected| merged
   merged -->|cleanup| removed
   running -.->|planned SCA-307: model usage| costs
@@ -87,9 +87,10 @@ flowchart TD
   `STALL_TIMEOUT` seconds, or whose branch has had no new commit for `PROGRESS_TIMEOUT` seconds. If the session has
   not reported a result, the ticket then resumes, up to `MAX_RESUMES` times, and after that it is `stuck`.
 - **Park.** A `parked` ticket has one of these reasons: `review-cap`, `size-limit`, `nit-hold`, `awaiting-human` or
-  `blocked-by:<ticket>`. The engine reads it from the session's result before it considers a resume. The queue, a
-  resume and a restart of `run` all leave the ticket alone. Only `cleanup` or a merge of its pull request ends the
-  status.
+  `blocked-by:<ticket>`. The engine reads it from the session's result before it considers a resume. It sets
+  `review-cap` itself if the ticket needs a round or a push that `REVIEW_CAP` or `CI_CAP` does not allow. Only that
+  reason runs `NOTIFY_CMD` and sends the `parked` event. The queue, a resume and a restart of `run` all leave the
+  ticket alone. Only `cleanup` or a merge of its pull request ends the status.
 - **Ready check.** In every pass the engine checks the pull request that the session reported, at the reported head
   SHA. The table in [Ready check](../README.md#ready-check) shows what it then does to the pull request, also before it
   queues or starts a session.
@@ -106,8 +107,10 @@ flowchart TD
   merged into `BASE_BRANCH`, or its Linear issue is Done or Canceled. A blocker that is only `done`, `in_review` or
   `ready_to_merge` still blocks. A running session continues.
 - **Local gate.** The engine puts `GATES` in the prompt, and the session runs it. The engine does not check it.
+- **Local review.** `local-review.sh` reviews the diff before a push, and refuses more reviews than
+  [the limit](../README.md#local-reviews) allows.
 - **Push.** The session pushes the ticket branch to the branch of the same name on `origin`. A git hook refuses a
-  push to the base branch or the default branch.
+  push to the base branch or the default branch, and every push after `CI_CAP`.
 
 ## Keep it in sync
 

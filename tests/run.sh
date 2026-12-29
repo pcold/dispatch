@@ -673,7 +673,7 @@ test_config_is_validated() {
   config MAX_JOBS=0
   ! dispatch status 2> "$T/err" || fail "accepted MAX_JOBS=0"
   config MAX_JOBS=1
-  for key in JOB_BUDGET PROGRESS_TIMEOUT MAX_TURNS; do
+  for key in JOB_BUDGET PROGRESS_TIMEOUT MAX_TURNS REVIEW_CAP CI_CAP; do
     for value in 0 1h; do
       config "$key=$value"
       ! dispatch status 2> "$T/err" || fail "accepted $key=$value"
@@ -945,7 +945,11 @@ parks() { # <reason> <final message> [exit code]; the ticket parks, and nothing 
   has "$T/d/dispatch.log" "ABC-1: not launched, because it is parked: $1"
   eq "$(cat "$T/d/queue.txt")" ""
   started 1 || fail "launched a parked ticket"
-  [ ! -e "$T/notified" ] || fail "notified for a parked ticket"
+  # Only a used-up cap needs a person at once, and only one message.
+  if [ "$1" = review-cap ]; then
+    eventually test -f "$T/notified"
+    eq "$(cat "$T/notified")" "parked ABC-1 review-cap: the session reported: ${2#*: }"
+  else [ ! -e "$T/notified" ] || fail "notified for a parked ticket"; fi
   eq "$(state 1 status) $(state 1 reason) $(state 1 attempt) $(state 1 resumes)" "parked $1 1 "
 }
 test_review_cap_parks() { parks review-cap "DISPATCH_RESULT: parked review-cap"; }
@@ -1678,6 +1682,13 @@ test_every_pull_request_action_is_exercised() {
   row '.mergeable = "CONFLICTING"' "" "7 draft=true" running
   finish 1; dispatch once
   row '.mergeable = "CONFLICTING"' "PR #7 still has merge conflicts after a conflict round at this head" "7 draft=true"
+  # Parked tickets stay so, so put it back each time.
+  back() { sed 's/^status=.*/status=in_review/' "$T/d/state/ABC-1.state" > "$T/state"; cp "$T/state" "$T/d/state/ABC-1.state"; }
+  config CI_CAP=1; echo x > "$T/d/push-guard/ABC-1/pushes"
+  sed -E "s/^(round|conflict)=.*/other=1/" "$T/d/state/ABC-1.state" > "$T/state"; cp "$T/state" "$T/d/state/ABC-1.state"
+  row '.mergeable = "CONFLICTING"' review-cap "7 draft=true" parked; back
+  row "$FINDINGS | .comments = [outside]" review-cap "7 draft=true" parked; back
+  config CI_CAP=10
   row '.isDraft = true | .mergeable = "UNKNOWN"' "GitHub has not checked PR #7 for merge conflicts yet" ""
   row '.isDraft = true' "PR #7 is marked ready, not confirmed yet" "7 draft=false"
   row '.mergeStateStatus = "BLOCKED"' "the merge state of PR #7 is BLOCKED" ""
@@ -1695,8 +1706,11 @@ test_every_pull_request_action_is_exercised() {
   open_pr; dispatch release 2; dispatch once; eventually started 4
   open_pr; start_loop; eventually started 5; stop_loop
   has "$T/d/dispatch.log" "ABC-4: PR #7 -> draft at $SHA: a retry is queued"
+  queue 5; dispatch once; eventually started 6
   echo '[{"number":9,"state":"MERGED"}]' > "$STUB/prs.json"; dispatch once
   eq "$(state 3 status) $(state 3 reason)" "merged PR #9 is merged"
+  open_pr; finish 5 0 "DISPATCH_RESULT: parked review-cap"; dispatch once
+  has "$T/d/dispatch.log" "ABC-5: PR #7 -> draft at $SHA: the ticket is about to be parked: review-cap"
   eq "$(sort -u "$STUB/rows")" \
     "$(sed -n '/^PR_ACTIONS="$/,/^"$/p' "$engine/dispatch.sh" | awk 'NF > 1 { print $1, $2, $3, $4 }' | sort)"
 }
@@ -1898,6 +1912,193 @@ test_conflict_round_waits_for_blockers_and_slots() {
   finish 3; dispatch once; eventually started 3
   eq "$(state 1 status)" running
   has "$STUB/calls/ABC-1/stdin" '"git merge origin/main"'
+}
+parked_once() { # <reason of the message>; ABC-1 stays parked, with one message and one event
+  local loop
+  eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
+  dispatch once; start_loop; sleep 1.2; stop_loop
+  eventually test -f "$T/notified"
+  eq "$(cat "$T/notified")" "parked ABC-1 review-cap: $1"
+  eq "$(sent '"\(.event) \(.ticket) \(.note)"')" "parked ABC-1 review-cap: $1 "
+  eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
+}
+test_review_cap_parks_instead_of_another_round() {
+  local defect="$FINDINGS | .isDraft = false | .threads = [found(\"DEFECT\")]" reason="no fix round is left under REVIEW_CAP=3: DEFECT at a.sh:5"
+  webhook
+  reported
+  echo "round=3 $FIX" >> "$T/d/state/ABC-1.state" # the default cap
+  # Not before the pull request is a draft, because the engine leaves that of a parked ticket alone.
+  touch "$STUB/flip-down"
+  checked "$defect" in_review "could not make PR #7 a draft to park the ticket; see dispatch.log" ""
+  [ ! -e "$T/notified" ] || fail "escalated before it was parked"
+  rm "${STUB:?}/flip-down"
+  checked "$defect" parked review-cap "7 draft=true"
+  parked_once "$reason"
+  started 1 || fail "started a round over the cap"
+}
+test_last_round_under_the_cap_runs() {
+  reported
+  echo "round=2 $FIX" >> "$T/d/state/ABC-1.state"
+  checked "$FINDINGS | .threads = [found(\"DEFECT\")]" running "" ""
+  eq "$(state 1 round)" "3 $SHA"
+  # At the cap, a NIT needs no round, and a pull request without open findings goes on.
+  eventually started 2; finish 1; dispatch once
+  checked "$FINDINGS | .threads = [found(\"NIT\")]" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
+  [ ! -e "$T/notified" ] || fail "escalated without need"
+}
+commit() { git -C "$T/wt/abc-1" commit -q --allow-empty -m "$1"; }
+over_ci_cap() { # the second push of ABC-1 is refused
+  config CI_CAP=1
+  queue 1
+  dispatch once; eventually started 1
+  commit one; session_git push -q origin HEAD || fail "refused the first push"
+  session_git push -q origin HEAD:refs/heads/dispatch/again || fail "counted the same head twice"
+  session_git push -q origin :dispatch/again || fail "counted a deletion"
+  commit two; refused origin
+}
+test_ci_cap_stops_pushes_and_parks() {
+  webhook
+  over_ci_cap
+  eq "$(git -C "$T/origin.git" log -1 --format=%s "$(state 1 branch)")" one
+  # The session gives no result. A resume could not push either.
+  open_pr; touch "$STUB/flip-down"
+  finish 1 0 ""; dispatch once
+  eq "$(state 1 status)" running
+  rm "${STUB:?}/flip-down"; dispatch once
+  eq "$(cat "$STUB/flips")" "7 draft=true"
+  parked_once "the session reported: "
+  started 1 || fail "resumed a session that cannot push"
+  # A person decides to go on, which gives the ticket all its pushes again.
+  dispatch cleanup 1 > /dev/null; echo 1 >> "$T/d/queue.txt"; echo '[]' > "$STUB/prs.json"
+  dispatch once; eventually started 2
+  commit three; session_git push -q origin HEAD || fail "refused a push after the cleanup"
+}
+test_ci_cap_alone_parks_instead_of_a_round() {
+  webhook
+  over_ci_cap
+  finish 1; dispatch once # it went on with the head that it had pushed
+  checked '.isDraft = false | .checks[0].status = "QUEUED"' in_review "checks are still running" ""
+  checked "$FINDINGS | .isDraft = false | .threads = [found(\"DEFECT\")]" parked review-cap "7 draft=true"
+  eq "$(state 1 round)" ""
+  parked_once "no fix round is left under CI_CAP=1: DEFECT at a.sh:5"
+}
+test_ci_cap_parks_instead_of_a_conflict_round() {
+  webhook
+  config CI_CAP=1
+  reported
+  checked . in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
+  echo "$SHA" > "$T/d/push-guard/ABC-1/pushes"
+  checked "$CONFLICT | .isDraft = false" parked review-cap "7 draft=true"
+  parked_once "PR #7 has merge conflicts, and CI_CAP allows no other push"
+}
+test_project_hook_that_refuses_uses_no_push() {
+  config CI_CAP=1
+  printf '#!/bin/sh\n[ ! -e "%s/deny" ]\n' "$T" > "$T/repo/.git/hooks/pre-push"; chmod +x "$T/repo/.git/hooks/pre-push"
+  queue 1
+  dispatch once; eventually started 1
+  touch "$T/deny"; commit one
+  ! session_git push -q origin HEAD 2> /dev/null || fail "ignored the project's hook"
+  rm "$T/deny"; commit two
+  session_git push -q origin HEAD || fail "counted a push that the project refused"
+}
+local_review() { # <exit code> [interrogate]; as the session of ABC-1 runs it
+  (
+    while IFS= read -r line; do export "${line?}"; done < "$STUB/calls/ABC-1/git-env"
+    cd "$T/wt/abc-1" && ANTHROPIC_API_KEY=x "$BASH" "$ROOT/local-review.sh" "${@:2}" > "$T/out" 2> "$T/err"
+  )
+  eq "$? $(cat "$T/err")" "$1 $(cat "$T/err")"
+}
+finds() { printf 'a.sh:1 **%s** It is wrong.\n\nLOCAL_REVIEW: %s\n' "$1" "$2" > "$STUB/review"; }
+change() { # <file>; a commit that changes it
+  mkdir -p "$(dirname "$T/wt/abc-1/$1")"
+  echo x >> "$T/wt/abc-1/$1"; git -C "$T/wt/abc-1" add "$1"; commit "$1"
+}
+reviews() { grep -c . "$STUB/reviews" 2> /dev/null; }
+refused_review() { # <reason> [interrogate]; it is logged, and starts no review
+  local before
+  before="$(reviews)"
+  local_review 3 "${@:2}"
+  has "$T/err" "dispatch: refused a local review: $1"
+  has "$T/d/dispatch.log" "ABC-1: refused a local review (${2:-review}): $1"
+  eq "$(reviews)" "$before"
+}
+review_session() { queue 1; dispatch once; eventually started 1; change a.sh; }
+test_first_local_review_always_runs() {
+  config "REVIEW_CONTRACT=docs/rules.md" "$ALL_LABELS"
+  review_session
+  finds NIT clean; local_review 0
+  has "$T/out" "a.sh:1 **NIT**"
+  has "$STUB/reviews" "-p --model opus --permission-mode default --allowedTools=Read,"
+  has "$STUB/review-prompt" 'Review the whole diff "git diff origin/main...HEAD"'
+  has "$STUB/review-prompt" "Follow docs/rules.md if"
+  has "$STUB/review-prompt" "DEFECT, NEEDS JUSTIFICATION. A preference" # a NIT does not block here in any project
+  ! grep -q ANTHROPIC "$STUB/review-env" || fail "API billing reached the review"
+  # The next push gets a first review again, also if nothing blocked before the last one.
+  session_git push -q origin HEAD; change b.sh
+  local_review 0
+  eq "$(reviews)" 2
+}
+test_second_local_review_needs_a_blocking_finding_and_a_changed_diff() {
+  review_session
+  finds DEFECT blocking; local_review 0
+  refused_review "the diff has not changed since the first one"
+  commit "no change of the diff"
+  refused_review "the diff has not changed since the first one"
+  change a.sh; finds NIT clean; local_review 0
+  # Never a third one, whatever the second one found.
+  change a.sh
+  refused_review "there were two before this push already"
+  eq "$(reviews)" 2
+}
+test_third_local_review_is_refused_after_two_that_block() {
+  config "HIGH_RISK_PATHS=a.sh"
+  review_session
+  finds DEFECT blocking; local_review 0
+  change a.sh; local_review 0
+  change a.sh
+  refused_review "there were two before this push already"
+  refused_review "there were two before this push already" interrogate
+}
+test_nits_start_no_second_local_review() {
+  review_session
+  finds NIT clean; local_review 0
+  change a.sh
+  refused_review "the first one before this push found nothing that blocks"
+}
+test_interrogate_needs_a_high_risk_diff() {
+  review_session
+  finds DEFECT blocking
+  refused_review "the diff is not high-risk" interrogate
+  change src/auth/login.sh; local_review 0 interrogate
+  eq "$(head -n 1 "$STUB/review-prompt")" /interrogate
+  has "$STUB/reviews" "--permission-mode bypassPermissions"
+  # It counts as one review.
+  refused_review "the diff has not changed since the first one"
+  change a.sh; local_review 0
+  change a.sh; refused_review "there were two before this push already"
+}
+test_empty_high_risk_paths_turn_interrogate_off() {
+  config "HIGH_RISK_PATHS=''"
+  review_session
+  change src/auth/login.sh
+  refused_review "the diff is not high-risk" interrogate
+}
+test_failed_local_review_does_not_count() {
+  review_session
+  local_review 1 # the stub has no answer
+  echo "I could not finish." > "$STUB/review"; local_review 1
+  has "$T/err" "it reported no result"
+  echo y >> "$T/wt/abc-1/a.sh"; finds DEFECT blocking; local_review 1
+  has "$T/err" "commit your changes first"
+  git -C "$T/wt/abc-1" checkout -q a.sh; local_review 0
+  eq "$(wc -l < "$T/d/push-guard/ABC-1/reviews" | tr -d ' ')" 1
+}
+test_two_local_reviews_at_once_are_not_both_the_first() {
+  review_session
+  finds NIT clean
+  (local_review 0) & (local_review 3) &
+  wait
+  eq "$(reviews)" 1
 }
 test_nits_alone_are_closed_without_a_round() {
   local nits='.threads = [found("NIT"), (found("NIT") | .last.nodes[0] = by("owner"; "🤖 dispatch: No change: it is the style here.")), (found("NIT") | .isResolved = true)] | .comments = [outside]'
