@@ -35,10 +35,20 @@ you log out.
    lines and lines that start with `#` are ignored.
 
 If the ticket has a line such as `Blocked by: ABC-10, ABC-11`, it stays queued until each of these tickets is
-`done` or has a merged pull request, and then starts without further action. The engine recognizes that pull
-request by a branch that starts with `<BRANCH_PREFIX>/abc-10-` or by a line such as `Closes ABC-10` in its
-description. Text in parentheses is ignored, and `Blocked by: none` blocks nothing. A line that the engine cannot read blocks the ticket, and
-`status` shows why. `done` does not mean merged, so the new branch can lack a blocker's changes. Tickets that are blocked or held do not delay the ones after them.
+finished, and then starts without further action. A blocker is finished in one of these cases:
+
+- A pull request in `GH_REPO` is merged into `BASE_BRANCH`, and its title starts with `ABC-10:` or its branch matches
+  `*/abc-10-*` in upper or lower case. It does not matter who opened it. The engine looks at the 200 most recently
+  updated merges. It finds an older one only if the branch starts with `<BRANCH_PREFIX>/abc-10-`, or if the title,
+  description or comments contain `ABC-10`.
+- The Linear issue is Done or Canceled, or in another state of these two types. This needs a
+  [Linear API key](#linear-api-key).
+
+The status `done` is not enough, because the pull request can still be open. A mention such as `Closes ABC-10` in a
+description is not enough either.
+
+Text in parentheses is ignored, and `Blocked by: none` blocks nothing. A line that the engine cannot read blocks the
+ticket, and `status` shows why. Tickets that are blocked or held do not delay the ones after them.
 
 A ticket runs on branch `<BRANCH_PREFIX>/abc-12-<title>` in `$WORKTREE_ROOT/abc-12`. If GitHub or
 `git fetch` fails, the ticket stays queued and the next pass retries it. If the branch already exists locally
@@ -119,8 +129,8 @@ its state file is exactly one of these:
   example `size-limit.txt is missing`, the ticket is `stuck`.
 - After `parked`, any other text counts as `awaiting-human`. `result` in the state file keeps what the session reported.
 - `blocked-by:` needs the full ID of a ticket of `LINEAR_TEAM`. Without one, it counts as other text.
-- The queue, a resume and a restart of `run` all refuse a parked ticket, also after its blocker is `done`. A queue line
-  for it is dropped, and `dispatch.log` says why.
+- The queue, a resume and a restart of `run` all refuse a parked ticket, also after its blocker is finished. A queue
+  line for it is dropped, and `dispatch.log` says why.
 - Parking does not run `NOTIFY_CMD`.
 - To start the ticket again after you remove the cause, commit or discard the uncommitted files in its worktree, run
   `cleanup` and add the ticket to the queue. It continues from its branch if that has unpushed commits or is on
@@ -128,9 +138,9 @@ its state file is exactly one of these:
 
 ## Config
 
-The config is a bash file that the engine sources, so only use one you trust. Settings come only from this
-file, not from the environment. `$CONFIG_DIR` is the directory that contains it. Paths must be absolute.
-Start from [example/config.sh](example/config.sh).
+The config is a bash file that the engine sources, so only use one you trust. Except for the
+[Linear API key](#linear-api-key), settings come only from this file, not from the environment. `$CONFIG_DIR` is the
+directory that contains it. Paths must be absolute. Start from [example/config.sh](example/config.sh).
 
 | Key | Required or default | Meaning |
 | --- | --- | --- |
@@ -162,12 +172,20 @@ Sessions run builds under the lock with `"$DISPATCH_ENGINE/build-lock.sh" <comma
 the command runs directly. The lock is `flock(2)`, so it also works with `flock <file>` on Linux. When the
 session's job ends for any reason, `build-lock.sh` stops the command and releases the lock.
 
+### Linear API key
+
+To let the engine ask Linear about blockers, set `LINEAR_API_KEY` in the environment of the dispatcher to a personal API
+key. A read-only key is enough. This is the only setting that comes from the environment, so keep it out of the config
+file. The engine then also needs `curl`. It does not log the key or pass it on to the sessions, `gh` or `NOTIFY_CMD`.
+Without the key, or if Linear does not answer, only a merged pull request finishes a blocker.
+
 ## Files in `DISPATCH_HOME`
 
 - `state/ABC-12.state` has one `key=value` line each for status, reason, attempt, resumes, pid, log, budget,
   progress, commit, worktree, branch, session, began, exit_code and result. `state/ABC-12.exit` is an exit code that
   the loop has not collected yet. `state/ABC-12.held` marks a held ticket.
 - `logs/ABC-12-<attempt>.*` has the prompt, stream-json output and stderr of each session.
+- `state/merged-prs.json` is the list of recent merges that the last pass used to check blockers.
 - `push-guard/ABC-12/` has the git hooks and the git config for the ticket's sessions. Each launch restores them, and
   `cleanup` removes them.
 - `dispatch.log` has launches, results and errors. Each start logs the checksum of `dispatch.sh`.
@@ -179,7 +197,8 @@ shellcheck ./*.sh example/*.sh tests/run.sh tests/stubs/*
 bash tests/run.sh
 ```
 
-The tests replace `claude`, `gh` and the clock with stubs. CI runs them under the runner's bash and under bash 3.2.
+The tests replace `claude`, `gh`, `curl` and the clock with stubs. CI runs them under the runner's bash and
+under bash 3.2.
 
 ## Automated review
 

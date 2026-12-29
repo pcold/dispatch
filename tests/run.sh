@@ -18,8 +18,8 @@ setup() {
   export STUB="$T/stub" HOME="$T/home" PATH="$ROOT/tests/stubs:$PATH"
   export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com
   export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
-  unset GIT_CONFIG_COUNT DISPATCH_GIT_CONFIG_COUNT DISPATCH_PUSH_GUARD
-  mkdir -p "$STUB/release" "$HOME" "$T/d/tickets"
+  unset GIT_CONFIG_COUNT DISPATCH_GIT_CONFIG_COUNT DISPATCH_PUSH_GUARD LINEAR_API_KEY
+  mkdir -p "$STUB/release" "$STUB/linear" "$HOME" "$T/d/tickets"
   printf '#!/bin/sh\necho "$@" >> "%s/notified"\n' "$T" > "$T/notify"
   chmod +x "$T/notify"
   git init -q --bare "$T/origin.git"
@@ -57,6 +57,18 @@ stop_loop() { kill "$loop"; wait "$loop"; }
 queue() { # <number...>
   local n
   for n in "$@"; do echo "Fix: the Thing #$n" > "$T/d/tickets/ABC-$n.md"; echo "$n" >> "$T/d/queue.txt"; done
+}
+merged() { # <branch> [title] [description] [base]; the only merged pull request
+  jq -n --arg branch "$1" --arg title "${2:-}" --arg body "${3:-}" --arg base "${4:-main}" \
+    '[{headRefName: $branch, title: $title, body: $body, base: $base}]' > "$STUB/merged.json"
+}
+blocked_ticket() { # queues ABC-1, which ABC-12 blocks
+  queue 1
+  echo "Blocked by: ABC-12" >> "$T/d/tickets/ABC-1.md"
+}
+stays_blocked() { # <why it must>
+  dispatch once
+  eq "$1: $(state 1 status) $(state 1 reason) $(cat "$T/d/queue.txt")" "$1:  blocked by ABC-12 1"
 }
 state() { # <number> <key>
   [ ! -f "$T/d/state/ABC-$1.state" ] || sed -n "s/^$2=//p" "$T/d/state/ABC-$1.state"
@@ -619,7 +631,7 @@ test_nit_hold_parks() { parks nit-hold "DISPATCH_RESULT: parked nit-hold"; }
 test_awaiting_human_parks() { parks awaiting-human "DISPATCH_RESULT: parked awaiting-human" 1; }
 test_blocked_by_parks() {
   # The blocker is merged, and still only cleanup ends the status.
-  echo '[{"headRefName":"other","body":"Closes ABC-9"}]' > "$STUB/merged.json"
+  merged other "ABC-9: x"
   parks blocked-by:ABC-9 "DISPATCH_RESULT: parked blocked-by:ABC-9"
 }
 test_block_is_classified() {
@@ -685,28 +697,76 @@ test_blocked_ticket_waits_for_every_blocker() {
   eq "$(sort "$STUB/order" | tr '\n' ' ')" "ABC-1 ABC-3 "
   has <(dispatch status) "queued: 2"
   has <(dispatch status) "ABC-2 queued attempt= pid= branch= blocked by ABC-1"
-  finish 1; dispatch once
+  merged x/abc-1-y; dispatch once
   eq "$(state 2 reason)" "blocked by ABC-4"
-  echo '[{"headRefName":"x/abc-41-y","body":"Closes ABC-41, see ABC-4"}]' > "$STUB/merged.json"; dispatch once
+  merged x/abc-41-y "ABC-41: x" "See ABC-4"; dispatch once
   touch "$STUB/gh-down"; dispatch once
   started 2 || fail "started a blocked ticket"
   rm "${STUB:?}/gh-down"
-  echo '[{"headRefName":"other","body":"Closes ABC-4"}]' > "$STUB/merged.json"
+  echo '[{"headRefName":"other","title":"ABC-4: x"},{"headRefName":"x/abc-1-y","title":""}]' > "$STUB/merged.json"
   dispatch once; eventually started 3
   eq "$(state 2 status) $(state 2 reason)" "running "
   eq "$(cat "$T/d/queue.txt")" ""
 }
 test_blocker_is_merged_by_branch_name() {
-  queue 1
-  echo "1. BLOCKED BY: abc-10" >> "$T/d/tickets/ABC-1.md"
-  echo '[{"headRefName":"dispatch/abc-101-y","body":""},{"headRefName":"spike/abc-10-y","body":"About ABC-10"}]' \
+  blocked_ticket
+  merged pedro/abc-121-x; stays_blocked "another ticket"
+  merged pedro/xabc-12-x; stays_blocked "another team"
+  merged abc-12-x; stays_blocked "no prefix"
+  merged pedro/ABC-12-x; dispatch once; eventually started 1
+}
+test_blocker_is_merged_by_title() {
+  blocked_ticket
+  merged other "ABC-121: x"; stays_blocked "another ticket"
+  merged other "Revert ABC-12: x"; stays_blocked "not at the start"
+  merged other "x" "Closes ABC-12"; stays_blocked "only in the description"
+  merged other "ABC-12: x" "" "pedro/abc-11-y"; stays_blocked "not merged into the base branch"
+  merged other "ABC-12: x"; dispatch once; eventually started 1
+}
+test_blocker_with_an_old_merge_is_found() {
+  config MAX_JOBS=2
+  blocked_ticket
+  queue 2
+  echo "Blocked by: ABC-13" >> "$T/d/tickets/ABC-2.md"
+  jq -n '[{headRefName: "other", title: "ABC-12: x"}, {headRefName: "dispatch/abc-13-x", title: "x"}] | map(.old = true)' \
     > "$STUB/merged.json"
-  dispatch once
-  eq "$(state 1 reason)" "blocked by ABC-10"
-  echo '[{"headRefName":"dispatch/abc-10-y","body":""}]' > "$STUB/merged.json"
   touch "$STUB/search-down"; dispatch once
-  eq "$(state 1 status) $(cat "$T/d/queue.txt")" " 1"
+  eq "$(tr '\n' ' ' < "$T/d/queue.txt")" "1 2 "
   rm "${STUB:?}/search-down"
+  dispatch once; eventually started 2
+}
+test_ready_blocker_blocks_until_it_is_merged() {
+  queue 12
+  dispatch once; eventually started 1
+  finish 12
+  blocked_ticket
+  dispatch once
+  eq "$(state 12 status)" "done"
+  stays_blocked "ready but not merged"
+  merged dispatch/abc-12-fix-the-thing-12; dispatch once; eventually started 2
+}
+test_blocker_is_closed_in_linear() {
+  local type
+  export LINEAR_API_KEY=lin_secret
+  blocked_ticket
+  stays_blocked "unknown issue"
+  for type in unstarted started duplicate; do
+    echo "$type" > "$STUB/linear/ABC-12"; stays_blocked "$type"
+  done
+  echo canceled > "$STUB/linear/ABC-12"
+  touch "$STUB/linear-down"; stays_blocked "Linear is down"
+  rm "${STUB:?}/linear-down"
+  (unset LINEAR_API_KEY; stays_blocked "no key") || exit 1
+  dispatch once; eventually started 1
+  has "$STUB/curl-config" 'header = "Authorization: lin_secret"'
+  eventually test -f "$STUB/calls/ABC-1/env"
+  ! grep -qx LINEAR_API_KEY "$STUB/calls/ABC-1/env" || fail "the session got the key"
+  ! grep -rqF lin_secret "$T/d" "$STUB/curl-args" || fail "the key was logged or passed as an argument"
+}
+test_blocker_is_done_in_linear() {
+  export LINEAR_API_KEY=lin_secret
+  blocked_ticket
+  echo completed > "$STUB/linear/ABC-12"
   dispatch once; eventually started 1
 }
 test_unreadable_blocker_blocks() {
@@ -714,7 +774,7 @@ test_unreadable_blocker_blocks() {
   export LC_ALL=en_US.UTF-8
   config MAX_JOBS=9
   # A ticket that must not be read out of "ABC-1 2", "1_2" or "1(x)2".
-  mkdir -p "$T/d/state"; echo "status=done" > "$T/d/state/ABC-12.state"
+  merged x/abc-12-y
   for line in "Blocked by:" "2) Blocked by: the API work" "Blocked by: ABC-9 and ABC-8" "> __Blocked By__ : XYZ-1" \
     "Blocked by: ABC-1 2" "Blocked  by: (to be decided)" "Blocked by: 1_2" "Blocked by: 1(x)2" \
     "$(printf 'Blocked by: ABC-12\377x')"; do
