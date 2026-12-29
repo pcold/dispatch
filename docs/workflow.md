@@ -92,9 +92,9 @@ flowchart TD
   `STALL_TIMEOUT` seconds, or whose branch has had no new commit for `PROGRESS_TIMEOUT` seconds. If the session has
   not reported a result, the ticket then resumes, up to `MAX_RESUMES` times, and after that it is `stuck`.
 - **Park.** A `parked` ticket has one of these reasons: `review-cap`, `size-limit`, `nit-hold`, `awaiting-human` or
-  `blocked-by:<ticket>`. The engine reads it from the session's result before it considers a resume. The queue, a
-  resume and a restart of `run` all leave the ticket alone. Only `cleanup` or a merge of its pull request ends the
-  status.
+  `blocked-by:<ticket>`. The engine reads it from the session's result before it considers a resume, except that the
+  limit of the local review counts whatever the result says. The queue, a resume and a restart of `run` all leave the
+  ticket alone. Only `cleanup` or a merge of its pull request ends the status.
 - **Ready check.** In every pass the engine checks the pull request that the session reported, at the reported head
   SHA. The table in [Ready check](../README.md#ready-check) shows what it then does to the pull request, also before it
   queues or starts a session.
