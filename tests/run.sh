@@ -1598,6 +1598,23 @@ test_event_that_may_have_arrived_is_not_sent_again() {
   has "$T/d/dispatch.log" "not sent again, because it may have arrived"
   rm "${STUB:?}/webhook-fails"; dispatch once
   eq "$(sent)" "stuck "
+  # Ctrl-C can end curl while it waits for the answer.
+  echo 2 > "$T/d/queue.txt"
+  touch "$STUB/webhook-killed"; dispatch once
+  rm "${STUB:?}/webhook-killed"; dispatch once
+  eq "$(sent .ticket)" "ABC-1 ABC-2 "
+}
+test_status_waits_until_its_event_is_saved() {
+  webhook
+  reported
+  mkdir "$T/d/events/ABC-1-ready-7-$SHA.tmp" "$T/d/events/ABC-1-merged-7.tmp"
+  checked '.isDraft = false' in_review "PR #7 is ready to merge at $SHA" ""
+  has "$T/d/dispatch.log" "ABC-1: could not save the event ready"
+  rmdir "$T/d/events/ABC-1-ready-7-$SHA.tmp"; dispatch once
+  eq "$(state 1 status) $(sent)" "ready_to_merge ready "
+  checked '.state = "MERGED"' ready_to_merge "PR #7 is merged" ""
+  rmdir "$T/d/events/ABC-1-merged-7.tmp"; dispatch once
+  eq "$(state 1 status) $(sent)" "merged ready merged "
 }
 test_outdated_ready_event_is_not_sent() {
   webhook

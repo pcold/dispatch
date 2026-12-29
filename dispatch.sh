@@ -123,10 +123,10 @@ because() { # <ticket> <reason>; says why a ticket waits, and logs it only when 
   sset "$1" reason "$2"
   log "$1: $2"
 }
-mark_merged() { # <ticket> <pr> <sha>
+mark_merged() { # <ticket> <pr> <sha>; fails if the event is not saved, so that the next pass tries again
   because "$1" "PR #$2 is merged"
   withdraw_ready "$1"
-  queue_event merged "$1" "$2" "$3" "PR #$2 is merged" "$2"
+  queue_event merged "$1" "$2" "$3" "PR #$2 is merged" "$2" || return 1
   set_status "$1" merged
 }
 mark_stuck() { # <ticket> <reason>
@@ -422,7 +422,7 @@ check_pr() { # <ticket>; its session reported a ready pull request
     "pass true "*) why="GitHub has not checked PR #$pr for merge conflicts yet" ;;
     "pass false CLEAN "*)
       because "$t" "PR #$pr is ready to merge at $sha"
-      queue_event ready "$t" "$pr" "$sha" "PR #$pr is ready to merge" "$pr-$sha"
+      queue_event ready "$t" "$pr" "$sha" "PR #$pr is ready to merge" "$pr-$sha" || return 0
       set_status "$t" ready_to_merge
       return 0
       ;;
@@ -452,6 +452,7 @@ queue_event() { # <event> <ticket> <pr> <sha> <note> <key>; the same event and k
       note: ($note | gsub("(sk-ant-|gh[a-z]_|github_pat_)[A-Za-z0-9_-]+"; "[redacted]") | .[0:300])}' \
     > "$EVENTS/$id.tmp" || ! mv -f "$EVENTS/$id.tmp" "$EVENTS/$id.json"; then
     log "$2: could not save the event $1"
+    return 1
   fi
 }
 withdraw_ready() { # <ticket>; its pull request is not ready any more, and a ready event is still waiting
@@ -476,7 +477,7 @@ send_events() {
         -H "Content-Type: application/json" --data-binary "$body" 2> /dev/null)"
     if [[ "$code" = 2* ]]; then
       log "webhook: sent $id"
-    elif [ "$code" = 000 ] && [[ "$tls" = *[1-9]* ]]; then
+    elif [ -z "$code" ] || [[ "$code" = 000 && "$tls" = *[1-9]* ]]; then # curl was killed, or got no answer
       log "webhook: no answer for $id; not sent again, because it may have arrived"
     else
       mv -f "$sent" "$f"
@@ -531,7 +532,7 @@ prepare_worktree() { # <ticket>; 0 ready, 1 finished without a session, 2 tempor
   if [ -z "$pr" ]; then log "$t: could not list pull requests; will retry"; return 2; fi
   # shellcheck disable=SC2086
   case "$pr" in
-    merged*) mark_merged "$t" ${pr#merged }; return 1 ;;
+    merged*) mark_merged "$t" ${pr#merged } || return 2; return 1 ;;
     open)
       draft_branch_prs "$t" "$branch" "a session is about to start" ||
         { because "$t" "could not make its pull request a draft; see dispatch.log"; return 3; }

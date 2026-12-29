@@ -3,6 +3,7 @@
 # an unknown issue. Records its arguments and its config from stdin. Fails while $STUB/linear-down exists.
 # A webhook call, which signs its body, is recorded in $STUB/webhook/<n>.body and .config. It answers with the HTTP status
 # in $STUB/webhook-code (default 200), or fails with $STUB/webhook-fails, which holds the time of the TLS handshake.
+# While $STUB/webhook-killed exists, it is killed before it can write anything.
 printf '%s\n' "$@" >> "$STUB/curl-args"
 env | cut -d= -f1 > "$STUB/curl-env"
 case "$*" in *--data-binary*)
@@ -11,6 +12,7 @@ case "$*" in *--data-binary*)
   cat > "$STUB/webhook/$n.config"
   while [ "$1" != --data-binary ]; do shift; done
   printf '%s' "$2" > "$STUB/webhook/$n.body"
+  [ ! -f "$STUB/webhook-killed" ] || kill -9 "$$"
   [ ! -f "$STUB/webhook-fails" ] || { echo "000 $(cat "$STUB/webhook-fails")"; echo "curl: failed at hooks.example" >&2; exit 28; }
   if [ -f "$STUB/webhook-code" ]; then cat "$STUB/webhook-code"; else echo 200 0.1; fi
   exit ;;
