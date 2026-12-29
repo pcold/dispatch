@@ -419,11 +419,16 @@ another order needs no restart.
 
 ## Automated review
 
-Claude reviews a pull request from this repository when it is opened or reopened, against the [review
-contract](.github/review-contract.md). A push does not start a review. To review a new head, add the
-`re-review` label, which the review removes when it ends. Other labels do not start a review. The `head-review
-/ Review at head` check fails until a completed review covers the head of a high-risk pull request, such as
-one that changes a workflow. It is not a required check.
+Claude reviews a pull request from this repository against the [review contract](.github/review-contract.md) when it is
+opened. A push starts a second review only if the first one found a `DEFECT` and the diff changed. To review a head in
+any other case, add the `re-review` label, which the review removes when it ends. Other labels do not start a review.
+
+The commit status `review/verdict` shows the result for the head. It is pending until the review ends. It succeeds if
+the verdict for that head is `CLEAN` or `PROCEED WITH JUSTIFICATIONS`, and fails if the verdict is `BLOCK` or the head
+has none. A pull request from a fork gets no status.
+
+The `head-review / Review at head` check fails until a completed review covers the head of a high-risk pull request,
+such as one that changes a workflow. It is not a required check.
 
 ## License
 

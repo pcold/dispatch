@@ -2,7 +2,7 @@ name: Claude review
 
 on:
   pull_request:
-    # Opened, reopened and the re-review label start a review. The other events check the head again.
+    # The shared review decides which events start a review. Each event sets the status of the head again.
     types: [opened, reopened, synchronize, edited, labeled]
 
 permissions: {}
@@ -10,6 +10,16 @@ permissions: {}
 # These jobs track main, unlike the SHA-pinned actions, so that fixes to the shared
 # review arrive without a pin bump.
 jobs:
+  review-status-start:
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+      statuses: write
+    uses: pcold/actions/.github/workflows/review-status.yml@main
+    with:
+      starting: true
+
   review:
     # GitHub gives a fork's run no secrets, so its review could only fail.
     if: >-
@@ -33,6 +43,17 @@ jobs:
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 
+  review-status:
+    needs: [review-status-start, review]
+    # Without it, a failed or skipped review leaves the status pending.
+    if: always()
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+      statuses: write
+    uses: pcold/actions/.github/workflows/review-status.yml@main
+
   head-review:
     needs: review
     # Must also report after a review that failed or was skipped.
@@ -51,7 +72,7 @@ jobs:
     uses: pcold/actions/.github/workflows/resolve-stale-threads.yml@main
 
   mark-ready:
-    needs: [review, resolve-threads]
+    needs: [review, review-status, resolve-threads]
     # Must also run when the review was skipped, because an earlier one may cover the head.
     if: ${{ !cancelled() }}
     permissions:
