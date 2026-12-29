@@ -1579,8 +1579,15 @@ test_local_review_that_does_not_finish_blocks() {
     git -C "$T/wt/abc-1" commit -q -a -m broken
     push_refused "cannot read"
   done
-  cp -f "$T/repo/review.yml" "$T/wt/abc-1/review.yml"; git -C "$T/wt/abc-1" add review.yml
-  work repaired; push_passes
+  # A review over its time limit, which is a third of a second here.
+  sed 's/max-turns: .*/timeout-minutes: 0.005/' "$T/repo/review.yml" > "$T/wt/abc-1/review.yml"
+  git -C "$T/wt/abc-1" add review.yml; work limited
+  touch "$STUB/slow-review"; push_refused ETIMEDOUT; rm "$STUB/slow-review"
+  has "$T/err" "the local review did not finish"
+  [ ! -s "$T/d/state/ABC-1.reviews" ] || fail "counted a round"
+  # A workflow with Windows line ends is a valid one.
+  perl -pe 's/\n/\r\n/' "$T/repo/review.yml" > "$T/wt/abc-1/review.yml"
+  git -C "$T/wt/abc-1" add review.yml; work repaired; push_passes
 }
 test_local_review_is_the_one_of_the_ci() {
   export ANTHROPIC_API_KEY=x CLAUDE_CODE_USE_BEDROCK=1

@@ -55,8 +55,8 @@ function scalar([first, ...rest]) {
 const fileMapping = (file) => mapping(readFileSync(file, 'utf8').split(/\r?\n/));
 const inputs = below(fileMapping(`${action}/claude-review/action.yml`).inputs);
 const defaults = Object.entries(inputs).map(([name, value]) => {
-  const inline = /^\{(?:.*?\bdefault: *('[^']*'|[^,}]*))?/.exec(value[0]);
-  return [name, scalar(inline ? [inline[1]?.trim() ?? ''] : (below(value).default ?? ['']))];
+  const inline = /^\{(?:.*?\bdefault: *('[^']*'|[^,}]*))?.*\}$/.exec(value[0]);
+  return [name, scalar(inline ? [inline[1]?.trim() ?? '', ...value.slice(1)] : (below(value).default ?? ['']))];
 });
 const uses = /^ *uses: *pcold\/actions\/\.github\/workflows\/claude-review\.yml@/;
 const job = Object.values(below(fileMapping(workflow).jobs)).find((lines) => lines.some((line) => uses.test(line)));

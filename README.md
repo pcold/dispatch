@@ -105,8 +105,9 @@ the subscription, also if the CI pays for its own with API credits.
 
 - With a DEFECT, the push is refused, and the session gets all findings. It fixes them and pushes again. Other findings are
   printed too, but do not stop the push.
-- The third reviewed commit in a row with a DEFECT parks the ticket as `review-cap`. The engine does so when the session ends, whatever it
-  reports, and `dispatch.log` has the places of the DEFECTs. A push that passes gives the ticket its 2 fix rounds again.
+- The third reviewed commit in a row with a DEFECT parks the ticket as `review-cap`. The engine does so when the session
+  ends, whatever it reports, and `dispatch.log` has the places of the DEFECTs. A push that passes gives the ticket its 2
+  fix rounds again.
 - If a DEFECT is wrong, the session says so in a commit message. The review reads the commits, and also the title and the
   description of the open pull request.
 - A review that does not finish refuses the push too, but is not a round. This happens if GitHub or Claude does not answer,
@@ -115,8 +116,8 @@ the subscription, also if the CI pays for its own with API credits.
 - Each commit is reviewed once. If a push fails after its review, for example because an SSH connection was closed
   meanwhile, the next push of the same commit needs no new review.
 - A review can take as long as `timeout-minutes` of the workflow, by default 25 minutes and at most 28, without any output
-  of the session. Keep `STALL_TIMEOUT` above that. It also counts for `PROGRESS_TIMEOUT` and `JOB_BUDGET`, so raise them if a ticket needs
-  more rounds. The engine raises the limit for one command of a session to 30 minutes.
+  of the session. Keep `STALL_TIMEOUT` above that. It also counts for `PROGRESS_TIMEOUT` and `JOB_BUDGET`, so raise them
+  if a ticket needs more rounds. The engine raises the limit for one command of a session to 30 minutes.
 - `REPO_DIR` must be a full clone, neither shallow nor partial.
 - `git push --no-verify` skips the review. If the session then reports a head that has not passed, although the ticket has
   other local reviews, the [ready check](#ready-check) keeps the pull request a draft.
@@ -161,7 +162,8 @@ change is tried again in the next pass.
   - `branch-none`: none is open or merged.
   - `branch-unknown`: GitHub did not answer. No session starts then.
 - **Check** is the first problem at the head, in the order of the table, or `pass` if there is none. It is `unreviewed` if
-  a push skipped the [local review](#local-review), and `unknown` if the engine could not read the checks. A merge conflict is not part of it, but of the merge state.
+  a push skipped the [local review](#local-review), and `unknown` if the engine could not read the checks. A merge
+  conflict is not part of it, but of the merge state.
 - **Merge state** is `mergeStateStatus/mergeable`, as GitHub reports them.
 - **Reason** is what `status` or `dispatch.log` shows. `<detail>` is what the engine found, such as names of checks.
 
@@ -485,8 +487,8 @@ The engine also runs the tickets of its own repository, with [self/config.sh](se
 ```
 
 Run it from a clone that is only used for this. That clone is both the engine and `REPO_DIR`, and the queue is in
-`~/dispatch-self`. The gate needs `shellcheck`, the [local review](#local-review) needs Node.js, and the engine installs the skill of the default [mode](#mode) if it is
-missing. To update the engine, stop the loop, pull and start it again.
+`~/dispatch-self`. The gate needs `shellcheck`, the [local review](#local-review) needs Node.js, and the engine installs
+the skill of the default [mode](#mode) if it is missing. To update the engine, stop the loop, pull and start it again.
 
 There is no list of tickets in the repository. A ticket that changes the same files as an earlier one, which is most
 often `dispatch.sh`, gets a `Blocked by:` line that names it. It then starts once the earlier one is merged, and other

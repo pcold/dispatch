@@ -28,7 +28,7 @@ review() { # prints the result as JSON
   prs="$(gh pr list -R "$DISPATCH_GH_REPO" --head "$branch" --state open --json title,body,isCrossRepository)" || return
   { printf '%s' "$prs" | jq -r '.[] | select(.isCrossRepository != true) | .title, .body' &&
     plain_git log "$base..$sha" && plain_git diff --patch-with-raw "$base...$sha"; } > "$tmp/changes" || return
-  ref="$(sed -nE 's|^ *uses: *pcold/actions/\.github/workflows/claude-review\.yml@([A-Za-z0-9][^ ]*).*|\1|p' \
+  ref="$(sed -nE 's|^ *uses: *pcold/actions/\.github/workflows/claude-review\.yml@([A-Za-z0-9][^[:space:]]*).*|\1|p' \
     "$tmp/tree/$DISPATCH_LOCAL_REVIEW" | head -n 1)"
   [ -n "$ref" ] || { echo "$DISPATCH_LOCAL_REVIEW does not use the review of pcold/actions" >&2; return 1; }
   git init -q "$tmp/action" && git -C "$tmp/action" fetch -q --depth 1 https://github.com/pcold/actions "$ref" &&
