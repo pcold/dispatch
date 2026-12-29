@@ -1670,6 +1670,8 @@ test_findings_start_one_fix_round_for_all_of_them() {
   local prompt="$STUB/calls/ABC-1/stdin" head="${SHA%7}8" found='.threads = [found("DEFECT"), found("NIT")] | .comments = [outside]'
   reported
   ! grep -qF "fix round" "$prompt" || fail "the first session is no fix round"
+  eq "$(state 1 resumes)" ""
+  echo "resumes=2" >> "$T/d/state/ABC-1.state" # all that it may have, but the round gets its own
   # Not while a check runs, because the round must also know its result. A failed one belongs to the same round.
   checked "$FINDINGS | $found | .checks[0].status = \"QUEUED\"" in_review "checks are still running" ""
   checked "$FINDINGS | $found | .isDraft = false | .checks[0].conclusion = \"FAILURE\"" running "" "7 draft=true"
@@ -1680,7 +1682,9 @@ test_findings_start_one_fix_round_for_all_of_them() {
 - NIT at a.sh:5: https://r/1
 - NIT at b c.sh:9: https://github.com/o/r/pull/7#issuecomment-12"
   # A session that crashes in the round is resumed in the same round.
-  finish 1 1 ""; dispatch once; eventually started 3
+  finish 1 1 ""; dispatch once
+  eq "$(state 1 status)" running
+  eventually started 3
   has "$prompt" "- DEFECT at a.sh:5: https://r/0"
   # It pushes once, and both are fixed at the new head.
   finish 1 0 "DISPATCH_RESULT: ready 7 $head"; dispatch once

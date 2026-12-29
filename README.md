@@ -187,8 +187,9 @@ change is tried again in the next pass.
   an approval, the `ready` event goes out only after somebody approves. The event does not ask for that approval.
 - The repository must support draft pull requests.
 - Only the action `round` starts a session. For any other problem, run `cleanup` and queue the ticket again.
-- The engine never pushes, adds a label or edits the description. It only changes between draft and ready, so do not let
-  your CI or review workflow start on `ready_for_review` or `converted_to_draft`.
+- The engine never pushes, adds a label or edits the description. It changes between draft and ready, and it answers and
+  resolves the threads of [NITs that do not block](#review-findings). So do not let your CI or review workflow start on
+  `ready_for_review`, `converted_to_draft` or an event for review comments.
 
 **Review checks.** `REVIEW_CHECKS` has one check name per line, for example `review / AI review`. `gh pr checks` lists
 the names. The page of the pull request can also show the name of the workflow and the event, which do not belong to
