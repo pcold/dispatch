@@ -82,8 +82,8 @@ DISPATCH_RESULT: ready 7 $SHA}" > "$T/release.tmp"
 }
 only_declared_transitions() {
   local found
-  found="$(find "$T" -name dispatch.log -exec grep -F "undeclared transition" {} +)"
-  [ -z "$found" ] || fail "add it to TRANSITIONS in dispatch.sh: $found"
+  found="$(find "$T" -name dispatch.log -exec grep -F -e "undeclared transition" -e "undeclared pull request action" {} +)"
+  [ -z "$found" ] || fail "add it to TRANSITIONS or PR_ACTIONS in dispatch.sh: $found"
 }
 finish() { release "$@"; eventually test -f "$T/d/state/ABC-$1.exit"; }
 
@@ -1500,6 +1500,69 @@ test_ready_check_refuses() {
   checked '.checks[0].conclusion = "FAILURE"' in_review "failed checks: test" ""
   checked ".isDraft = false | .checks += [$PASSED | $old | .conclusion = \"FAILURE\"]" ready_to_merge "PR #7 is ready to merge at $SHA" ""
   checked '.isDraft = false | .checks[0].conclusion = "FAILURE"' in_review "failed checks: test" "$back"
+}
+test_readme_shows_the_pull_request_actions() {
+  cp "$ROOT/README.md" "$T/doc"
+  "$BASH" "$ROOT/update-docs.sh" "$T/doc" || fail "could not generate the table"
+  cmp -s "$ROOT/README.md" "$T/doc" || fail "the README differs from PR_ACTIONS in dispatch.sh; run ./update-docs.sh"
+  # It repairs an edit by hand, and does not write without the markers.
+  sed '/^| .*`the ready check passed`/d' "$ROOT/README.md" > "$T/doc"
+  ! cmp -s "$ROOT/README.md" "$T/doc" || fail "the README has no row for the action ready"
+  "$BASH" "$ROOT/update-docs.sh" "$T/doc"
+  cmp -s "$ROOT/README.md" "$T/doc" || fail "did not repair the table"
+  sed '/PR_ACTIONS end/d' "$ROOT/README.md" > "$T/doc"; cp "$T/doc" "$T/before"
+  ! "$BASH" "$ROOT/update-docs.sh" "$T/doc" 2> /dev/null || fail "accepted a file without the end marker"
+  cmp -s "$T/before" "$T/doc" || fail "changed a file without the end marker"
+}
+test_every_pull_request_action_is_exercised() {
+  local engine="$ROOT" ROOT="$T/engine" review='{name: "review", status: "COMPLETED", conclusion: "SUCCESS"}' n loop
+  # A copy of the engine that also records each row that it uses.
+  mkdir "$ROOT"; cp "$engine"/*.sh "$ROOT"
+  awk '{ print } /^    if \[\[ ",\$tickets,"/ { print "echo \"$tickets $prs $checks $merges\" >> \"$STUB/rows\"" }' \
+    "$engine/dispatch.sh" > "$ROOT/dispatch.sh"
+  printf '#!/bin/sh\nexit "$(cat "%s/gate-exit")"\n' "$T" > "$T/gate"; chmod +x "$T/gate"; echo 0 > "$T/gate-exit"
+  config MAX_JOBS=9 REVIEW_CHECKS=review "FINDINGS_GATE='$T/gate'"
+  row() { checked ".isDraft = false | .checks += [$review] | $1" "${4:-in_review}" "$2" "$3"; }
+  reported
+  dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "done could not read PR #7; see dispatch.log"
+  row '.headRefName = "other"' "PR #7 is not from the branch of the ticket" ""
+  row '.state = "CLOSED"' "PR #7 is CLOSED" ""
+  row '.headRefOid = "x"' "the head is x, not the reported $SHA" "7 draft=true"
+  row '.oid = "x"' "GitHub does not list the checks of the head yet" ""
+  row '.total = 101' "more than 100 checks at the head, which the engine cannot read" ""
+  row '.checks[0].status = "QUEUED"' "checks are still running" ""
+  row '.checks = []' "no check has run at the head" "7 draft=true"
+  # A newer bash can give "&" a meaning in a replacement.
+  row '.checks[0] += {name: "a & <pr>", conclusion: "FAILURE"}' "failed checks: a & <pr>" "7 draft=true"
+  row '.checks |= .[:1]' "review checks without a success at the head: review" "7 draft=true"
+  row '.threads = [false]' "unresolved review threads: 1" "7 draft=true"
+  row '.checks[0].checkSuite = "x"' "could not read the checks of PR #7" ""
+  echo 1 > "$T/gate-exit"; row . "the findings gate reports open findings" "7 draft=true"
+  echo 2 > "$T/gate-exit"; row . "the findings gate gave no answer" ""
+  echo 0 > "$T/gate-exit"
+  row '.mergeable = "CONFLICTING"' "PR #7 has merge conflicts" ""
+  row '.isDraft = true | .mergeable = "UNKNOWN"' "GitHub has not checked PR #7 for merge conflicts yet" ""
+  row '.isDraft = true' "PR #7 is marked ready, not confirmed yet" "7 draft=false"
+  row '.mergeStateStatus = "BLOCKED"' "the merge state of PR #7 is BLOCKED" ""
+  row . "PR #7 is ready to merge at $SHA" "" ready_to_merge
+  row '.state = "MERGED"' "PR #7 is merged" "" merged
+  # The rows for a search by the branch.
+  rm "${STUB:?}/order"; queue 2 3 4; dispatch once; eventually started 3
+  dispatch hold 2; dispatch hold 3
+  for n in 2 3; do finish "$n" 0 ""; done; finish 4 0 "DISPATCH_RESULT: stuck x"
+  open_pr; rm -f "${STUB:?}/flips"; dispatch once
+  has "$T/d/dispatch.log" "ABC-2: PR #7 -> draft at $SHA: a resume is queued: exit code 0"
+  open_pr; rm -f "${STUB:?}/flips"; dispatch once
+  eq "$(state 2 status) $(state 4 status) $(cat "$STUB/flips")" "waiting stuck 7 draft=true"
+  grep -q "ABC-2: PR #7 -> draft at $SHA: a resume is queued\$" "$T/d/dispatch.log" || fail "the log does not say why"
+  open_pr; dispatch release 2; dispatch once; eventually started 4
+  open_pr; start_loop; eventually started 5; stop_loop
+  has "$T/d/dispatch.log" "ABC-4: PR #7 -> draft at $SHA: a retry is queued"
+  echo '[{"number":9,"state":"MERGED"}]' > "$STUB/prs.json"; dispatch once
+  eq "$(state 3 status) $(state 3 reason)" "merged PR #9 is merged"
+  eq "$(sort -u "$STUB/rows")" \
+    "$(sed -n '/^PR_ACTIONS="$/,/^"$/p' "$engine/dispatch.sh" | awk 'NF > 1 { print $1, $2, $3, $4 }' | sort)"
 }
 test_draft_of_a_protected_branch_is_marked_ready() {
   reported

@@ -93,6 +93,44 @@ ready_to_merge removed
 merged removed
 "
 
+# What the engine does to a pull request. The first row that matches counts. Run ./update-docs.sh after a change, because
+# the README shows this table. A cell is a list of values or a pattern. The columns are:
+#   ticket: its status, or what the engine is about to do with it
+#   pull request: the reported one, or "branch-..." for what a search by the ticket's branch found
+#   check: the result of ready_check or of the findings gate
+#   merge: mergeStateStatus/mergeable of GitHub
+#   action: see check_pr
+#   reason: the rest of the line
+PR_ACTIONS="
+done,in_review,ready_to_merge merged * * merge PR #<pr> is merged
+done,in_review,ready_to_merge unreadable * * leave could not read PR #<pr>; see dispatch.log
+done,in_review,ready_to_merge other-branch * * wait PR #<pr> is not from the branch of the ticket
+done,in_review,ready_to_merge closed * * wait PR #<pr> is CLOSED
+done,in_review,ready_to_merge draft,ready other-head * draft the head is <detail>, not the reported <sha>
+done,in_review,ready_to_merge draft,ready unlisted * wait GitHub does not list the checks of the head yet
+done,in_review,ready_to_merge draft,ready too-many * wait more than 100 checks at the head, which the engine cannot read
+done,in_review,ready_to_merge draft,ready running * wait checks are still running
+done,in_review,ready_to_merge draft,ready no-checks * draft no check has run at the head
+done,in_review,ready_to_merge draft,ready failed * draft failed checks: <detail>
+done,in_review,ready_to_merge draft,ready review-missing * draft review checks without a success at the head: <detail>
+done,in_review,ready_to_merge draft,ready threads * draft unresolved review threads: <detail>
+done,in_review,ready_to_merge draft,ready findings * draft the findings gate reports open findings
+done,in_review,ready_to_merge draft,ready findings-unknown * wait the findings gate gave no answer
+done,in_review,ready_to_merge draft,ready unknown * wait could not read the checks of PR #<pr>
+done,in_review,ready_to_merge draft,ready pass */CONFLICTING wait PR #<pr> has merge conflicts
+done,in_review,ready_to_merge draft pass */MERGEABLE ready the ready check passed
+done,in_review,ready_to_merge draft pass * wait GitHub has not checked PR #<pr> for merge conflicts yet
+done,in_review,ready_to_merge ready pass CLEAN/* confirm PR #<pr> is ready to merge at <sha>
+done,in_review,ready_to_merge ready pass * wait the merge state of PR #<pr> is <detail>
+done,in_review,ready_to_merge,waiting,stuck,parked,session-starting branch-merged * * merge PR #<pr> is merged
+waiting branch-open * * draft a resume is queued
+resume-queued branch-open * * draft a resume is queued: <detail>
+retry-queued branch-open * * draft a retry is queued
+session-starting branch-open * * draft a session is about to start
+done,in_review,ready_to_merge,stuck,parked branch-open * * leave
+done,in_review,ready_to_merge,waiting,stuck,parked,session-starting branch-none,branch-unknown * * leave
+"
+
 # ---------- ticket state: one key=value file per ticket ----------
 sget() { # <ticket> <key>
   [ -f "$STATE/$1.state" ] || return 0
@@ -123,10 +161,10 @@ because() { # <ticket> <reason>; says why a ticket waits, and logs it only when 
   sset "$1" reason "$2"
   log "$1: $2"
 }
-mark_merged() { # <ticket> <pr> <sha>; fails if the event is not saved, so that the next pass tries again
-  because "$1" "PR #$2 is merged"
+mark_merged() { # <ticket> <pr> <sha> <reason>; fails if the event is not saved, so that the next pass tries again
+  because "$1" "$4"
   withdraw_ready "$1"
-  queue_event merged "$1" "$2" "$3" "PR #$2 is merged" "$2" || return 1
+  queue_event merged "$1" "$2" "$3" "$4" "$2" || return 1
   set_status "$1" merged
 }
 mark_stuck() { # <ticket> <reason>
@@ -287,6 +325,20 @@ fill_slots() {
 }
 
 # ---------- pull requests ----------
+pr_action() { # <ticket> <ticket column> <pull request> <check> <merge> <pr> <sha> <detail>; sets action and reason
+  local tickets prs checks merges
+  while read -r tickets prs checks merges action reason; do
+    # shellcheck disable=SC2053 # the merge column has patterns
+    if [[ ",$tickets," = *",$2,"* && ",$prs," = *",$3,"* && "$4" = $checks && "$5" = $merges ]]; then
+      reason="${reason//<pr>/$6}" reason="${reason//<sha>/$7}"
+      # Not with //, because a newer bash gives "&" in the new text a meaning.
+      [[ "$reason" != *"<detail>"* ]] || reason="${reason%%<detail>*}$8${reason#*<detail>}"
+      return 0
+    fi
+  done <<< "$PR_ACTIONS"
+  action=leave reason=""
+  log "$1: undeclared pull request action: $2 $3 $4 $5"
+}
 set_draft() { # <ticket> <draft|ready> <pr> <sha> <reason>
   local undo=""
   [ "$2" = ready ] || undo=--undo
@@ -306,6 +358,11 @@ draft_branch_prs() { # <ticket> <branch> <reason>; must succeed before a session
   done <<< "$(printf '%s' "$prs" |
     jq -r '.[] | select(.isDraft == false and .isCrossRepository != true) | "\(.number) \(.headRefOid)"')"
 }
+draft_before() { # <ticket> <resume-queued|retry-queued> [detail]; if it fails, the start of the session tries it again
+  local action reason
+  pr_action "$1" "$2" branch-open - - "" "" "${3:-}"
+  [ "$action" != draft ] || draft_branch_prs "$1" "$(sget "$1" branch)" "$reason"
+}
 branch_pr() { # <branch>; prints "open", "merged <pr> <sha>" or "none", or nothing if GitHub does not answer
   # GitHub compares only the name, and anyone can open a pull request from a fork that has a branch of the same name.
   gh pr list -R "$GH_REPO" --head "$1" --state all --json number,state,headRefOid,isCrossRepository \
@@ -314,7 +371,7 @@ branch_pr() { # <branch>; prints "open", "merged <pr> <sha>" or "none", or nothi
       else ([.[] | select(.state == "MERGED") | "merged \(.number) \(.headRefOid)"][0] // "none") end'
 }
 check_branch() { # <ticket>; looks by the branch for a merge, or for an open pull request that must be a draft
-  local branch pr
+  local branch found pr sha action reason
   branch="$(sget "$1" branch)"
   # For a merge that it found before a launch, an older engine saved the branch only in this reason.
   if [ -z "$branch" ] && [[ "$(sget "$1" reason)" =~ ^the\ pull\ request\ for\ ([^ ]+)\ is\ merged$ ]]; then
@@ -322,11 +379,11 @@ check_branch() { # <ticket>; looks by the branch for a merge, or for an open pul
     sset "$1" branch "$branch" # the reason can change before the merge is recorded
   fi
   [ -n "$branch" ] || return 0
-  pr="$(branch_pr "$branch")"
-  # shellcheck disable=SC2086
-  case "$pr $(sget "$1" status)" in
-    merged*) mark_merged "$1" ${pr#merged } ;;
-    "open waiting") draft_branch_prs "$1" "$branch" "a resume is queued" ;; # again, if it failed or a person changed it
+  read -r found pr sha <<< "$(branch_pr "$branch")"
+  pr_action "$1" "$(sget "$1" status)" "branch-${found:-unknown}" - - "$pr" "$sha" ""
+  case "$action" in
+    merge) mark_merged "$1" "$pr" "$sha" "$reason" ;;
+    draft) draft_branch_prs "$1" "$branch" "$reason" ;; # again, if it failed or a person changed it
   esac
 }
 pr_info() { # <pr>; one query, so that the head, its checks and the threads belong together
@@ -346,7 +403,7 @@ pr_info() { # <pr>; one query, so that the head, its checks and the threads belo
   printf '%s' "$pages" | jq -sce '[.[].data.repository.pullRequest] |
     .[0] + {open: [.[].reviewThreads.nodes[] | select(.isResolved | not)] | length}' 2>> "$DISPATCH_HOME/dispatch.log"
 }
-ready_check() { # <pr info> <sha>; prints "pass", "wait <why>", or "draft <why>" if it must not be ready for review
+ready_check() { # <pr info> <sha>; prints a value of the check column of PR_ACTIONS, and its <detail>
   printf '%s' "$1" | jq -r --arg sha "$2" --arg reviews "$REVIEW_CHECKS" '
     .commits.nodes[0].commit as $commit | ($commit.statusCheckRollup.contexts // {totalCount: 0, nodes: []}) as $all |
     [$all.nodes[] | (.name // .context) as $name | .checkSuite.workflowRun as $run | {
@@ -358,80 +415,77 @@ ready_check() { # <pr info> <sha>; prints "pass", "wait <why>", or "draft <why>"
     [$last[] | select(.result != "SUCCESS" and .result != "NEUTRAL") | .name] as $failed |
     [$reviews | split("\n")[] | select(. != "") | . as $review |
       select(any($last[]; .name == $review and .result == "SUCCESS") | not)] as $missing |
-    if .headRefOid != $sha then "draft the head is \(.headRefOid), not the reported \($sha)"
-    elif $commit.oid != $sha then "wait GitHub does not list the checks of the head yet"
-    elif $all.totalCount > ($runs | length) then "wait more than 100 checks at the head, which the engine cannot read"
-    elif any($runs[]; .result == "PENDING" or .result == "EXPECTED") then "wait checks are still running"
-    elif $last == [] then "draft no check has run at the head"
-    elif $failed != [] then "draft failed checks: \($failed | unique | join(", "))"
-    elif $missing != [] then "draft review checks without a success at the head: \($missing | join(", "))"
-    elif .open > 0 then "draft unresolved review threads: \(.open)"
+    if .headRefOid != $sha then "other-head \(.headRefOid)"
+    elif $commit.oid != $sha then "unlisted"
+    elif $all.totalCount > ($runs | length) then "too-many"
+    elif any($runs[]; .result == "PENDING" or .result == "EXPECTED") then "running"
+    elif $last == [] then "no-checks"
+    elif $failed != [] then "failed \($failed | unique | join(", "))"
+    elif $missing != [] then "review-missing \($missing | join(", "))"
+    elif .open > 0 then "threads \(.open)"
     else "pass" end | gsub("[[:cntrl:]]"; " ")' 2>> "$DISPATCH_HOME/dispatch.log"
 }
 check_pr() { # <ticket>; its session reported a ready pull request
-  local t="$1" pr sha info state draft head merge conflict branch verdict why
+  local t="$1" pr sha info found=unreadable head="" merge="-" branch check="-" detail="" action reason
   [[ "$(sget "$t" result)" =~ ^ready\ ([0-9]+)\ ([0-9a-f]{40})$ ]] || { check_branch "$t"; return 0; }
   pr="${BASH_REMATCH[1]}" sha="${BASH_REMATCH[2]}"
-  info="$(pr_info "$pr")" || {
-    check_branch "$t"
-    [ "$(sget "$t" status)" = merged ] || because "$t" "could not read PR #$pr; see dispatch.log"
-    return 0
-  }
-  [ "$(sget "$t" status)" != "done" ] || set_status "$t" in_review
-  read -r state draft head merge conflict branch <<< "$(printf '%s' "$info" |
-    jq -r '"\(.state) \(.isDraft) \(.headRefOid) \(.mergeStateStatus) \(.mergeable) \(.headRefName)" + if .isCrossRepository then " of a fork" else "" end')"
-  if [ "$branch" != "$(sget "$t" branch)" ] || [ "$state" = CLOSED ]; then
-    # Another pull request from the branch can be the one that is merged.
-    check_branch "$t"
-    [ "$(sget "$t" status)" != merged ] || return 0
+  if info="$(pr_info "$pr")"; then
+    [ "$(sget "$t" status)" != "done" ] || set_status "$t" in_review
+    read -r found head merge branch <<< "$(printf '%s' "$info" |
+      jq -r '(if .state != "OPEN" then .state | ascii_downcase elif .isDraft then "draft" else "ready" end) +
+        " \(.headRefOid) \(.mergeStateStatus)/\(.mergeable) \(.headRefName)" + if .isCrossRepository then " of a fork" else "" end')"
+    [ "$branch" = "$(sget "$t" branch)" ] || found=other-branch
   fi
-  verdict="wait" why="PR #$pr is $state"
-  if [ "$branch" != "$(sget "$t" branch)" ]; then
-    why="PR #$pr is not from the branch of the ticket"
-  elif [ "$state" = MERGED ]; then
-    mark_merged "$t" "$pr" "$head"
-    return 0
-  elif [ "$state" = OPEN ]; then
-    read -r verdict why <<< "$(ready_check "$info" "$sha")"
-    if [ "$verdict" = pass ] && [ -n "$FINDINGS_GATE" ]; then
-      # At the time limit, or if this is stopped, the whole process group ends, so that no child of the gate stays behind.
-      # A gate can call claude, so it gets no variables for API billing either.
-      # shellcheck source=/dev/null
-      (. "$ENGINE/subscription-only.sh" || exit 2
-        exec perl -e 'my $limit = shift; my $pid = fork // exit 126;
-        if (!$pid) { setpgrp; exec @ARGV or exit 127 }
-        $SIG{ALRM} = $SIG{INT} = $SIG{TERM} = $SIG{HUP} = sub { kill KILL => -$pid; exit 124 };
-        alarm $limit; waitpid $pid, 0; exit($? & 127 ? 125 : $? >> 8)' 60 "$FINDINGS_GATE" "$t" "$pr" "$sha" \
-        < /dev/null > "$LOGS/$t.findings" 2>&1)
-      case "$?" in
-        0) ;;
-        1) verdict=draft why="the findings gate reports open findings" ;;
-        *) verdict="wait" why="the findings gate gave no answer" ;;
-      esac
-    fi
-  fi
-  case "$verdict $draft $merge $conflict" in
-    "draft false "*) set_draft "$t" draft "$pr" "$head" "$why" ;; # if this fails, the next pass tries again
-    "pass "*" CONFLICTING") why="PR #$pr has merge conflicts" ;;
-    "pass true "*" MERGEABLE")
-      # The next pass reads the pull request again, so a push during the change cannot count as ready.
-      # A draft can stay BLOCKED until it is marked ready, so its merge state cannot be a condition here.
-      if set_draft "$t" ready "$pr" "$head" "the ready check passed"; then
-        why="PR #$pr is marked ready, not confirmed yet"
-      else why="could not mark PR #$pr ready"; fi
+  case "$found" in
+    unreadable | other-branch | closed)
+      # Another pull request from the branch can be the one that is merged.
+      check_branch "$t"
+      [ "$(sget "$t" status)" != merged ] || return 0
       ;;
-    "pass true "*) why="GitHub has not checked PR #$pr for merge conflicts yet" ;;
-    "pass false CLEAN "*)
-      because "$t" "PR #$pr is ready to merge at $sha"
+    draft | ready)
+      read -r check <<< "$(ready_check "$info" "$sha")"
+      detail="${check#* }" check="${check%% *}"
+      ;;
+  esac
+  if [ "$check" = pass ] && [ -n "$FINDINGS_GATE" ]; then
+    # At the time limit, or if this is stopped, the whole process group ends, so that no child of the gate stays behind.
+    # A gate can call claude, so it gets no variables for API billing either.
+    # shellcheck source=/dev/null
+    (. "$ENGINE/subscription-only.sh" || exit 2
+      exec perl -e 'my $limit = shift; my $pid = fork // exit 126;
+      if (!$pid) { setpgrp; exec @ARGV or exit 127 }
+      $SIG{ALRM} = $SIG{INT} = $SIG{TERM} = $SIG{HUP} = sub { kill KILL => -$pid; exit 124 };
+      alarm $limit; waitpid $pid, 0; exit($? & 127 ? 125 : $? >> 8)' 60 "$FINDINGS_GATE" "$t" "$pr" "$sha" \
+      < /dev/null > "$LOGS/$t.findings" 2>&1)
+    case "$?" in
+      0) ;;
+      1) check=findings ;;
+      *) check=findings-unknown ;;
+    esac
+  fi
+  [ "$check" != pass ] || detail="${merge%%/*}"
+  pr_action "$t" "$(sget "$t" status)" "$found" "${check:-unknown}" "$merge" "$pr" "$sha" "$detail"
+  case "$action" in
+    leave) because "$t" "$reason"; return 0 ;;
+    merge) mark_merged "$t" "$pr" "$head" "$reason"; return 0 ;;
+    confirm)
+      because "$t" "$reason"
       queue_event ready "$t" "$pr" "$sha" "PR #$pr is ready to merge" "$pr-$sha" || return 0
       set_status "$t" ready_to_merge
       return 0
       ;;
-    "pass "*) why="the merge state of PR #$pr is $merge" ;;
+    draft) [ "$found" = draft ] || set_draft "$t" draft "$pr" "$head" "$reason" ;; # if this fails, the next pass tries again
+    ready)
+      # The next pass reads the pull request again, so a push during the change cannot count as ready.
+      # A draft can stay BLOCKED until it is marked ready, so its merge state cannot be a condition in the table.
+      if set_draft "$t" ready "$pr" "$head" "$reason"; then
+        reason="PR #$pr is marked ready, not confirmed yet"
+      else reason="could not mark PR #$pr ready"; fi
+      ;;
   esac
   set_status "$t" in_review
   withdraw_ready "$t"
-  because "$t" "${why:-could not read the checks of PR #$pr}"
+  because "$t" "$reason"
 }
 check_prs() {
   local t
@@ -514,7 +568,7 @@ track_own_branch() { # <branch>; a plain push must not depend on the git config 
     git -C "$REPO_DIR" config --replace-all "branch.$1.merge" "refs/heads/$1"
 }
 prepare_worktree() { # <ticket>; 0 ready, 1 finished without a session, 2 temporary failure, 3 only this ticket must wait
-  local t="$1" file="$TICKETS/$1.md" key slug branch wt pr base pushed
+  local t="$1" file="$TICKETS/$1.md" key slug branch wt found pr sha base pushed action reason
   if [ ! -s "$file" ]; then mark_stuck "$t" "no ticket file"; return 1; fi
   key="$(printf '%s' "$t" | tr '[:upper:]' '[:lower:]')"
   wt="$(sget "$t" worktree)"
@@ -529,16 +583,16 @@ prepare_worktree() { # <ticket>; 0 ready, 1 finished without a session, 2 tempor
     branch="$BRANCH_PREFIX/$key-${slug:-ticket}"
   fi
 
-  pr="$(branch_pr "$branch")"
-  if [ -z "$pr" ]; then log "$t: could not list pull requests; will retry"; return 2; fi
-  # shellcheck disable=SC2086
-  case "$pr" in
-    merged*) mark_merged "$t" ${pr#merged } || return 2; return 1 ;;
-    open)
-      draft_branch_prs "$t" "$branch" "a session is about to start" ||
+  read -r found pr sha <<< "$(branch_pr "$branch")"
+  pr_action "$t" session-starting "branch-${found:-unknown}" - - "$pr" "$sha" ""
+  case "$action" in
+    merge) mark_merged "$t" "$pr" "$sha" "$reason" || return 2; return 1 ;;
+    draft)
+      draft_branch_prs "$t" "$branch" "$reason" ||
         { because "$t" "could not make its pull request a draft; see dispatch.log"; return 3; }
       ;;
   esac
+  if [ -z "$found" ]; then log "$t: could not list pull requests; will retry"; return 2; fi
   if [ -e "$wt/.git" ]; then
     track_own_branch "$branch" 2>> "$DISPATCH_HOME/dispatch.log" && return 0
     log "$t: could not set the upstream of $branch; will retry"; return 2
@@ -668,8 +722,7 @@ finish_job() { # <ticket> [why the engine stopped it]
     if [ "${n:-0}" -ge "$MAX_RESUMES" ]; then
       mark_stuck "$t" "$why, after ${n:-0} resumes"
     else
-      # If this fails, the resume waits until it succeeds.
-      draft_branch_prs "$t" "$(sget "$t" branch)" "a resume is queued: $why"
+      draft_before "$t" resume-queued "$why"
       sset "$t" resumes "$((${n:-0} + 1))"
       sset "$t" reason "$why"
       set_status "$t" waiting
@@ -742,7 +795,7 @@ retry_incomplete() { # a restart gives every unfinished ticket its full number o
       stuck)
         [ ! -e "$STATE/$t.held" ] || continue
         sset "$t" resumes 0
-        [ -z "$(sget "$t" branch)" ] || draft_branch_prs "$t" "$(sget "$t" branch)" "a retry is queued"
+        [ -z "$(sget "$t" branch)" ] || draft_before "$t" retry-queued
         set_status "$t" waiting
         log "$t: retrying after a restart; it was stuck: $(sget "$t" reason)"
         ;;

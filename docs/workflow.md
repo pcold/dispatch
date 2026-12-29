@@ -84,10 +84,8 @@ flowchart TD
   resume and a restart of `run` all leave the ticket alone. Only `cleanup` or a merge of its pull request ends the
   status.
 - **Ready check.** In every pass the engine checks the pull request that the session reported, at the reported head
-  SHA. It marks the draft ready when the check passes. Some failures make it a draft again, and [Ready
-  check](../README.md#ready-check) lists them.
-- **Draft.** Before the engine queues or starts a session, it makes the open pull request of the ticket a draft. If that
-  fails, the session does not start.
+  SHA. The table in [Ready check](../README.md#ready-check) shows what it then does to the pull request, also before it
+  queues or starts a session.
 - **Merged.** Only `cleanup` removes a merged ticket for now. Automatic cleanup is planned.
 - **Hold and blockers.** Neither is a status, and a `Blocked by:` line in the ticket does not park it. They only stop
   the engine from starting or resuming a ticket, until `release` or until each blocker has a pull request that is
@@ -106,6 +104,10 @@ flowchart TD
 - A planned entry names no ticket, or is already in the table.
 - A line has another form than these: `a -->|label| b`, `a -.->|label| b`, `id["label"]` or `id{"label"}`. A box can
   end in `:::planned` or `:::step`. Each line and each box needs its own line of text, and every end needs a box.
+
+`PR_ACTIONS` in `dispatch.sh` declares what the engine does to a pull request. `./update-docs.sh` writes it into the
+README, and the `test` check fails if the two differ. `test_every_pull_request_action_is_exercised` must reach each
+row, so add a case for a new one.
 
 When a planned change lands, add its rows to `TRANSITIONS`, draw them solid (`-->`, without `:::planned`) and
 remove the `planned SCA-n` text.
