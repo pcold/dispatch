@@ -76,8 +76,9 @@ flowchart TD
   `blocked-by:<ticket>`. The engine reads it from the session's result before it considers a resume. The queue, a
   resume and a restart of `run` all leave the ticket alone. Only `cleanup` ends the status.
 - **Hold and blockers.** Neither is a status, and a `Blocked by:` line in the ticket does not park it. They
-  only stop the engine from starting or resuming a ticket, until `release` or until the blocker is `done` or merged. A
-  running session continues.
+  only stop the engine from starting or resuming a ticket, until `release` or until each blocker has a pull
+  request that is merged into `BASE_BRANCH`, or its Linear issue is Done or Canceled. A blocker that is only
+  `done` still blocks. A running session continues.
 - **Local gate.** The engine puts `GATES` in the prompt, and the session runs it. The engine does not check it.
 - **Push.** The session pushes the ticket branch to the branch of the same name on `origin`. A git hook refuses a
   push to the base branch or the default branch.

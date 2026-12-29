@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Stub gh: prints $STUB/prs.json (default: no pull requests). A search returns the entries of
-# $STUB/merged.json that GitHub would find: "text" in the body, or a branch that starts with head:text.
+# $STUB/merged.json (default base: main) that GitHub would find: "text" in the title or the body, or a branch that
+# starts with head:text. A search without either returns the entries that are not marked as old.
 # Fails while $STUB/gh-down exists. $STUB/search-down makes only a search fail, after its output.
 # shellcheck disable=SC2016
 [ ! -f "$STUB/gh-down" ] || exit 1
@@ -8,8 +9,11 @@ file=prs.json filter=.
 case "$*" in
   *--search*)
     file=merged.json
-    filter='($q | capture("\"(?<t>[^\"]+)\"").t) as $t | ($q | capture("head:(?<h>[^ )]+)").h) as $h |
-      map(select((.body | contains($t)) or (.headRefName | startswith($h))))'
+    filter='[$q | capture("--base (?<b>[^ ]+)").b][0] as $b | map(select($b == null or (.base // "main") == $b)) |
+      if $q | contains("head:") then
+        ($q | capture("\"(?<t>[^\"]+)\"").t) as $t | ($q | capture("head:(?<h>[^ )]+)").h) as $h |
+        map(select((.title + " " + .body | contains($t)) or (.headRefName | startswith($h))))
+      else map(select(.old | not)) end'
     ;;
 esac
 [ -f "$STUB/$file" ] || { echo '[]'; exit; }

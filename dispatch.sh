@@ -12,15 +12,19 @@ die() { echo "dispatch: $*" >&2; exit 1; }
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$DISPATCH_HOME/dispatch.log"; }
 
 load_config() { # <file>
-  local key
+  local key linear_key="${LINEAR_API_KEY:-}"
   # Clear the keys first so that only the config file can set them.
   unset LINEAR_TEAM GH_REPO REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE GATES \
     BASE_BRANCH BRANCH_PREFIX MAX_JOBS MODEL PERMISSION_MODE BUILD_LOCK LOOP_SLEEP \
-    STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT MAX_TURNS MAX_RESUMES NOTIFY_CMD
+    STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT MAX_TURNS MAX_RESUMES NOTIFY_CMD LINEAR_API_KEY
   [ -f "$1" ] || die "config file not found: $1"
   CONFIG_DIR="$(cd "$(dirname "$1")" && pwd)"
   # shellcheck source=/dev/null
   . "$CONFIG_DIR/$(basename "$1")" || die "could not load config: $1"
+  [ -z "${LINEAR_API_KEY+x}" ] || die "config: LINEAR_API_KEY must come from the environment"
+  # Only the engine uses this key. Its sessions and the other commands that it starts must not inherit it.
+  LINEAR_API_KEY="$linear_key"
+  export -n LINEAR_API_KEY
 
   for key in LINEAR_TEAM GH_REPO REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE GATES; do
     [ -n "${!key:-}" ] || die "config: $key is required"
@@ -159,23 +163,47 @@ blockers() ( # <ticket>; prints each item of its "Blocked by:" lines in lower ca
     sed -nE 's/^([-+>#[:space:]]|[0-9]+[.)])*blocked[[:space:]]+by[[:space:]]*:[[:space:]]*//p' |
     sed -E -e ':a' -e 's/\([^()]*\)/ /' -e 'ta' -e 's/[[:space:].,;]+$//' -e 's/;/,/g' | tr ',' '\n'
 )
-is_merged() { # <ticket>; false if GitHub cannot answer
-  local branch prs
-  branch="$BRANCH_PREFIX/$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')-"
-  # GitHub's text search does not cover branch names. "head:" finds branches that start with the text.
-  prs="$(gh pr list -R "$GH_REPO" --state merged --search "(\"$1\" OR head:$branch)" --limit 100 \
-    --json body,headRefName < /dev/null 2>> "$DISPATCH_HOME/dispatch.log")" || return 1
-  # Not "jq -e": version 1.6 succeeds on empty input.
-  [ "$(printf '%s' "$prs" | jq --arg t "$1" --arg b "$branch" 'any(.[]; (.headRefName | startswith($b)) or
-    (.body // "" | test("\\b(close[sd]?|fix(es|ed)?|resolve[sd]?):?\\s+\\[?" + $t + "\\b"; "i")))' 2>/dev/null)" = true ]
+merged_prs() { # <limit> <search>; prints pull requests that are merged into BASE_BRANCH as JSON
+  gh pr list -R "$GH_REPO" --state merged --base "$BASE_BRANCH" --search "$2" --limit "$1" \
+    --json title,headRefName < /dev/null 2>> "$DISPATCH_HOME/dispatch.log"
 }
-open_blocker() { # <ticket>; prints the first blocker that is neither done nor merged
+has_pr_of() { # <ticket>; true if the title or the branch of a pull request on stdin names the ticket
+  # Not "jq -e": version 1.6 succeeds on empty input.
+  [ "$(jq --arg t "$1" 'any(.[]; (.title | startswith($t + ":")) or
+    (.headRefName | test("/" + $t + "-"; "i")))' 2>/dev/null)" = true ]
+}
+is_merged() { # <ticket>; false if GitHub cannot answer
+  local recent="$STATE/merged-prs.json" key prs
+  # GitHub cannot search for a part of a branch name, so look through the latest merges. One list serves a whole pass.
+  if [ ! -f "$recent" ] && merged_prs 200 sort:updated-desc > "$recent.tmp"; then mv -f "$recent.tmp" "$recent"; fi
+  if [ -f "$recent" ] && has_pr_of "$1" < "$recent"; then return 0; fi
+  # Older ones: the text search covers titles, and "head:" finds branches that start with the text.
+  key="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  prs="$(merged_prs 100 "(\"$1\" OR head:$BRANCH_PREFIX/$key-)")" || return 1
+  printf '%s' "$prs" | has_pr_of "$1"
+}
+is_closed_in_linear() { # <ticket>; true if it is Done or Canceled, false without a key or an answer
+  local answer
+  [ -n "${LINEAR_API_KEY:-}" ] || return 1
+  # The key goes through stdin, because ps shows arguments. -q ignores a .curlrc, which could log the key.
+  answer="$(printf 'header = "Authorization: %s"\n' "$LINEAR_API_KEY" |
+    curl -q -sS --fail --max-time 10 -K - -H "Content-Type: application/json" \
+      --data "{\"query\":\"{ issue(id: \\\"$1\\\") { state { type } } }\"}" \
+      https://api.linear.app/graphql 2>> "$DISPATCH_HOME/dispatch.log")" || return 1
+  # The types are the same in every team, unlike the names of the states.
+  case "$(printf '%s' "$answer" | jq -r '.data.issue.state.type' 2>/dev/null)" in
+    completed | canceled) return 0 ;;
+  esac
+  return 1
+}
+open_blocker() { # <ticket>; prints the first blocker that is neither merged nor closed in Linear
   local item b
   blockers "$1" | while IFS= read -r item; do
     case "$item" in none | nothing | -) continue ;; esac
     b="$(norm_ticket "$item")"
     if [ -z "$b" ]; then echo "'$item', which is not a $LINEAR_TEAM ticket"; break; fi
-    if [ "$(sget "$b" status)" != "done" ] && ! is_merged "$b"; then echo "$b"; break; fi
+    # Not its status here: "done" only means that its session reported a pull request.
+    if ! is_merged "$b" && ! is_closed_in_linear "$b"; then echo "$b"; break; fi
   done
 }
 start_ticket() { # <ticket>; 0 launched, finished or refused, 1 this ticket must wait, 2 no ticket can start now
@@ -203,6 +231,7 @@ start_ticket() { # <ticket>; 0 launched, finished or refused, 1 this ticket must
 }
 fill_slots() {
   local t line
+  rm -f "${STATE:?}/merged-prs.json"
   for t in $(tickets_with_state); do
     [ "$(sget "$t" status)" = waiting ] || continue
     start_ticket "$t"
@@ -493,7 +522,9 @@ cleanup_is_running() {
 # ---------- commands ----------
 run() { # <run|once>
   local tool pid stop="" retry="$1"
-  for tool in claude gh git jq perl; do command -v "$tool" > /dev/null || die "$tool is not on PATH"; done
+  for tool in claude gh git jq perl ${LINEAR_API_KEY:+curl}; do
+    command -v "$tool" > /dev/null || die "$tool is not on PATH"
+  done
   mkdir -p "$TICKETS" "$STATE" "$LOGS" "$WORKTREE_ROOT" || die "could not create the state directories"
   pid="$(loop_pid)"
   [ -z "$pid" ] || die "already running as pid $pid"

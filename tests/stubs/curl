@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Stub curl: answers a Linear request for ABC-<n> with the state type in $STUB/linear/ABC-<n>, or like Linear does for
+# an unknown issue. Records its arguments and its config from stdin. Fails while $STUB/linear-down exists.
+printf '%s\n' "$@" >> "$STUB/curl-args"
+cat > "$STUB/curl-config"
+[ ! -f "$STUB/linear-down" ] || { echo "curl: (22) The requested URL returned error: 500" >&2; exit 22; }
+ticket="$(printf '%s' "$*" | grep -oE 'ABC-[0-9]+')"
+if [ -f "$STUB/linear/$ticket" ]; then
+  jq -n --arg type "$(cat "$STUB/linear/$ticket")" '{data: {issue: {state: {type: $type}}}}'
+else
+  echo '{"errors":[{"message":"Entity not found: Issue"}],"data":null}'
+fi
