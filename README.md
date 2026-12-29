@@ -61,7 +61,7 @@ or on `origin`, the ticket continues from it.
 | Status | Meaning |
 | --- | --- |
 | `running` | The session has started and its result has not been collected. |
-| `waiting` | The session ended without a result, or an [input](#parked-tickets) of a parked ticket changed. It resumes when a slot is free. |
+| `waiting` | The session ended without a result, a [fix round](#fix-rounds) is queued, or an [input](#parked-tickets) of a parked ticket changed. It resumes when a slot is free. |
 | `done` | The session reported a ready pull request. The next pass checks it. |
 | `in_review` | The [ready check](#ready-check) has not passed. `status` shows what is missing. |
 | `ready_to_merge` | The ready check passed. A person merges the pull request. |
@@ -103,7 +103,7 @@ checks it. The check passes if all of this is true:
   same name, are one check, as in `gh pr checks`, so an earlier failure of one can be hidden. Give the jobs of a
   matrix different names.
 - Each check in `REVIEW_CHECKS` succeeded at the head. Leave it unset if the repository has no AI review.
-- No [finding of the AI review](#review-findings) is open, and no other review thread is unresolved.
+- No [finding of the AI review](#review-findings) that blocks is open, and no other review thread is unresolved.
 - `FINDINGS_GATE`, if it is set, exits with 0.
 - GitHub reports that there is no merge conflict.
 
@@ -135,6 +135,7 @@ change is tried again in the next pass.
 | --- | --- |
 | `ready` | Mark the draft ready. The ticket becomes `in_review`, and the next pass reads the pull request again. |
 | `draft` | Make the pull request a draft, unless it is one already. If it is the reported one, the ticket becomes `in_review`. |
+| `round` | Like `draft`, and then queue a [fix round](#fix-rounds). The ticket becomes `waiting`. |
 | `wait` | Leave the pull request as it is. The ticket becomes `in_review`. |
 | `confirm` | Leave the pull request as it is. The ticket becomes `ready_to_merge`. |
 | `merge` | The pull request is merged already. The ticket becomes `merged`. |
@@ -153,10 +154,11 @@ change is tried again in the next pass.
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `too-many` | any | `wait` | `more than 100 checks at the head, which the engine cannot read` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `running` | any | `wait` | `checks are still running` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `no-checks` | any | `draft` | `no check has run at the head` |
+| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `unaddressed` | any | `round` | `unaddressed review findings: <detail>` |
+| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `still-unaddressed` | any | `draft` | `review findings are still open after a fix round at this head: <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `failed` | any | `draft` | `failed checks: <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `review-missing` | any | `draft` | `review checks without a success at the head: <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `threads` | any | `draft` | `unresolved review threads: <detail>` |
-| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `unaddressed` | any | `draft` | `unaddressed review findings: <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `unread-comments` | any | `wait` | `more than 100 comments, which the engine cannot read` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `lost-findings` | any | `wait` | `the AI review counts findings, but the engine finds none in its comments` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `findings` | any | `draft` | `the findings gate reports open findings` |
@@ -184,8 +186,10 @@ change is tried again in the next pass.
 - Branch protection can keep a draft `BLOCKED`, so that does not prevent the action `ready`. If the protection requires
   an approval, the `ready` event goes out only after somebody approves. The event does not ask for that approval.
 - The repository must support draft pull requests.
-- The engine does not start a session for a pull request that fails the check. To do that, run `cleanup` and queue the
-  ticket again.
+- Only the action `round` starts a session. For any other problem, run `cleanup` and queue the ticket again.
+- The engine never pushes, adds a label or edits the description. It changes between draft and ready, and it answers and
+  resolves the threads of [NITs that do not block](#review-findings). So do not let your CI or review workflow start on
+  `ready_for_review`, `converted_to_draft` or an event for review comments.
 
 **Review checks.** `REVIEW_CHECKS` has one check name per line, for example `review / AI review`. `gh pr checks` lists
 the names. The page of the pull request can also show the name of the workflow and the event, which do not belong to
@@ -193,29 +197,60 @@ it. Name a check that succeeds only if the review is clean at the head, and that
 
 **Findings gate of the project.** For rules of your own, set `FINDINGS_GATE`. The engine runs
 `FINDINGS_GATE <ticket> <pr> <sha>` in every pass in which the rest of the check passes, whether or not there is a merge
-conflict. Exit code 0 means that all findings are addressed, 1 that some are open. Any other code, or no end within 60
-seconds, means that it could not tell, and the next pass asks again. As in a session, the variables for API billing are
-removed. `logs/ABC-12.findings` has its last output.
+conflict. Exit code 0 means that all findings are addressed, 1 that some are open, which starts no fix round. Any other
+code, or no end within 60 seconds, means that it could not tell, and the next pass asks again. As in a session, the
+variables for API billing are removed. `logs/ABC-12.findings` has its last output.
 
 ### Review findings
 
 The engine reads the findings that the shared review of [pcold/actions](https://github.com/pcold/actions) posts. A
-finding is a comment of `github-actions` that starts with one of the `FINDING_LABELS` in bold, such as `**NIT**`. It opens
-a review thread. If its line is not in the diff, it is an ordinary comment instead and starts with the place, such as
-`` `src/a.sh:12` **NIT** ``. Each finding is open until one of these is true, whatever its label is and also if its thread
-is outdated:
+finding is a comment of `github-actions` that starts in bold with `NIT` or one of the `FINDING_LABELS`, such as
+`**DEFECT**`. It opens a review thread. If its line is not in the diff, it is an ordinary comment instead and starts with
+the place, such as `` `src/a.sh:12` **DEFECT** ``.
+
+A finding blocks the pull request if its label is in `FINDING_LABELS`, also if its thread is outdated. By default these
+are `DEFECT` and `NEEDS JUSTIFICATION`. If your project requires zero findings, add `NIT`. A finding is addressed if one
+of these is true:
 
 - Its thread is resolved. An ordinary comment has no thread, so hide it as resolved instead.
-- A worker has answered it and fixed it. The answer is the last comment in the thread, comes from the GitHub account of
-  the engine, starts with `🤖 dispatch:` and names a commit, for example `🤖 dispatch: Fixed in 1a2b3c4: ...`. The commit
-  is one of the last 100 of the pull request, is not a merge, and was made after the finding.
-  - The answer to an ordinary comment is another one with a link to it. The newest answer with the link counts.
+- A worker has answered it. The answer is the last comment in the thread and comes from the GitHub account of the engine.
+  The answer to an ordinary comment is another one with a link to it, and the newest one counts. It has one of these
+  forms:
+  - `🤖 dispatch: Fixed in 1a2b3c4: ...`. The commit is one of the last 100 of the pull request, is not a merge, and was
+    made after the finding.
+  - `🤖 dispatch: No change: <reason>`.
+  - `🤖 dispatch: Deferred to ABC-13: <reason>`, only for a `NIT` and only with `DEFER_NITS=1`. The session creates the
+    follow-up ticket, so it needs a tool for that.
 
-The engine tells this to the sessions. An answer without a fix, such as a reason or a promise, leaves the finding open.
-The engine does not check that the commit fixes the finding. An answered thread stays unresolved on GitHub, so if the
-branch protection requires resolved conversations, resolve it too. A thread of the review with a label that is not in
-`FINDING_LABELS` must be resolved, as any other thread. If the summary of the review counts findings, but the engine
-recognizes none, the action is `wait`.
+The engine tells this to the sessions. It does not check that the commit fixes the finding, that the reason is good or that
+the follow-up ticket exists. An answer also does not change a check of the review that failed because of the finding. Such a
+check stays red until a person asks for a new review.
+
+A thread of the review with another label must be resolved, as any other thread. If the summary of the review counts
+findings that block, but the engine recognizes none of them, the action is `wait`.
+
+**NITs that do not block.** They never start a session. If a thread of one is still unresolved when the rest of the
+ready check passes and there is no merge conflict, the engine resolves it, because branch protection can require that.
+If no worker had answered, it first replies that a NIT does not hold back the pull request. A failure to do so blocks
+nothing, and the next pass tries again. If anyone except the review or a worker wrote the last comment in the thread,
+the engine leaves it alone, and it must be resolved as any other thread.
+
+**Log.** `findings.jsonl` in `DISPATCH_HOME` has one line for each finding that the engine has seen in a pull request that a
+session reported as ready, also if it is resolved. The fields are `ticket`, `pr`, `severity`, `category`, `at` and `url`.
+`category` is the tag of the review, such as `naming`, and is empty for a finding without one.
+
+### Fix rounds
+
+If a finding that blocks is open once at least one check has run at the head and none is still running, the engine makes
+the pull request a draft and resumes the session for a fix round. The prompt lists all open findings at the head, also
+the NITs. It tells the session to put every fix, including those for failed checks, into one push, and to ask for a new
+review only after that push. If answers are enough, the session pushes nothing and reports the same head, and the next
+pass checks that head again.
+
+- Each head gets one round. If findings are still open after it, the pull request stays a draft and `status` shows them.
+- The engine does not limit the rounds of a ticket. Put a limit into your prompt, and let the session end with
+  `parked review-cap`. `round` in the state file has the number of rounds and the head of the last one.
+- A round waits for a slot, a hold and blockers as any other resume, and has its full number of resumes.
 
 ## Webhook
 
@@ -351,7 +386,8 @@ key](#linear-api-key) and the [webhook](#webhook), settings come only from this 
 | `MAX_TURNS` | unset | Passed to `claude` as `--max-turns`. A session that reaches it ends without a result, so it is resumed. |
 | `MAX_RESUMES` | `2` | How often a ticket is resumed on its own before it is `stuck`. `0` turns this off, but not the retries by a restart or the queue, or the resume of a [parked ticket](#parked-tickets). |
 | `REVIEW_CHECKS` | unset | Names of the review checks that must succeed, one per line. See [Ready check](#ready-check). |
-| `FINDING_LABELS` | `DEFECT`, `NEEDS JUSTIFICATION`, `NIT` | Labels of the AI review findings that must be addressed, one per line. See [Review findings](#review-findings). |
+| `FINDING_LABELS` | `DEFECT`, `NEEDS JUSTIFICATION` | Labels of the AI review findings that block, one per line. Add `NIT` to require zero findings. See [Review findings](#review-findings). |
+| `DEFER_NITS` | unset | `1` lets a session defer a NIT to a follow-up ticket. See [Review findings](#review-findings). |
 | `FINDINGS_GATE` | unset | Executable with more rules for review findings. See [Ready check](#ready-check). |
 | `DISPATCH_WEBHOOK_URL`, `DISPATCH_WEBHOOK_SECRET` | unset | Where to send events, and the key that signs them. See [Webhook](#webhook). |
 | `NOTIFY_CMD` | unset | Executable to run when a ticket becomes `stuck` or `parked`. |
@@ -403,10 +439,12 @@ or `FINDINGS_GATE`. Without the key, or if Linear does not answer, only a merged
 ## Files in `DISPATCH_HOME`
 
 - `state/ABC-12.state` has one `key=value` line each for status, reason, attempt, resumes, pid, log, budget,
-  progress, commit, worktree, branch, session, began, exit_code, result and inputs. `state/ABC-12.exit` is
-  an exit code that the loop has not collected yet. `state/ABC-12.held` marks a held ticket.
+  progress, commit, worktree, branch, session, began, exit_code, result, round and inputs. `state/ABC-12.exit` is an
+  exit code that the loop has not collected yet. `state/ABC-12.held` marks a held ticket. `state/ABC-12.round` has the
+  findings of a fix round that has not ended.
 - `logs/ABC-12-<attempt>.*` has the prompt, stream-json output and stderr of each session.
 - `state/merged-prs.json` is the list of recent merges that the last pass used to check blockers.
+- `findings.jsonl` is the [log of the review findings](#review-findings).
 - `events/` has the webhook events, `.json` until they are sent and `.sent` after that. Keep the `.sent` files,
   because they prevent a second delivery.
 - `push-guard/ABC-12/` has the git hooks and the git config for the ticket's sessions. Each launch restores them, and

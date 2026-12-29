@@ -1565,7 +1565,8 @@ test_loop_of_an_older_engine_does_not_start_a_session() {
 PASSED='{name: "test", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-01-01T00:00:00Z", checkSuite: {app: {slug: "github-actions"}, workflowRun: {event: "pull_request", workflow: {name: "CI"}}}}'
 pr() { # <jq filter>; the pull request of ABC-1, by default a draft that passes the ready check, with the filter applied
   jq -n --arg sha "$SHA" "{state: \"OPEN\", isDraft: true, headRefName: \"dispatch/abc-1-fix-the-thing-1\",
-    headRefOid: \$sha, oid: \$sha, mergeStateStatus: \"CLEAN\", mergeable: \"MERGEABLE\", threads: [true, true], checks: [$PASSED]} | $1" > "$STUB/pr.json"
+    headRefOid: \$sha, oid: \$sha, mergeStateStatus: \"CLEAN\", mergeable: \"MERGEABLE\", threads: [true, true], checks: [$PASSED]} | $1 |
+    .threads |= [to_entries[] | .key as \$n | .value | if type == \"object\" then .id = \"T\(\$n)\" | .first.nodes[0].url = \"https://r/\(\$n)\" else . end]" > "$STUB/pr.json"
 }
 reported() { # ABC-1 has reported pull request 7 as ready, and nothing has checked it yet
   queue 1
@@ -1573,6 +1574,10 @@ reported() { # ABC-1 has reported pull request 7 as ready, and nothing has check
   finish 1; dispatch once
   eq "$(state 1 status)" "done"
 }
+round_done() { # ABC-1 has had its fix round at the reported head already
+  echo "round=1 $SHA" >> "$T/d/state/ABC-1.state"
+}
+LEFT="review findings are still open after a fix round at this head:"
 checked() { # <jq filter> <status> <reason> <flips>; what one pass makes of the pull request
   rm -f "${STUB:?}/flips"
   pr "$1"; dispatch once
@@ -1666,7 +1671,7 @@ test_every_pull_request_action_is_exercised() {
   awk '{ print } /^    if \[\[ ",\$tickets,"/ { print "echo \"$tickets $prs $checks $merges\" >> \"$STUB/rows\"" }' \
     "$engine/dispatch.sh" > "$ROOT/dispatch.sh"
   printf '#!/bin/sh\nexit "$(cat "%s/gate-exit")"\n' "$T" > "$T/gate"; chmod +x "$T/gate"; echo 0 > "$T/gate-exit"
-  config MAX_JOBS=9 REVIEW_CHECKS=review "FINDINGS_GATE='$T/gate'"
+  config MAX_JOBS=9 REVIEW_CHECKS=review "FINDINGS_GATE='$T/gate'" "$ALL_LABELS"
   row() { checked ".isDraft = false | .checks += [$review] | $1" "${4:-in_review}" "$2" "$3"; }
   reported
   dispatch once
@@ -1682,7 +1687,9 @@ test_every_pull_request_action_is_exercised() {
   row '.checks[0] += {name: "a & <pr>", conclusion: "FAILURE"}' "failed checks: a & <pr>" "7 draft=true"
   row '.checks |= .[:1]' "review checks without a success at the head: review" "7 draft=true"
   row '.threads = [false]' "unresolved review threads: 1" "7 draft=true"
-  row "$FINDINGS | .comments = [outside]" "unaddressed review findings: NIT at b c.sh:9" "7 draft=true"
+  row "$FINDINGS | .comments = [outside]" "" "7 draft=true" running
+  finish 1; dispatch once
+  row "$FINDINGS | .comments = [outside]" "$LEFT NIT at b c.sh:9" "7 draft=true"
   row '.comment_total = 101' "more than 100 comments, which the engine cannot read" ""
   row "$FINDINGS | .comments = [counts(1)]" "the AI review counts findings, but the engine finds none in its comments" ""
   row '.checks[0].checkSuite = "x"' "could not read the checks of PR #7" ""
@@ -1744,15 +1751,20 @@ FINDINGS="def by(\$who; \$body): {author: {login: \$who}, viewerDidAuthor: (\$wh
   def answered(\$body): thread(review(\"**DEFECT** It is wrong.\"); by(\"owner\"; \$body));
   def comment(\$id; \$c): \$c + {url: \"https://github.com/o/r/pull/7#issuecomment-\(\$id)\"};
   def outside: comment(12; review(\"\`b c.sh:9\` **NIT** [docs] It is unclear.\"));
-  def counts(\$n): comment(1; review(\"<!-- claude-review -->\\n**Verdict: CLEAN** at \`0123456\`\\r\\n\\r\\n- DEFECT: 0\\r\\n- NIT: \(\$n)\\r\\n\"));
+  def counts(\$n): comment(1; review(\"<!-- claude-review -->\\n**Verdict: CLEAN** at \`0123456\`\\r\\n\\r\\n- DEFECT: \(\$n)\\r\\n- NIT: 1\\r\\n\"));
   .commits = [{oid: \"$FIX\", committedDate: \"2026-01-03T00:00:00Z\", parents: {totalCount: 1}},
     {oid: \"$EARLY\", committedDate: \"2026-01-01T00:00:00Z\", parents: {totalCount: 1}},
     {oid: \"$MERGE\", committedDate: \"2026-01-03T00:00:00Z\", parents: {totalCount: 2}}]"
+# A project that requires zero findings.
+ALL_LABELS="FINDING_LABELS='DEFECT
+NEEDS JUSTIFICATION
+NIT'"
 FIXED="🤖 dispatch: Fixed in ${FIX:0:7}: it is right now."
 test_findings_block_until_they_are_addressed() {
   local link="https://github.com/o/r/pull/7#issuecomment-12"
-  reported
-  open() { checked "$FINDINGS | $1" in_review "unaddressed review findings: $2" ""; }
+  config "$ALL_LABELS"
+  reported; round_done
+  open() { checked "$FINDINGS | $1" in_review "$LEFT $2" ""; }
   addressed() { checked "$FINDINGS | $1" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"; }
 
   # Findings in threads.
@@ -1775,6 +1787,17 @@ test_findings_block_until_they_are_addressed() {
   open ".threads = [answered(\"Fixed in $FIX.\")]" "DEFECT at a.sh:5"
   open ".threads = [answered(\"$FIXED\") | .last.nodes[0].viewerDidAuthor = false]" "DEFECT at a.sh:5"
 
+  # So does a reason, but not a promise. Only a project that allows it can defer a NIT, and nobody can defer more.
+  local reason="🤖 dispatch: No change: the caller checks it." defer="🤖 dispatch: Deferred to ABC-9: it needs a design."
+  addressed ".threads = [answered(\"$reason\")]"
+  open ".threads = [answered(\"$reason\") | .last.nodes[0].viewerDidAuthor = false]" "DEFECT at a.sh:5"
+  open '.threads = [answered("🤖 dispatch: No change: ")]' "DEFECT at a.sh:5"
+  addressed ".comments = [outside, comment(13; by(\"owner\"; \"$reason See $link.\"))]"
+  open ".comments = [outside, comment(13; by(\"owner\"; \"$defer See $link.\"))]" "NIT at b c.sh:9"
+  config DEFER_NITS=1
+  addressed ".comments = [outside, comment(13; by(\"owner\"; \"$defer See $link.\"))]"
+  open ".threads = [answered(\"$defer\")]" "DEFECT at a.sh:5"
+
   # A finding outside the diff is a comment without a thread.
   open '.comments = [outside]' "NIT at b c.sh:9"
   addressed '.comments = [outside + {minimizedReason: "resolved"}]'
@@ -1786,7 +1809,103 @@ test_findings_block_until_they_are_addressed() {
   open ".comments = [outside, comment(13; by(\"owner\"; \"$FIXED See $link.\")),
     comment(14; by(\"owner\"; \"🤖 dispatch: Reverted, see $link.\"))]" "NIT at b c.sh:9"
   open '.threads = [found("DEFECT")] | .comments = [outside]' "DEFECT at a.sh:5, NIT at b c.sh:9"
-  checked "$FINDINGS | .isDraft = false | .comments = [outside]" in_review "unaddressed review findings: NIT at b c.sh:9" "7 draft=true"
+  checked "$FINDINGS | .isDraft = false | .comments = [outside]" in_review "$LEFT NIT at b c.sh:9" "7 draft=true"
+}
+test_findings_start_one_fix_round_for_all_of_them() {
+  local prompt="$STUB/calls/ABC-1/stdin" head="${SHA%7}8" found='.threads = [found("DEFECT"), found("NIT")] | .comments = [outside]'
+  reported
+  ! grep -qF "fix round" "$prompt" || fail "the first session is no fix round"
+  eq "$(state 1 resumes)" ""
+  echo "resumes=2" >> "$T/d/state/ABC-1.state" # all that it may have, but the round gets its own
+  # Not while a check runs, because the round must also know its result. A failed one belongs to the same round.
+  checked "$FINDINGS | $found | .checks[0].status = \"QUEUED\"" in_review "checks are still running" ""
+  checked "$FINDINGS | $found | .checks = []" in_review "no check has run at the head" ""
+  checked "$FINDINGS | $found | .checks = null" in_review "no check has run at the head" ""
+  checked "$FINDINGS | $found | .isDraft = false | .checks[0].conclusion = \"FAILURE\"" running "" "7 draft=true"
+  eventually started 2
+  has "$T/d/dispatch.log" "ABC-1: fix round 1: unaddressed review findings: DEFECT at a.sh:5"
+  has "$prompt" "These findings block: DEFECT, NEEDS JUSTIFICATION. "
+  eq "$(grep -A 5 "^This session is a fix round" "$prompt" | grep '^- ')" "- DEFECT at a.sh:5: https://r/0
+- NIT at a.sh:5: https://r/1
+- NIT at b c.sh:9: https://github.com/o/r/pull/7#issuecomment-12"
+  # A session that crashes in the round is resumed in the same round.
+  finish 1 1 ""; dispatch once
+  eq "$(state 1 status)" running
+  eventually started 3
+  has "$prompt" "- DEFECT at a.sh:5: https://r/0"
+  # It pushes once, and both are fixed at the new head.
+  finish 1 0 "DISPATCH_RESULT: ready 7 $head"; dispatch once
+  checked "$FINDINGS | .headRefOid = \"$head\" | .oid = \"$head\" | .threads = [answered(\"$FIXED\"), (found(\"NIT\") | .isResolved = true)]" \
+    in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
+  eq "$(state 1 round), $(wc -l < "$STUB/order" | tr -d ' ')" "1 $SHA, 3"
+}
+test_round_with_answers_only_stays_at_its_head() {
+  reported
+  checked "$FINDINGS | .isDraft = false | .threads = [found(\"DEFECT\")]" running "" "7 draft=true"
+  eventually started 2
+  pr "$FINDINGS | .threads = [answered(\"🤖 dispatch: No change: the caller checks it.\")]"
+  finish 1; dispatch once; dispatch once; dispatch once
+  eq "$(state 1 status) $(cat "$STUB/flips")" "ready_to_merge 7 draft=true
+7 draft=false"
+  # Nothing that starts CI or a review: no push, no label, no edit of the pull request, and no other session.
+  eq "$(sort -u "$STUB/gh-calls")" "api graphql
+pr list
+pr ready"
+  eq "$(origin_ref "$(state 1 branch)")" ""
+  started 2 || fail "started another session"
+}
+test_each_head_gets_only_one_fix_round() {
+  local head="${SHA%7}8" defect="$FINDINGS | .threads = [found(\"DEFECT\")]"
+  reported
+  dispatch hold 1
+  checked "$defect" waiting "fix round 1: unaddressed review findings: DEFECT at a.sh:5" ""
+  dispatch release 1; dispatch once; eventually started 2
+  finish 1; dispatch once
+  checked "$defect" in_review "$LEFT DEFECT at a.sh:5" ""
+  dispatch once
+  started 2 || fail "started a second round at the same head"
+  # The session of a person, or a resumed one, reports a new head, and the review finds something there.
+  sed "s/^result=.*/result=ready 7 $head/" "$T/d/state/ABC-1.state" > "$T/state"; cp "$T/state" "$T/d/state/ABC-1.state"
+  checked "$defect | .headRefOid = \"$head\" | .oid = \"$head\"" running "" ""
+  eq "$(state 1 round)" "2 $head"
+}
+test_nits_alone_are_closed_without_a_round() {
+  local nits='.threads = [found("NIT"), (found("NIT") | .last.nodes[0] = by("owner"; "🤖 dispatch: No change: it is the style here.")), (found("NIT") | .isResolved = true)] | .comments = [outside]'
+  reported
+  touch "$STUB/answer-down"
+  checked "$FINDINGS | $nits | .mergeable = \"CONFLICTING\"" in_review "PR #7 has merge conflicts" ""
+  ! grep -qF "close a NIT" "$T/d/dispatch.log" || fail "closed a NIT although the pull request is not ready"
+  # Even a NIT that cannot be closed blocks nothing.
+  checked "$FINDINGS | $nits" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
+  has "$T/d/dispatch.log" "ABC-1: could not close a NIT of PR #7; will retry"
+  rm "${STUB:?}/answer-down"
+  dispatch once; dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "ready_to_merge PR #7 is ready to merge at $SHA"
+  # Each thread is closed once, and only the one without an answer gets one.
+  eq "$(cat "$STUB/answers")" "T0 reply=true
+T1 reply=false"
+  eq "$(jq -c '[.threads[].isResolved]' "$STUB/pr.json")" "[true,true,true]"
+  # The thread in which a person has the last word is not for the engine to close.
+  checked "$FINDINGS | .isDraft = false | .threads = [thread(review(\"**NIT** No.\"); by(\"person\"; \"Please do.\"))]" in_review "unresolved review threads: 1" "7 draft=true"
+  checked "$FINDINGS | .threads = [thread(review(\"**NIT** No.\"); by(\"owner\"; \"I will look.\"))]" in_review "unresolved review threads: 1" ""
+  eq "$(wc -l < "$STUB/answers" | tr -d ' ')" 2
+  # It is no round, so it does not count as one.
+  eq "$(state 1 round)" ""
+  started 1 || fail "started a session for a NIT"
+  eq "$(origin_ref "$(state 1 branch)")" ""
+}
+test_every_finding_is_logged_once() {
+  local n
+  reported
+  for n in 1 2; do
+    pr "$FINDINGS | .threads = [found(\"DEFECT\") | .isResolved = true] + [review(\"**NIT** [naming] It is unclear.\") | thread(.; .)] | .comments = [outside]"
+    dispatch once
+  done
+  checked "$FINDINGS | .state = \"MERGED\" | .comments = [outside | .url += \"3\"]" merged "PR #7 is merged" ""
+  eq "$(cat "$T/d/findings.jsonl")" '{"ticket":"ABC-1","pr":7,"severity":"DEFECT","category":"","at":"a.sh:5","url":"https://r/0"}
+{"ticket":"ABC-1","pr":7,"severity":"NIT","category":"naming","at":"a.sh:5","url":"https://r/1"}
+{"ticket":"ABC-1","pr":7,"severity":"NIT","category":"docs","at":"b c.sh:9","url":"https://github.com/o/r/pull/7#issuecomment-12"}
+{"ticket":"ABC-1","pr":7,"severity":"NIT","category":"docs","at":"b c.sh:9","url":"https://github.com/o/r/pull/7#issuecomment-123"}'
 }
 test_other_threads_and_comments_are_not_findings() {
   reported
@@ -1802,15 +1921,17 @@ test_unreadable_findings_do_not_pass() {
   checked "$FINDINGS | .comments = [counts(1)]" in_review "$lost" ""
   checked "$FINDINGS | .isDraft = false | .comments = [counts(1)]" in_review "$lost" ""
   checked "$FINDINGS | .comment_total = 101" in_review "more than 100 comments, which the engine cannot read" ""
-  checked "$FINDINGS | .comments = [counts(1)] | .threads = [found(\"NIT\") | .isResolved = true]" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
+  # A NIT that it can read does not make up for a defect that it cannot.
+  checked "$FINDINGS | .comments = [counts(1), outside]" in_review "$lost" ""
+  checked "$FINDINGS | .comments = [counts(1)] | .threads = [found(\"DEFECT\") | .isResolved = true]" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
   checked "$FINDINGS | .comments = [counts(0)]" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
 }
 test_finding_labels_are_configurable() {
   config "FINDING_LABELS='Bug (sure)
 NIT'"
-  reported
+  reported; round_done
   checked "$FINDINGS | .threads = [found(\"Bug (sure)\"), found(\"NIT\")]" in_review \
-    "unaddressed review findings: Bug (sure) at a.sh:5, NIT at a.sh:5" ""
+    "$LEFT Bug (sure) at a.sh:5, NIT at a.sh:5" ""
   checked "$FINDINGS | .threads = [found(\"DEFECT\")]" in_review "unresolved review threads: 1" ""
   checked "$FINDINGS | .comments = [outside | .body |= sub(\"NIT\"; \"DEFECT\")]" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
 }
@@ -1973,7 +2094,14 @@ test_sessions_are_told_to_open_a_draft() {
   queue 1
   dispatch once; eventually started 1
   has "$STUB/calls/ABC-1/stdin" "gh pr create --draft"
-  has "$STUB/calls/ABC-1/stdin" 'start with "🤖 dispatch: Fixed in <commit sha>:"'
+  has "$STUB/calls/ABC-1/stdin" '- "🤖 dispatch: Fixed in <commit sha>:"'
+  has "$STUB/calls/ABC-1/stdin" "put all fixes into one push"
+  ! grep -qF "Deferred to" "$STUB/calls/ABC-1/stdin" || fail "offers to defer a NIT"
+  config DEFER_NITS=1 "$ALL_LABELS" MAX_JOBS=2
+  queue 2
+  dispatch once; eventually started 2
+  has "$STUB/calls/ABC-2/stdin" '- "🤖 dispatch: Deferred to <ticket>: <reason>"'
+  has "$STUB/calls/ABC-2/stdin" "These findings block: DEFECT, NEEDS JUSTIFICATION, NIT. "
 }
 test_webhook_is_signed_and_private() {
   local body config signed
@@ -2093,6 +2221,7 @@ test_config_of_checks_and_webhook_is_validated() {
     ! grep -qF private "$T/err" || fail "printed a private value"
   }
   refuses "FINDINGS_GATE must be an absolute path" FINDINGS_GATE=gate
+  refuses "DEFER_NITS must be 1 or empty" DEFER_NITS=yes
   refuses "FINDINGS_GATE is not executable" "FINDINGS_GATE='$T/config.sh'"
   refuses "DISPATCH_WEBHOOK_SECRET must be" DISPATCH_WEBHOOK_URL=https://private.example
   refuses "DISPATCH_WEBHOOK_URL must be" DISPATCH_WEBHOOK_SECRET=private

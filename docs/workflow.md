@@ -20,8 +20,8 @@ flowchart TD
   removed["removed<br/>worktree and state are gone"]
   ready_to_push["Ready to push, local branch only<br/>planned SCA-305"]:::planned
   in_review["in_review<br/>pull request, CI and review, checked in every pass"]
-  findings_gate{"Findings gate<br/>are all findings of the AI review addressed?"}:::step
-  fix_round["Batched fix round, one push<br/>planned SCA-302"]:::planned
+  findings_gate{"Findings gate<br/>are all findings that block addressed?"}:::step
+  fix_round["Batched fix round<br/>one session for all open findings, one push or only answers"]:::step
   ready_to_merge["ready_to_merge<br/>the ready check passed, sends the ready event"]
   merged["merged<br/>sends the merged event"]
   costs["CI and model costs<br/>planned SCA-307"]:::planned
@@ -59,17 +59,19 @@ flowchart TD
   done -->|check the pull request at its head| in_review
   done -->|merged under an older engine| merged
   in_review -->|ready check with the findings gate passed, not a draft| ready_to_merge
+  in_review -->|fix round queued| waiting
   in_review -->|merge detected| merged
   in_review -->|cleanup| removed
   ready_to_merge -->|ready check no longer passes| in_review
   ready_to_merge -->|cleanup| removed
   in_review -->|read the review findings in every pass| findings_gate
-  findings_gate -->|open findings, so it stays or becomes a draft| in_review
-  findings_gate -.->|planned SCA-302: open findings| fix_round
-  findings_gate -->|all addressed, CI green| ready_to_merge
-  fix_round -.->|planned SCA-302: new CI run and review| in_review
-  fix_round -.->|planned SCA-302: replies only, same head| findings_gate
-  fix_round -.->|planned SCA-302: review and CI cap reached, escalate| parked
+  findings_gate -->|findings that block, first time at this head, becomes a draft| fix_round
+  findings_gate -->|still open after the round at this head, stays a draft| in_review
+  findings_gate -->|none that blocks, CI green| ready_to_merge
+  fix_round -->|resumes the session| waiting
+  fix_round -->|one push, new CI run and review| in_review
+  fix_round -->|only answers, same head| findings_gate
+  fix_round -.->|planned SCA-327: review and CI cap reached, escalate| parked
   ready_to_merge -->|merge detected| merged
   merged -->|cleanup| removed
   running -.->|planned SCA-307: model usage| costs
@@ -90,8 +92,11 @@ flowchart TD
 - **Ready check.** In every pass the engine checks the pull request that the session reported, at the reported head
   SHA. The table in [Ready check](../README.md#ready-check) shows what it then does to the pull request, also before it
   queues or starts a session.
-- **Findings gate.** This part of the ready check holds back a pull request while a finding of the AI review is not
-  addressed. [Review findings](../README.md#review-findings) says when it is.
+- **Findings gate.** This part of the ready check holds back a pull request while a finding of the AI review that blocks
+  is not addressed. [Review findings](../README.md#review-findings) says when it is. A NIT blocks only if the project
+  wants that.
+- **Fix round.** The ticket goes through `waiting` and `running` like a resume. [Fix rounds](../README.md#fix-rounds) has
+  the rules.
 - **Merged.** Only `cleanup` removes a merged ticket for now. Automatic cleanup is planned.
 - **Hold and blockers.** Neither is a status, and a `Blocked by:` line in the ticket does not park it. They only stop
   the engine from starting or resuming a ticket, until `release` or until each blocker has a pull request that is
