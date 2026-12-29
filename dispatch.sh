@@ -81,6 +81,7 @@ stuck running
 stuck waiting
 stuck merged
 stuck removed
+parked waiting
 parked merged
 parked removed
 done in_review
@@ -172,15 +173,18 @@ mark_merged() { # <ticket> <pr> <sha> <reason>; fails if the event is not saved,
   queue_event merged "$1" "$2" "$3" "$4" "$2" || return 1
   set_status "$1" merged
 }
+escalate() { # <stuck|parked> <ticket> <reason>; called once, when the ticket gets the status
+  queue_event "$1" "$2" "" "" "$3" "$(date +%s)-$$" # each time is an event of its own
+  log "$2: $1: $3"
+  # In the background, so that a slow command cannot stop the loop.
+  if [ -n "$NOTIFY_CMD" ]; then
+    nohup "$NOTIFY_CMD" "$1" "$2" "$3" < /dev/null >> "$DISPATCH_HOME/dispatch.log" 2>&1 3<&- &
+  fi
+}
 mark_stuck() { # <ticket> <reason>
   sset "$1" reason "$2"
   set_status "$1" stuck
-  queue_event stuck "$1" "" "" "$2" "$(date +%s)-$$" # each time is an event of its own
-  log "$1: stuck: $2"
-  # In the background, so that a slow command cannot stop the loop.
-  if [ -n "$NOTIFY_CMD" ]; then
-    nohup "$NOTIFY_CMD" stuck "$1" "$2" < /dev/null >> "$DISPATCH_HOME/dispatch.log" 2>&1 3<&- &
-  fi
+  escalate stuck "$1" "$2"
 }
 rule_block() { # <result>; prints the reason to park the ticket, or nothing if no rule blocks it
   local result ticket rule='review-cap|size-limit|nit-hold|awaiting-human|blocked-by:[[:space:]]*([a-z0-9]+-[0-9]+)'
@@ -533,12 +537,69 @@ check_pr() { # <ticket>; its session reported a ready pull request
   withdraw_ready "$t"
   because "$t" "$reason"
 }
+# What a parked ticket waits for, as "<base> <label> <comment> <blocker>", each 0 if there is none:
+#   base     the commit of BASE_BRANCH that its pull request is based on; a merge into BASE_BRANCH alone does not change it
+#   label    the time at which a person last added or removed a label; not the labels, because workflows change them too
+#   comment  the time of the last comment, review comment or answer in a thread by a person who can decide something
+#   blocker  1 if the ticket of a "blocked-by:" reason is finished
+park_inputs() { # <ticket> <reason>; fails if GitHub does not answer
+  local head label="" comment="" base=0 blocker=0
+  # shellcheck disable=SC2016
+  read -r head label comment <<< "$(gh api graphql -f owner="${GH_REPO%%/*}" -f repo="${GH_REPO#*/}" -f branch="$(sget "$1" branch)" -f query='
+    query($owner: String!, $repo: String!, $branch: String!) { repository(owner: $owner, name: $repo) {
+      pullRequests(headRefName: $branch, first: 5, orderBy: {field: CREATED_AT, direction: DESC}) { nodes {
+        headRefOid isCrossRepository
+        labels: timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) { nodes {
+          ... on LabeledEvent { createdAt actor { __typename } }
+          ... on UnlabeledEvent { createdAt actor { __typename } }
+        } }
+        comments(last: 100) { nodes { author { __typename } authorAssociation viewerDidAuthor createdAt body } }
+        reviews(last: 20, states: [COMMENTED, CHANGES_REQUESTED]) { nodes { author { __typename } authorAssociation
+          viewerDidAuthor createdAt: submittedAt body first: comments(first: 1) { nodes { body } } } }
+      } }
+    } }' < /dev/null 2>> "$DISPATCH_HOME/dispatch.log" | jq -r '
+    .data.repository.pullRequests.nodes | map(select(.isCrossRepository | not)) |
+    # An answer in a thread is a review with one comment. Anyone can comment in a public repository.
+    def by_person: .author.__typename == "User" and (.authorAssociation | test("^(OWNER|MEMBER|COLLABORATOR)$")) and
+      ((.viewerDidAuthor and (.first.nodes[0].body // .body | startswith("🤖 dispatch:"))) | not);
+    [.[].labels.nodes[] | select(.actor.__typename == "User") | .createdAt] as $labels |
+    [.[] | (.comments, .reviews).nodes[] | select(by_person) | .createdAt] as $comments |
+    "\(.[0].headRefOid // 0) \($labels | max // 0) \($comments | max // 0)"' 2>> "$DISPATCH_HOME/dispatch.log")"
+  [ -n "$comment" ] || return 1
+  if [ "$head" != 0 ]; then
+    # Only the first page lists the changed files.
+    base="$(gh api "repos/$GH_REPO/compare/$BASE_BRANCH...$head?per_page=1&page=2" --jq .merge_base_commit.sha \
+      < /dev/null 2>> "$DISPATCH_HOME/dispatch.log")" && [[ "$base" =~ ^[0-9a-f]{40}$ ]] || return 1
+  fi
+  case "$2" in blocked-by:*) if is_merged "${2#*:}" || is_closed_in_linear "${2#*:}"; then blocker=1; fi ;; esac
+  echo "$base $label $comment $blocker"
+}
+check_inputs() { # <ticket>; lets a parked ticket run again if one of its inputs is new
+  local now base label comment blocker old_base old_label old_comment old_blocker changed=""
+  now="$(park_inputs "$1" "$(sget "$1" reason)")" || return 0
+  read -r base label comment blocker <<< "$now"
+  read -r old_base old_label old_comment old_blocker <<< "$(sget "$1" inputs)"
+  if [ -z "$old_base" ]; then sset "$1" inputs "$now"; return 0; fi
+  # Only something newer counts. A deleted comment, or a blocker that GitHub or Linear cannot confirm now, does not.
+  [ "$base" = 0 ] || [ "$base" = "$old_base" ] || changed="base"
+  [[ ! "$label" > "$old_label" ]] || changed="labels"
+  [[ ! "$comment" > "$old_comment" ]] || changed="comments"
+  [ "$blocker" -le "$old_blocker" ] || changed="blocker"
+  [ -n "$changed" ] || return 0
+  sset "$1" resumes 0
+  set_status "$1" waiting
+  because "$1" "no longer parked, because of a change: $changed"
+}
 check_prs() {
   local t
   for t in $(tickets_with_state); do
     case "$(sget "$t" status)" in
       "done" | in_review | ready_to_merge) check_pr "$t" ;;
-      waiting | stuck | parked) check_branch "$t" ;;
+      waiting | stuck) check_branch "$t" ;;
+      parked)
+        check_branch "$t"
+        [ "$(sget "$t" status)" != parked ] || check_inputs "$t"
+        ;;
     esac
   done
 }
@@ -763,9 +824,11 @@ finish_job() { # <ticket> [why the engine stopped it]
     log "$t: done: $result"
   elif [ -n "$block" ]; then
     # Another attempt would fail the same way, so this uses no resume.
+    log "$t: the session reported: $result"
+    sset "$t" inputs "$(park_inputs "$t" "$block")" # if GitHub does not answer, the next pass records them
     sset "$t" reason "$block"
     set_status "$t" parked
-    log "$t: parked: $block; the session reported: $result"
+    escalate parked "$t" "$block"
   elif [ "${result#stuck }" != "$result" ]; then
     mark_stuck "$t" "${result#stuck }"
   else
@@ -964,6 +1027,9 @@ status() {
   echo "running: $(running_count) of $MAX_JOBS"
   echo "queued: $(queue_lines | tr '\n' ' ')"
   echo "held: $(for t in "$STATE"/*.held; do [ ! -e "$t" ] || basename "$t" .held; done | tr '\n' ' ')"
+  echo "parked: $(for t in $(tickets_with_state); do
+    [ "$(sget "$t" status)" != parked ] || printf '%s (%s) ' "$t" "$(sget "$t" reason)"
+  done)"
   for t in $(tickets_with_state); do
     printf '%s %s attempt=%s pid=%s branch=%s %s\n' "$t" "$(sget "$t" status | grep . || echo queued)" "$(sget "$t" attempt)" \
       "$(sget "$t" pid)" "$(sget "$t" branch)" "$(sget "$t" reason)"
