@@ -108,7 +108,7 @@ the subscription, also if the CI pays for its own with API credits.
   printed too, but do not stop the push.
 - The third reviewed commit in a row with a DEFECT parks the ticket as `review-cap`. The engine does so when the session
   ends, whatever it reports, and `dispatch.log` has the places of the DEFECTs. A push that passes gives the ticket its 2
-  fix attempts again.
+  fix attempts again, and so does a new [input](#parked-tickets) of the parked ticket.
 - If a DEFECT is wrong, the session says so in a commit message. The review reads the commits, and also the title and the
   description of the open pull request.
 - A review that does not finish refuses the push too, but does not use a fix attempt. This happens if GitHub or Claude
@@ -147,9 +147,9 @@ checks it. The check passes if all of this is true:
 - GitHub reports that there is no merge conflict.
 
 The table below shows what the engine does to a pull request in every pass, and before it queues or starts another
-session. [update-docs.sh](update-docs.sh) writes it from `PR_ACTIONS` in `dispatch.sh`. The first row that matches
-counts. `dispatch.log` has each change of a pull request and each failed one, with the reason and the SHA. A failed
-change is tried again in the next pass.
+session. For a `parked` ticket, it does so [only in some passes](#parked-tickets). [update-docs.sh](update-docs.sh)
+writes it from `PR_ACTIONS` in `dispatch.sh`. The first row that matches counts. `dispatch.log` has each change of a
+pull request and each failed one, with the reason and the SHA. A failed change is tried again in the next pass.
 
 - **Ticket** is the [status](#queue-a-ticket), or a step of the engine: `resume-queued`, `retry-queued` or
   `session-starting`. No session starts while the change to a draft fails. The first two steps do not look for a merge.
@@ -408,9 +408,9 @@ its state file is exactly one of these:
   restarts do not repeat it. `status` lists the parked tickets with their reasons.
 - If its pull request is merged, the ticket becomes `merged`.
 
-When it parks a ticket, the engine records these inputs, and compares them in every pass. As soon as one of them is new,
-whatever the reason is, the ticket becomes `waiting` and resumes with its full number of resumes. `dispatch.log` says
-which one it was: `base`, `labels`, `comments` or `blocker`.
+When it parks a ticket, the engine records these inputs, and later compares them. If one of them is new, whatever the
+reason is, the ticket becomes `waiting` and resumes with its full number of resumes. `dispatch.log` and the prompt of
+the session say which one it was: `base`, `labels`, `comments` or `blocker`.
 
 | Input | What is new |
 | --- | --- |
@@ -423,11 +423,14 @@ which one it was: `base`, `labels`, `comments` or `blocker`.
   `🤖 dispatch:` from the account of the engine. A workflow that uses the token of a person counts as that person.
 - The author of a comment must be the owner, a member or a collaborator of the repository, so a stranger cannot start
   sessions.
+- Each pass checks one parked ticket, in turn, for its inputs and for a merge. The number of parked tickets therefore does
+  not change how many requests the engine sends. With 10 of them and the default `LOOP_SLEEP`, each is checked about
+  every 5 minutes.
 - Pushes that do not change the base, edited comments, approvals and resolved threads are not inputs.
 - The engine records the inputs when it collects the result of the session. A change before that, for example while the
   loop is stopped, does not count. Add another comment then.
 - If GitHub does not answer, the ticket stays parked. If that happens when it is parked, or if an older engine parked it,
-  the next pass that gets an answer records the inputs.
+  the next check that gets an answer records the inputs.
 - The engine asks GitHub and Linear separately about the blocker. If one of them does not answer when the ticket is
   parked, its first answer is recorded and does not restart the ticket, because the blocker may have been finished
   before.
@@ -541,10 +544,10 @@ finishes a blocker, and the engine files no tickets.
 
 ## Files in `DISPATCH_HOME`
 
-- `state/ABC-12.state` has one `key=value` line each for status, reason, attempt, resumes, pid, log, budget,
-  progress, commit, worktree, branch, session, began, exit_code, result, round, conflict and inputs.
-  `state/ABC-12.exit` is an exit code that the loop has not collected yet. `state/ABC-12.held` marks a held ticket. `state/ABC-12.round` has the
-  tasks of a fix round or conflict round that has not ended. `state/ABC-12.reviews` has the
+- `state/ABC-12.state` has one `key=value` line each for status, reason, attempt, resumes, pid, log, budget, progress,
+  commit, worktree, branch, session, began, exit_code, result, round, conflict, inputs, checked and unparked.
+  `state/ABC-12.exit` is an exit code that the loop has not collected yet. `state/ABC-12.held` marks a held ticket.
+  `state/ABC-12.round` has the tasks of a fix round or conflict round that has not ended. `state/ABC-12.reviews` has the
   [local reviews](#local-review).
 - `logs/ABC-12-<attempt>.*` has the prompt, stream-json output and stderr of each session.
 - `state/merged-prs.json` is the list of recent merges that the last pass used to check blockers.

@@ -302,9 +302,9 @@ is_closed_in_linear() { # <ticket>; 0 if it is Done or Canceled, 1 if not, 2 wit
   local answer
   answer="$(linear "{\"query\":\"{ issue(id: \\\"$1\\\") { state { type } } }\"}")" || return 2
   # The types are the same in every team, unlike the names of the states.
-  case "$(printf '%s' "$answer" | jq -r '.data.issue.state.type' 2>/dev/null)" in
+  case "$(printf '%s' "$answer" | jq -r '.data.issue.state.type // empty' 2>/dev/null)" in
     completed | canceled) return 0 ;;
-    "") return 2 ;; # not an answer of Linear
+    "") return 2 ;; # an error, which can also come with HTTP 200
   esac
   return 1
 }
@@ -720,7 +720,7 @@ park_inputs() { # <ticket> <reason>; fails if GitHub does not answer
   echo "$base $label $comment $merged $closed"
 }
 check_inputs() { # <ticket>; lets a parked ticket run again if one of its inputs is new
-  local now base label comment merged closed old_base old_label old_comment old_merged old_closed changed=""
+  local now base label comment merged closed old_base old_label old_comment old_merged old_closed changed="" reviews="$STATE/$1.reviews"
   now="$(park_inputs "$1" "$(sget "$1" reason)")" || return 0
   read -r base label comment merged closed <<< "$now"
   read -r old_base old_label old_comment old_merged old_closed <<< "$(sget "$1" inputs)"
@@ -740,23 +740,35 @@ check_inputs() { # <ticket>; lets a parked ticket run again if one of its inputs
     sset "$1" inputs "$old_base $old_label $old_comment $old_merged $old_closed"
     return 0
   fi
+  if [ -s "$reviews" ]; then
+    # local-review.sh refuses every push after a record that parks, so the ticket gets its fix attempts again.
+    if ! jq -sc 'if .[-1].parks then .[-1] += {parks: false, round: 0} else . end | .[]' "$reviews" > "$reviews.tmp" ||
+      ! mv -f "$reviews.tmp" "$reviews"; then log "$1: could not reset its local reviews; will retry"; return 0; fi
+  fi
   draft_before "$1" resume-queued "a change: $changed"
+  sset "$1" unparked "The last session was parked: $(sget "$1" reason). Since then there is a new input: $changed."
   sset "$1" resumes 0
   set_status "$1" waiting
   because "$1" "no longer parked, because of a change: $changed"
 }
 check_prs() {
-  local t
+  local t n next="" min=0 max=0
   for t in $(tickets_with_state); do
     case "$(sget "$t" status)" in
       "done" | in_review | ready_to_merge) check_pr "$t" ;;
       waiting | stuck) check_branch "$t" ;;
       parked)
-        check_branch "$t"
-        [ "$(sget "$t" status)" != parked ] || check_inputs "$t"
+        n="$(sget "$t" checked)" n="${n:-0}"
+        if [ -z "$next" ] || [ "$n" -lt "$min" ]; then next="$t" min="$n"; fi
+        [ "$n" -le "$max" ] || max="$n"
         ;;
     esac
   done
+  # Only one parked ticket in each pass, in turn, so that many of them cannot use up the request limit of GitHub.
+  [ -n "$next" ] || return 0
+  sset "$next" checked "$((max + 1))"
+  check_branch "$next"
+  [ "$(sget "$next" status)" != parked ] || check_inputs "$next"
 }
 
 # ---------- rules against recurring findings ----------
@@ -1013,6 +1025,9 @@ third commit in a row that is reviewed and has a DEFECT parks the ticket. Do not
 then stays a draft.
 
 END
+  if [ -n "$(sget "$1" unparked)" ]; then
+    printf '%s\n%s\n\n' "$(sget "$1" unparked)" "Look at it before anything else, because it can change what stopped that session."
+  fi
   if [ -s "$STATE/$1.round" ]; then
     echo "This session is a fix round or a conflict round. This was open when it was queued. Handle all of it in this round:"
     echo
@@ -1098,11 +1113,13 @@ finish_job() { # <ticket> [why the engine stopped it]
   fi
   if [ -z "$block" ] && [ "${code:-0}" = 0 ] && [[ "$result" =~ ^ready\ [0-9]+\ [0-9a-f]{40}$ ]]; then
     rm -f "${STATE:?}/${t:?}.round"
+    sset "$t" unparked ""
     set_status "$t" "done"
     log "$t: done: $result"
   elif [ -n "$block" ]; then
     # Another attempt would fail the same way, so this uses no resume.
     log "$t: the session reported: $result"
+    sset "$t" unparked ""
     sset "$t" inputs "$(park_inputs "$t" "$block")" # if GitHub does not answer, the next pass records them
     sset "$t" reason "$block"
     set_status "$t" parked

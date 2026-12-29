@@ -99,9 +99,9 @@ flowchart TD
   `blocked-by:<ticket>`. The engine reads it from the session's result before it considers a resume, except that the
   limit of the local review counts whatever the result says. It then reports the reason once and records the ticket's
   inputs: the base of its pull request, the last change of a label and the last comment by a person, and whether the
-  blocker is finished. In every pass it compares them, and the ticket becomes `waiting` when one is new.
-  [Parked tickets](../README.md#parked-tickets) says what counts. The queue and a restart of `run` leave the ticket alone.
-  `cleanup` and a merge of its pull request also end the status.
+  blocker is finished. It compares them later, for one parked ticket in each pass, and the ticket becomes `waiting` when
+  one is new. [Parked tickets](../README.md#parked-tickets) says what counts. The queue and a restart of `run` leave the
+  ticket alone. `cleanup` and a merge of its pull request also end the status.
 - **Ready check.** In every pass the engine checks the pull request that the session reported, at the reported head
   SHA. The table in [Ready check](../README.md#ready-check) shows what it then does to the pull request, also before it
   queues or starts a session.

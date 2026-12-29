@@ -988,6 +988,7 @@ unparks() { # <reason> <what changed>
   eq "$(state 1 status) $(state 1 attempt) $(state 1 resumes)" "running 2 0"
   has "$STUB/calls/ABC-1/args" --resume
   has "$T/d/dispatch.log" "ABC-1: no longer parked, because of a change: $2"
+  has "$STUB/calls/ABC-1/stdin" "The last session was parked: $1. Since then there is a new input: $2."
   eventually test -s "$T/notified"
   eq "$(cat "$T/notified")" "parked ABC-1 $1"
 }
@@ -1059,6 +1060,9 @@ github-finished search-down merged -,0 1,0 no-restart
 linear-finished linear-down closed 0,- 0,1 no-restart
 github-later search-down none -,0 0,0 merged
 linear-later linear-down none 0,- 0,0 closed
+linear-error-finished linear-error closed 0,- 0,1 no-restart
+linear-error-later linear-error none 0,- 0,0 closed
+linear-error-merged linear-error none 0,- 0,0 merged
 still-down linear-down none 0,- 0,- merged
 END
 }
@@ -1086,6 +1090,38 @@ test_inputs_that_github_does_not_answer_are_no_change() {
   echo '[{"headRefOid": "x", "labels": {"nodes": []}, "comments": {"nodes": []}, "reviews": {"nodes": []}}]' > "$STUB/inputs.json"
   echo '{"message": "Not Found"}' > "$STUB/base"; stays_parked "no answer about the base"
   eq "$(state 1 inputs)" "0 0 0 1 -"
+}
+test_parked_tickets_take_turns() {
+  local n calls
+  calls() { : > "$STUB/gh-calls"; dispatch once; wc -l < "$STUB/gh-calls" | tr -d ' '; }
+  parked_with_inputs awaiting-human
+  calls="$(calls)"
+  config MAX_JOBS=3
+  queue 2 3 4
+  dispatch once; eventually started 4
+  for n in 2 3 4; do dispatch hold "$n"; finish "$n" 0 "DISPATCH_RESULT: parked awaiting-human"; done
+  dispatch once; dispatch hold 1
+  # A pass makes no more requests for four parked tickets than for one.
+  for n in 1 2 3 4; do eq "$(calls)" "$calls"; done
+  # Each one gets its turn, for its inputs and for a merge.
+  inputs '.[0].comments.nodes += [owner(2; "x")]'
+  dispatch once; dispatch once
+  eq "$(for n in 1 2 3 4; do state "$n" status; done | sort | tr '\n' ' ')" "parked parked waiting waiting "
+  echo '[{"number":7,"state":"MERGED"}]' > "$STUB/prs.json"
+  dispatch once; dispatch once
+  eq "$(for n in 1 2 3 4; do state "$n" status; done | sort | tr '\n' ' ')" "merged merged merged merged "
+}
+test_prompt_names_the_new_input_until_a_result() {
+  parked_with_inputs awaiting-human
+  inputs '.[0].comments.nodes += [owner(2; "x")]'; unparks awaiting-human comments
+  finish 1 0 ""; dispatch once; eventually started 3
+  has "$STUB/calls/ABC-1/stdin" "a new input: comments."
+  finish 1 0 "DISPATCH_RESULT: parked nit-hold"; dispatch once
+  eq "$(state 1 unparked)" ""
+  inputs '.[0].labels.nodes += [labeled("User"; 3)]'; dispatch once; eventually started 4
+  has "$STUB/calls/ABC-1/stdin" "The last session was parked: nit-hold. Since then there is a new input: labels."
+  finish 1; dispatch once
+  eq "$(state 1 unparked)" ""
 }
 test_each_park_tells_it_once() {
   parked_with_inputs awaiting-human
@@ -1846,6 +1882,21 @@ test_third_local_review_with_a_defect_parks() {
   eq "$(jq -r .ticket "$T/d/local-reviews.jsonl" | paste -s -d , -)" "ABC-1,ABC-1,ABC-1"
   echo 1 >> "$T/d/queue.txt"; dispatch once; eventually started 2
   push_passes
+}
+test_unparked_ticket_gets_its_fix_attempts_again() {
+  reviewed_session
+  finds DEFECT
+  push_refused "This is fix attempt 1 of 2."; work second; push_refused "This is fix attempt 2 of 2."
+  work third; push_refused "End with DISPATCH_RESULT: parked review-cap"
+  finish 1; dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
+  echo "$BASE1" > "$STUB/base"
+  echo "[{\"headRefOid\": \"$SHA\", \"labels\": {\"nodes\": []}, \"comments\": {\"nodes\": []}, \"reviews\": {\"nodes\": []}}]" > "$STUB/inputs.json"
+  dispatch once; eventually started 2
+  work fourth; push_refused "This is fix attempt 1 of 2."
+  finds; work fifth; push_passes
+  finish 1 0 "DISPATCH_RESULT: ready 7 $(git -C "$T/wt/abc-1" rev-parse HEAD)"; dispatch once
+  eq "$(state 1 status)" "done"
 }
 test_local_review_that_does_not_finish_blocks() {
   reviewed_session
