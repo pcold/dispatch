@@ -4,6 +4,7 @@
 # $STUB/no-session makes it fail before the session begins, with the text of that file on stderr. $STUB/build is a command to run under the lock.
 # $STUB/commands lists the slash commands that it has, one per line. While $STUB/slow exists, it lists them after 10 seconds.
 case " $* " in *" --no-session-persistence "*) # the question of the engine for its commands
+  printf '%s\n' "$@" > "$STUB/asked-args"
   pwd > "$STUB/asked"
   env | cut -d= -f1 > "$STUB/asked-env"
   [ ! -f "$STUB/no-answer" ] || { echo "stub: no answer" >&2; exit 1; }

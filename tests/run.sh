@@ -368,6 +368,8 @@ test_missing_mode_stops_the_engine() {
     has "$T/err" "claude has no skill for MODE /poteto-mode in $T/repo"
   done
   eq "$(cat "$STUB/asked")" "$T/repo"
+  # The hooks of a project must not run just because the engine asks.
+  eq "$(grep -A 1 -xF -e --settings "$STUB/asked-args" | tail -n 1)" '{"disableAllHooks":true}'
   dispatch status > /dev/null || fail "status needs the skill"
   touch "$STUB/no-answer"
   ! dispatch once 2> "$T/err" || fail "started without an answer"
