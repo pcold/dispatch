@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# job.sh <ticket> <worktree> <log base> <exit file> <model> <permission mode> <session flag> <session id>
+# job.sh <ticket> <worktree> <log base> <exit file> <model> <permission mode> <session flag> <session id> \
+#   [max turns]
 # Runs one Claude session and records its exit code. Started by dispatch.sh.
 set -u
 umask 077
@@ -11,7 +12,7 @@ export CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0
 # build-lock.sh stops its command when this process is gone.
 export DISPATCH_JOB_PID="$$"
 
-worktree="$2" base="$3" exit_file="$4" model="$5" permission_mode="$6" session_flag="$7" session="$8"
+worktree="$2" base="$3" exit_file="$4" model="$5" permission_mode="$6" session_flag="$7" session="$8" max_turns="${9:-}"
 finish() { echo "$1" > "$exit_file.tmp" && mv -f "$exit_file.tmp" "$exit_file"; exit "$1"; }
 no_guard() { # <what to do>
   echo "dispatch: session not started, because the push guard is not active. $1" > "$base.stderr"
@@ -39,6 +40,6 @@ if [ ! -x "$guard/hooks/pre-push" ] ||
 fi
 # dispatch.sh finds a leftover session by "-p <session flag> <session id>", so keep them first.
 claude -p "$session_flag" "$session" --model "$model" --permission-mode "$permission_mode" \
-  --output-format stream-json --verbose \
+  --output-format stream-json --verbose ${max_turns:+--max-turns "$max_turns"} \
   < "$base.prompt.md" > "$base.jsonl" 2> "$base.stderr"
 finish "$?"

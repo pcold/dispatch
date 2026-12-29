@@ -32,7 +32,7 @@ flowchart TD
   queued -->|cannot start| stuck
   queued -->|cleanup| removed
   running -->|DISPATCH_RESULT: ready| done
-  running -->|no result, or the stall watchdog stopped it, and resumes are left| waiting
+  running -->|no result, or the watchdog stopped it, and resumes are left| waiting
   running -->|DISPATCH_RESULT: stuck, or MAX_RESUMES used| stuck
   running -->|DISPATCH_RESULT: parked, or stuck with the name of a rule| parked
   waiting -->|resume| running
@@ -69,8 +69,9 @@ flowchart TD
   costs -.->|planned SCA-307: CI and runner spend over the threshold| parked
 ```
 
-- **Stall watchdog.** It stops a session whose output has not grown for `STALL_TIMEOUT` seconds. The ticket then
-  resumes, up to `MAX_RESUMES` times, and after that it is `stuck`.
+- **Watchdog.** It stops a session that has run for `JOB_BUDGET` seconds, whose output has not grown for
+  `STALL_TIMEOUT` seconds, or whose branch has had no new commit for `PROGRESS_TIMEOUT` seconds. If the session has
+  not reported a result, the ticket then resumes, up to `MAX_RESUMES` times, and after that it is `stuck`.
 - **Park.** A `parked` ticket has one of these reasons: `review-cap`, `size-limit`, `nit-hold`, `awaiting-human` or
   `blocked-by:<ticket>`. The engine reads it from the session's result before it considers a resume. The queue, a
   resume and a restart of `run` all leave the ticket alone. Only `cleanup` ends the status.
