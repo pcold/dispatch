@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Stub curl: answers a Linear request for ABC-<n> with the state type in $STUB/linear/ABC-<n>, or like Linear does for
-# an unknown issue. Records its arguments and its config from stdin. Fails while $STUB/linear-down exists.
+# an unknown issue. Records its arguments and its config from stdin. Answers with HTTP 500 while $STUB/linear-down exists.
 # A webhook call, which signs its body, is recorded in $STUB/webhook/<n>.body and .config. It answers with the HTTP status
 # in $STUB/webhook-code (default 200), or fails with $STUB/webhook-fails, which holds the time of the TLS handshake.
 # While $STUB/webhook-killed exists, it is killed before it can write anything.
 # It answers a request for an issue by its UUID from $STUB/issues, which has a line "<UUID> <ticket>" for each one that
 # it created, ABC-101 and up, and their state type from $STUB/linear. $STUB/created has the input of each creation. That
-# is refused while $STUB/read-only exists, and its answer is lost while $STUB/answer-lost exists.
+# is refused with the HTTP status in $STUB/read-only if that exists, and its answer is lost while $STUB/answer-lost exists.
+# The type "deleted" makes an issue unknown again.
 printf '%s\n' "$@" >> "$STUB/curl-args"
 env | cut -d= -f1 > "$STUB/curl-env"
 case "$*" in *--data-binary*)
@@ -21,31 +22,39 @@ case "$*" in *--data-binary*)
   exit ;;
 esac
 cat > "$STUB/curl-config"
-[ ! -f "$STUB/linear-down" ] || { echo "curl: (22) The requested URL returned error: 500" >&2; exit 22; }
+fail="" format=""
+answer() { # [HTTP status]; prints the body from stdin and what -w asks for, and like curl drops an error with --fail
+  if [ -n "$fail" ] && [ "${1:-200}" -ge 400 ]; then echo "curl: (22) The requested URL returned error: $1" >&2; exit 22; fi
+  cat
+  [ "$format" != '\n%{http_code}' ] || printf '\n%s' "${1:-200}"
+  exit
+}
+case " $* " in *" --fail "*) fail=1 ;; esac
+case " $* " in *' -w \n%{http_code} '*) format='\n%{http_code}' ;; esac
+[ ! -f "$STUB/linear-down" ] || answer 500 <<< "<html>down</html>"
 while [ "$#" -gt 0 ] && [ "$1" != --data ]; do shift; done
 touch "$STUB/issues"
 case "$2" in
   *issueCreate*)
-    [ ! -f "$STUB/read-only" ] || { echo '{"errors":[{"message":"Invalid scope: write required"}],"data":null}'; exit; }
+    [ ! -f "$STUB/read-only" ] || answer "$(cat "$STUB/read-only")" <<< '{"errors":[{"message":"Invalid scope: write required"}],"data":null}'
     id="$(printf '%s' "$2" | jq -r .variables.input.id)"
-    ! grep -q "^$id " "$STUB/issues" || { echo '{"errors":[{"message":"the id is taken"}],"data":null}'; exit; }
+    ! grep -q "^$id " "$STUB/issues" || answer 400 <<< '{"errors":[{"message":"the id is taken"}],"data":null}'
     ticket="ABC-$((101 + $(wc -l < "$STUB/issues")))"
     echo "$id $ticket" >> "$STUB/issues"
     printf '%s' "$2" | jq -c .variables.input >> "$STUB/created"
     [ ! -f "$STUB/answer-lost" ] || { echo "curl: (28) timed out" >&2; exit 28; }
-    jq -n --arg t "$ticket" '{data: {issueCreate: {issue: {identifier: $t}}}}'
-    exit ;;
+    answer <<< "{\"data\":{\"issueCreate\":{\"issue\":{\"identifier\":\"$ticket\"}}}}" ;;
   *'teams(filter:'*)
     id="$(printf '%s' "$2" | jq -r .variables.id)"
     ticket="$(sed -n "s/^$id //p" "$STUB/issues")"
-    jq -n --arg t "$ticket" --arg type "$(cat "$STUB/linear/$ticket" 2>/dev/null || echo unstarted)" --argjson body "$2" '{data: {
+    [ "$(cat "$STUB/linear/$ticket" 2>/dev/null)" != deleted ] || ticket=""
+    answer <<< "$(jq -n --arg t "$ticket" --arg type "$(cat "$STUB/linear/$ticket" 2>/dev/null || echo unstarted)" --argjson body "$2" '{data: {
       teams: {nodes: [if $body.variables.team == "ABC" then {id: "team-uuid"} else empty end]},
-      issues: {nodes: [if $t == "" then empty else {identifier: $t, state: {type: $type}} end]}}}'
-    exit ;;
+      issues: {nodes: [if $t == "" then empty else {identifier: $t, state: {type: $type}} end]}}}')" ;;
 esac
 ticket="$(printf '%s' "$2" | grep -oE 'ABC-[0-9]+')"
 if [ -f "$STUB/linear/$ticket" ]; then
-  jq -n --arg type "$(cat "$STUB/linear/$ticket")" '{data: {issue: {state: {type: $type}}}}'
+  answer <<< "{\"data\":{\"issue\":{\"state\":{\"type\":\"$(cat "$STUB/linear/$ticket")\"}}}}"
 else
-  echo '{"errors":[{"message":"Entity not found: Issue"}],"data":null}'
+  answer <<< '{"errors":[{"message":"Entity not found: Issue"}],"data":null}'
 fi

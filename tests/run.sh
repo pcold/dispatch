@@ -952,6 +952,7 @@ test_blocker_is_closed_in_linear() {
   done
   echo canceled > "$STUB/linear/ABC-12"
   touch "$STUB/linear-down"; stays_blocked "Linear is down"
+  has "$T/d/dispatch.log" "Linear refused a request with HTTP 500"
   rm "${STUB:?}/linear-down"
   (unset LINEAR_API_KEY; stays_blocked "no key") || exit 1
   dispatch once; eventually started 1
@@ -2168,7 +2169,7 @@ test_rule_ticket_is_not_filed_again_while_open_or_declined() {
   local type
   linear_on
   found DEFECT naming 1 2; filed naming
-  for type in started canceled duplicate; do
+  for type in started canceled duplicate deleted; do
     echo "$type" > "$STUB/linear/ABC-101"
     found DEFECT naming 3 4; filed naming
   done
@@ -2209,8 +2210,12 @@ test_lost_answer_of_linear_does_not_file_twice() {
   touch "$STUB/linear-down"; filed
   rm "${STUB:?}/linear-down"; filed # not in every pass
   an_hour_later
-  touch "$STUB/read-only"; filed
-  has "$T/d/dispatch.log" "rules: could not file a ticket for the category naming, because Linear says \"Invalid scope: write required\"; next try in an hour"
+  echo 400 > "$STUB/read-only"; filed
+  has "$T/d/dispatch.log" "Linear refused a request with HTTP 400: Invalid scope: write required"
+  has "$T/d/dispatch.log" "rules: could not file a ticket for the category naming; next try in an hour"
+  an_hour_later
+  echo 200 > "$STUB/read-only"; filed
+  has "$T/d/dispatch.log" "rules: could not file a ticket for the category naming: Invalid scope: write required; next try in an hour"
   rm "${STUB:?}/read-only"; an_hour_later
   touch "$STUB/answer-lost"; filed naming
   eq "$(cat "$T/d/queue.txt" 2>/dev/null)" ""

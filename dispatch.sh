@@ -267,12 +267,24 @@ is_merged() { # <ticket>; false if GitHub cannot answer
   prs="$(merged_prs 100 "(\"$1\" OR head:$BRANCH_PREFIX/$key-)")" || return 1
   printf '%s' "$prs" | has_pr_of "$1"
 }
-linear() { # <request>; sends JSON to the Linear API and prints the answer, fails without a key or an answer
+linear_error() { # <answer>; prints the reason that it gives, or nothing
+  printf '%s' "$1" | jq -r '.errors[0].message // empty | gsub("[[:cntrl:]]"; " ")' 2>/dev/null
+}
+linear() { # <request>; sends JSON to the Linear API and prints the answer, fails without a key or if it is not HTTP 2xx
+  local answer code why
   [ -n "${LINEAR_API_KEY:-}" ] || return 1
   # The key goes through stdin, because ps shows arguments. -q ignores a .curlrc, which could log the key.
-  printf 'header = "Authorization: %s"\n' "$LINEAR_API_KEY" |
-    curl -q -sS --fail --max-time 10 -K - -H "Content-Type: application/json" --data "$1" \
-      https://api.linear.app/graphql 2>> "$DISPATCH_HOME/dispatch.log"
+  answer="$(printf 'header = "Authorization: %s"\n' "$LINEAR_API_KEY" |
+    curl -q -sS --max-time 10 -K - -w '\n%{http_code}' -H "Content-Type: application/json" --data "$1" \
+      https://api.linear.app/graphql 2>> "$DISPATCH_HOME/dispatch.log")" || return 1
+  code="${answer##*$'\n'}" answer="${answer%$'\n'*}"
+  if [[ "$code" != 2* ]]; then
+    # Not with --fail of curl, which would drop the reason.
+    why="$(linear_error "$answer")"
+    log "Linear refused a request with HTTP $code${why:+: $why}"
+    return 1
+  fi
+  printf '%s' "$answer"
 }
 is_closed_in_linear() { # <ticket>; true if it is Done or Canceled, false without a key or an answer
   local answer
@@ -626,7 +638,7 @@ save_rule() { # <category> <lines> <issue> <ticket> <tried>; see file_rule
 file_rule() { # <category>; files a ticket if its findings recur, unless an earlier one is open or was declined
   # The record of a category has the number of lines of findings.jsonl that do not count any more, the id of the Linear
   # issue, its ticket, and the time of a request that has not succeeded. "-" stands for none.
-  local lines=0 issue=- ticket=- tried=0 total now new text="" team="" found="" type="" answer why=""
+  local lines=0 issue=- ticket=- tried=0 total now new text="" team="" found="" type="" answer="" why
   local file="$DISPATCH_HOME/findings.jsonl"
   [ ! -s "$RULES/$1" ] || read -r lines issue ticket tried < "$RULES/$1"
   total="$(wc -l < "$file" | tr -d ' ')" now="$(date +%s)"
@@ -642,12 +654,17 @@ file_rule() { # <category>; files a ticket if its findings recur, unless an earl
   [ "$issue" != - ] || issue="$(new_uuid)"
   save_rule "$1" "$lines" "$issue" "$ticket" "$now" || return 0
   # shellcheck disable=SC2016
-  read -r team found type <<< "$(linear "$(jq -cn --arg id "$issue" --arg team "$LINEAR_TEAM" '{
+  answer="$(linear "$(jq -cn --arg id "$issue" --arg team "$LINEAR_TEAM" '{
     variables: {id: $id, team: $team}, query: "query($id: ID!, $team: String!) {
       teams(filter: {key: {eq: $team}}) { nodes { id } }
-      issues(filter: {id: {eq: $id}}, includeArchived: true) { nodes { identifier state { type } } } }"}')" |
+      issues(filter: {id: {eq: $id}}, includeArchived: true) { nodes { identifier state { type } } } }"}')")"
+  read -r team found type <<< "$(printf '%s' "$answer" |
     jq -r '.data | [.teams.nodes[0].id // empty, (.issues.nodes[0] // empty | .identifier, .state.type)] | join(" ")' 2>/dev/null)"
-  if [ -z "$team" ]; then log "rules: could not ask Linear about the category $1; next try in an hour"; return 0; fi
+  if [ -z "$team" ]; then
+    why="$(linear_error "$answer")"
+    log "rules: could not ask Linear about the category $1 and the team $LINEAR_TEAM${why:+: $why}; next try in an hour"
+    return 0
+  fi
   case "$ticket $type" in
     # A person closed it before the engine got to know its ticket.
     "- completed" | "- canceled" | "- duplicate") save_rule "$1" "$total" "$issue" "$found" 0; return 0 ;;
@@ -663,11 +680,11 @@ file_rule() { # <category>; files a ticket if its findings recur, unless an earl
       variables: {input: ($text | split("\n") | {id: $id, teamId: $team, priority: 1, title: .[0], description: (.[2:] | join("\n"))})},
       query: "mutation($input: IssueCreateInput!) { issueCreate(input: $input) { issue { identifier } } }"}')")"
     found="$(printf '%s' "$answer" | jq -r '.data.issueCreate.issue.identifier // empty' 2>/dev/null)"
-    why="$(printf '%s' "$answer" | jq -r '.errors[0].message // empty | gsub("[[:cntrl:]]"; " ")' 2>/dev/null)"
   fi
   found="$(norm_ticket "$found")"
   if [ -z "$found" ] || ! printf '%s\n' "$text" > "$TICKETS/$found.md" || ! put_first "$found"; then
-    log "rules: could not file a ticket for the category $1${why:+, because Linear says \"$why\"}; next try in an hour"
+    why="$(linear_error "$answer")"
+    log "rules: could not file a ticket for the category $1${why:+: $why}; next try in an hour"
     return 0
   fi
   save_rule "$1" "$total" "$issue" "$found" 0

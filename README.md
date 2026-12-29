@@ -253,8 +253,8 @@ lint, a formatter, a test or a harness rule. This needs a [Linear API key](#line
   requests. The engine writes it to `tickets/` and puts it on the first line of the queue.
 - A category has one ticket at a time. While its issue is open, new findings do not count. The same applies for good if
   the issue is Canceled, a duplicate or deleted. Once it is Done, the count starts again with the next finding.
-- If Linear refuses a request or does not answer, `dispatch.log` says so, and the engine tries again after an hour. It
-  does not file a second issue if only the answer was lost.
+- If Linear refuses a request or does not answer, `dispatch.log` says so, with the reason if Linear gives one, and the
+  engine tries again after an hour. It does not file a second issue if only the answer was lost.
 
 ### Fix rounds
 
