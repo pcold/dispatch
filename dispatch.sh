@@ -319,6 +319,7 @@ check_branch() { # <ticket>; looks by the branch for a merge, or for an open pul
   # For a merge that it found before a launch, an older engine saved the branch only in this reason.
   if [ -z "$branch" ] && [[ "$(sget "$1" reason)" =~ ^the\ pull\ request\ for\ ([^ ]+)\ is\ merged$ ]]; then
     branch="${BASH_REMATCH[1]}"
+    sset "$1" branch "$branch" # the reason can change before the merge is recorded
   fi
   [ -n "$branch" ] || return 0
   pr="$(branch_pr "$branch")"

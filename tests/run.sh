@@ -1615,6 +1615,13 @@ test_status_waits_until_its_event_is_saved() {
   checked '.state = "MERGED"' ready_to_merge "PR #7 is merged" ""
   rmdir "$T/d/events/ABC-1-merged-7.tmp"; dispatch once
   eq "$(state 1 status) $(sent)" "merged ready merged "
+  # Also for a merge that an older engine recorded only in the reason.
+  printf '%s\n' 'reason=the pull request for dispatch/abc-5-x is merged' 'status=done' > "$T/d/state/ABC-5.state"
+  echo '[{"number":9,"state":"MERGED"}]' > "$STUB/prs.json"
+  mkdir "$T/d/events/ABC-5-merged-9.tmp"; dispatch once
+  eq "$(state 5 status)" "done"
+  rmdir "$T/d/events/ABC-5-merged-9.tmp"; dispatch once
+  eq "$(state 5 status) $(sent .pr)" "merged 7 7 9 "
 }
 test_outdated_ready_event_is_not_sent() {
   webhook
