@@ -163,7 +163,8 @@ as the key. Compare it before you trust the body, and refuse an old time.
 
 An event that is refused, or that finds no connection, is sent again in the next pass, except for a `ready` event
 whose pull request is not ready any more. It counts as sent after a `2xx` answer, and also if the connection ends
-without an answer, because it may have arrived.
+without an answer, because it may have arrived. The same applies if `curl` or the engine is stopped during the
+delivery, even before there is a connection.
 
 ## Resume and retry
 
