@@ -15,13 +15,13 @@ flowchart TD
   running["running<br/>claude -p session: work, local gate, push, pull request"]
   waiting["waiting<br/>resumes when a slot is free and it is not blocked or held"]
   stuck["stuck<br/>runs NOTIFY_CMD"]
+  parked["parked<br/>a rule blocks it, so the engine never starts it again"]
   done["done<br/>session reported a ready pull request, or it is merged"]
   removed["removed<br/>worktree and state are gone"]
   ready_to_push["Ready to push, local branch only<br/>planned SCA-305"]:::planned
   in_review["Pull request, CI and review<br/>planned SCA-296"]:::planned
   findings_gate{"Findings gate<br/>planned SCA-297"}:::planned
   fix_round["Batched fix round, one push<br/>planned SCA-302"]:::planned
-  parked["Park and escalate<br/>planned SCA-302"]:::planned
   ready_to_merge["Ready to merge<br/>planned SCA-296"]:::planned
   merged["Merged<br/>planned SCA-296"]:::planned
   costs["CI and model costs<br/>planned SCA-307"]:::planned
@@ -34,6 +34,7 @@ flowchart TD
   running -->|DISPATCH_RESULT: ready| done
   running -->|no result, or the stall watchdog stopped it, and resumes are left| waiting
   running -->|DISPATCH_RESULT: stuck, or MAX_RESUMES used| stuck
+  running -->|DISPATCH_RESULT: parked, or stuck with the name of a rule| parked
   waiting -->|resume| running
   waiting -->|pull request already merged| done
   waiting -->|cannot start| stuck
@@ -42,6 +43,7 @@ flowchart TD
   stuck -->|restart of run, unless held| waiting
   stuck -->|queued again, pull request already merged| done
   stuck -->|cleanup| removed
+  parked -->|cleanup| removed
   done -->|cleanup| removed
 
   linear -.->|planned SCA-295: auto-pull| queued
@@ -58,7 +60,7 @@ flowchart TD
   findings_gate -.->|planned SCA-297: all addressed, CI green| ready_to_merge
   fix_round -.->|planned SCA-302: new CI run and review| in_review
   fix_round -.->|planned SCA-302: replies only, same head| findings_gate
-  fix_round -.->|planned SCA-302: review and CI cap reached| parked
+  fix_round -.->|planned SCA-302: review and CI cap reached, escalate| parked
   ready_to_merge -.->|planned SCA-296: merge detected| merged
   merged -.->|planned SCA-306: automatic cleanup| removed
   running -.->|planned SCA-307: model usage| costs
@@ -69,8 +71,12 @@ flowchart TD
 
 - **Stall watchdog.** It stops a session whose output has not grown for `STALL_TIMEOUT` seconds. The ticket then
   resumes, up to `MAX_RESUMES` times, and after that it is `stuck`.
-- **Hold and blockers.** Neither is a status. They only stop the engine from starting or resuming a ticket, until
-  `release` or until the blocker is `done` or merged. A running session continues.
+- **Park.** A `parked` ticket has one of these reasons: `review-cap`, `size-limit`, `nit-hold`, `awaiting-human` or
+  `blocked-by:<ticket>`. The engine reads it from the session's result before it considers a resume. The queue, a
+  resume and a restart of `run` all leave the ticket alone. Only `cleanup` ends the status.
+- **Hold and blockers.** Neither is a status, and a `Blocked by:` line in the ticket does not park it. They
+  only stop the engine from starting or resuming a ticket, until `release` or until the blocker is `done` or merged. A
+  running session continues.
 - **Local gate.** The engine puts `GATES` in the prompt, and the session runs it. The engine does not check it.
 - **Push.** The session pushes the ticket branch to the branch of the same name on `origin`. A git hook refuses a
   push to the base branch or the default branch.

@@ -56,6 +56,7 @@ queued removed
 running done
 running waiting
 running stuck
+running parked
 waiting running
 waiting done
 waiting stuck
@@ -64,6 +65,7 @@ stuck running
 stuck waiting
 stuck done
 stuck removed
+parked removed
 done removed
 "
 
@@ -100,6 +102,20 @@ mark_stuck() { # <ticket> <reason>
   if [ -n "$NOTIFY_CMD" ]; then
     nohup "$NOTIFY_CMD" stuck "$1" "$2" < /dev/null >> "$DISPATCH_HOME/dispatch.log" 2>&1 3<&- &
   fi
+}
+rule_block() { # <result>; prints the reason to park the ticket, or nothing if no rule blocks it
+  local result ticket rule='review-cap|size-limit|nit-hold|awaiting-human|blocked-by:[[:space:]]*([a-z0-9]+-[0-9]+)'
+  result="$(printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+  # A reason must end as a word does, so that "size-limit.txt" is not one.
+  rule="^(parked|stuck)[[:space:]:.]+($rule)[.]?([[:space:],;:]|\$)"
+  if [[ "$result" =~ $rule ]]; then
+    ticket="${BASH_REMATCH[3]}"
+    if [ -z "$ticket" ]; then echo "${BASH_REMATCH[2]}"; return; fi
+    ticket="$(norm_ticket "$ticket")"
+    if [ -n "$ticket" ]; then echo "blocked-by:$ticket"; return; fi
+  fi
+  # A rule that the engine cannot name still blocks the next attempt.
+  if [[ "$result" =~ ^parked([^a-z0-9]|$) ]]; then echo awaiting-human; fi
 }
 process_matches() { # <pid> <text>; checks the command line because the OS reuses pids
   [ -n "$1" ] || return 1
@@ -161,8 +177,13 @@ open_blocker() { # <ticket>; prints the first blocker that is neither done nor m
     if [ "$(sget "$b" status)" != "done" ] && ! is_merged "$b"; then echo "$b"; break; fi
   done
 }
-start_ticket() { # <ticket>; 0 launched or finished, 1 this ticket must wait, 2 no ticket can start now
+start_ticket() { # <ticket>; 0 launched, finished or refused, 1 this ticket must wait, 2 no ticket can start now
   local t="$1" blocker
+  # Every launch, retry and resume comes through here.
+  if [ "$(sget "$t" status)" = parked ]; then
+    log "$t: not launched, because it is parked: $(sget "$t" reason)"
+    return 0
+  fi
   [ "$(running_count)" -lt "$MAX_JOBS" ] || return 2
   [ ! -e "$STATE/$t.held" ] || return 1
   blocker="$(open_blocker "$t")"
@@ -303,7 +324,16 @@ commits and uncommitted changes, do not repeat finished work, and never open a s
 
 This is a headless session: the process exits when your turn ends. End your final message with one line, exactly one of:
 DISPATCH_RESULT: ready <pr-number> <full-head-sha>
+DISPATCH_RESULT: parked <rule>
 DISPATCH_RESULT: stuck <short reason>
+
+Use parked if a rule stops you and another attempt would fail the same way. <rule> is exactly one of:
+- review-cap: the ticket has used all the reviews or review rounds that it may have
+- size-limit: the change is larger than the project allows
+- nit-hold: only minor review findings are left, and the project does not let you go on
+- awaiting-human: a person must decide or do something first
+- blocked-by:<ticket>: another ticket must be finished first
+Use stuck for every other problem.
 END
 }
 launch() { # <ticket>
@@ -336,7 +366,7 @@ launch() { # <ticket>
   log "$t: launched attempt $n, pid $!, $flag $session"
 }
 finish_job() { # <ticket> [why the engine stopped it]
-  local t="$1" file code result session why n
+  local t="$1" file code result session block why n
   file="$(sget "$t" log)"
   code="$(cat "$STATE/$t.exit" 2>/dev/null)"
   result="$(jq -rR 'fromjson? | objects | select(.type == "result") | .result // empty' "$file" 2>/dev/null |
@@ -352,9 +382,15 @@ finish_job() { # <ticket> [why the engine stopped it]
   fi
   sset "$t" exit_code "${code:-unknown}"
   sset "$t" result "$result"
+  block="$(rule_block "$result")"
   if [ "${code:-0}" = 0 ] && [[ "$result" =~ ^ready\ [0-9]+\ [0-9a-f]{40}$ ]]; then
     set_status "$t" "done"
     log "$t: done: $result"
+  elif [ -n "$block" ]; then
+    # Another attempt would fail the same way, so this uses no resume.
+    sset "$t" reason "$block"
+    set_status "$t" parked
+    log "$t: parked: $block; the session reported: $result"
   elif [ "${result#stuck }" != "$result" ]; then
     mark_stuck "$t" "${result#stuck }"
   else

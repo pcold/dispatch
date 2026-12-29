@@ -49,6 +49,7 @@ or on `origin`, the ticket continues from it.
 | `running` | The session has started and its result has not been collected. |
 | `waiting` | The session ended without a result. It resumes when a slot is free. |
 | `done` | The session reported a ready pull request, or the pull request is already merged. The engine does not check the session's claim yet. |
+| `parked` | A rule blocks the ticket, so another attempt would fail the same way. The engine does not start it again. `status` shows the reason. |
 | `stuck` | The ticket could not start, the session reported a problem, or it has no resumes left. `status` shows the reason. |
 
 [docs/workflow.md](docs/workflow.md) has a diagram of every status change, and of the planned ones.
@@ -75,6 +76,7 @@ replaces `pre-push` in a session turns the refusal off for that ticket until its
 
 ## Resume and retry
 
+- A session that reports a rule block is not resumed or retried. See [Parked tickets](#parked-tickets).
 - A session that exits or crashes without a result is resumed in the same worktree, up to `MAX_RESUMES` times.
   After that the ticket is `stuck`.
 - A session whose output has not grown for `STALL_TIMEOUT` seconds is stopped and resumed in the same way. Time
@@ -88,10 +90,36 @@ replaces `pre-push` in a session turns the refusal off for that ticket until its
 - When a ticket becomes `stuck`, the engine runs `NOTIFY_CMD stuck <ticket> <reason>`. The reason can contain
   text from the session, so treat it as untrusted.
 
-A ticket that is `running`, `waiting` or `done` is not launched again from the queue. `cleanup` removes its
+A ticket that is `running`, `waiting`, `parked` or `done` is not launched again from the queue. `cleanup` removes its
 worktree and its state, so you can queue it again. It refuses to remove a `running` ticket or a worktree
 with uncommitted files, and it keeps a local branch that has unpushed commits.
 A hold stays after `cleanup`, so `release` the ticket before you queue it again.
+
+## Parked tickets
+
+A session that a rule stops ends with `DISPATCH_RESULT: parked <reason>`. The ticket is then `parked`, and `reason` in
+its state file is exactly one of these:
+
+| Reason | Meaning |
+| --- | --- |
+| `review-cap` | The ticket has used all the reviews or review rounds that it may have. |
+| `size-limit` | The change is larger than the project allows. |
+| `nit-hold` | Only minor review findings are left, and the project does not let the session go on. |
+| `awaiting-human` | A person must decide or do something first. |
+| `blocked-by:ABC-10` | Another ticket must be finished first. |
+
+- The engine does not check these rules. It tells the session about the reasons, and your prompt says when they apply.
+- `DISPATCH_RESULT: stuck <reason>` also parks the ticket if the text after `stuck` starts with one of these reasons,
+  and a space, `,`, `;`, `:` or the end of the line follows, with or without one `.` before it. With any other text, for
+  example `size-limit.txt is missing`, the ticket is `stuck`.
+- After `parked`, any other text counts as `awaiting-human`. `result` in the state file keeps what the session reported.
+- `blocked-by:` needs the full ID of a ticket of `LINEAR_TEAM`. Without one, it counts as other text.
+- The queue, a resume and a restart of `run` all refuse a parked ticket, also after its blocker is `done`. A queue line
+  for it is dropped, and `dispatch.log` says why.
+- Parking does not run `NOTIFY_CMD`.
+- To start the ticket again after you remove the cause, commit or discard the uncommitted files in its worktree, run
+  `cleanup` and add the ticket to the queue. It continues from its branch if that has unpushed commits or is on
+  `origin`.
 
 ## Config
 

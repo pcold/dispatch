@@ -292,6 +292,7 @@ test_model_and_prompt() {
   has "$STUB/calls/ABC-1/stdin" 'Do ABC-1 on dispatch/abc-1-fix-the-thing-1. Gate: make a && make "b|c" \1'
   has "$STUB/calls/ABC-1/stdin" "Fix: the Thing #1"
   has "$STUB/calls/ABC-1/stdin" "DISPATCH_RESULT: ready <pr-number>"
+  has "$STUB/calls/ABC-1/stdin" "DISPATCH_RESULT: parked <rule>"
   finish 1
   config MODEL=other-model
   queue 2
@@ -503,6 +504,86 @@ test_session_survives_an_attempt_that_fails_early() {
   dispatch once; eventually started 5
   has "$STUB/calls/ABC-1/args" --session-id
   [ "$(state 1 session)" != "$session" ] || fail "reused a session that Claude no longer has"
+}
+parks() { # <reason> <final message> [exit code]; the ticket parks, and nothing launches it again
+  local loop
+  queue 1
+  dispatch once; eventually started 1
+  finish 1 "${3:-0}" "$2"; dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "parked $1"
+  has <(dispatch status) "ABC-1 parked"
+  dispatch once; dispatch once
+  start_loop; sleep 1.2; stop_loop
+  echo 1 >> "$T/d/queue.txt"
+  dispatch once
+  has "$T/d/dispatch.log" "ABC-1: not launched, because it is parked: $1"
+  eq "$(cat "$T/d/queue.txt")" ""
+  started 1 || fail "launched a parked ticket"
+  [ ! -e "$T/notified" ] || fail "notified for a parked ticket"
+  eq "$(state 1 status) $(state 1 reason) $(state 1 attempt) $(state 1 resumes)" "parked $1 1 "
+}
+test_review_cap_parks() { parks review-cap "DISPATCH_RESULT: parked review-cap"; }
+test_size_limit_parks() { parks size-limit "DISPATCH_RESULT: parked size-limit"; }
+test_nit_hold_parks() { parks nit-hold "DISPATCH_RESULT: parked nit-hold"; }
+test_awaiting_human_parks() { parks awaiting-human "DISPATCH_RESULT: parked awaiting-human" 1; }
+test_blocked_by_parks() {
+  # The blocker is merged, and still only cleanup ends the status.
+  echo '[{"headRefName":"other","body":"Closes ABC-9"}]' > "$STUB/merged.json"
+  parks blocked-by:ABC-9 "DISPATCH_RESULT: parked blocked-by:ABC-9"
+}
+test_block_is_classified() {
+  local n
+  config MAX_JOBS=5
+  queue 1 2 3 4 5
+  dispatch once; eventually started 5
+  finish 1 0 "DISPATCH_RESULT: stuck size-limit: 600 lines"
+  finish 2 0 "DISPATCH_RESULT: stuck blocked-by: abc-9, which is open"
+  finish 3 0 "DISPATCH_RESULT: parked blocked-by:XYZ-9"
+  finish 4 0 "DISPATCH_RESULT: parked for a reason of its own"
+  finish 5 0 "DISPATCH_RESULT: stuck size-limits.txt is missing"
+  dispatch once
+  eq "$(for n in 1 2 3 4; do echo "$(state "$n" status) $(state "$n" reason)"; done | tr '\n' ,)" \
+    "parked size-limit,parked blocked-by:ABC-9,parked awaiting-human,parked awaiting-human,"
+  eq "$(state 4 result)" "parked for a reason of its own"
+  eq "$(state 5 status) $(state 5 reason)" "stuck size-limits.txt is missing"
+}
+test_block_is_classified_despite_its_punctuation() {
+  config MAX_JOBS=5
+  queue 1 2 3 4 5
+  dispatch once; eventually started 5
+  finish 1 0 "DISPATCH_RESULT: Parked: review-cap."
+  finish 2 0 "DISPATCH_RESULT: parked: something else"
+  finish 3 0 "DISPATCH_RESULT: stuck size-limit.txt is missing"
+  finish 4 0 "DISPATCH_RESULT: stuck blocked-by: 3 failing tests"
+  finish 5 0 "DISPATCH_RESULT: stuck blocked-by: network outage"
+  dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
+  eq "$(state 2 status) $(state 2 reason)" "parked awaiting-human"
+  eq "$(state 3 status) $(state 3 reason)" "stuck size-limit.txt is missing"
+  eq "$(state 4 status) $(state 4 reason)" "stuck blocked-by: 3 failing tests"
+  eq "$(state 5 status) $(state 5 reason)" "stuck blocked-by: network outage"
+}
+test_stalls_are_resumed_until_a_rule_blocks() {
+  config STALL_TIMEOUT=100
+  queue 1
+  dispatch once; eventually started 1; eventually test -s "$(state 1 log)"
+  dispatch once; clock 1100; dispatch once; eventually started 2
+  eventually test -s "$(state 1 log)"
+  kill -9 "$(state 1 pid)"; eventually gone "$(state 1 pid)"
+  dispatch once; eventually started 3
+  eq "$(state 1 status) $(state 1 resumes)" "running 2"
+  finish 1 0 "DISPATCH_RESULT: parked review-cap"; dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
+}
+test_cleanup_ends_the_parked_status() {
+  queue 1
+  dispatch once; eventually started 1
+  git -C "$T/wt/abc-1" commit -q --allow-empty -m "local work"
+  finish 1 0 "DISPATCH_RESULT: parked size-limit"; dispatch once
+  dispatch cleanup 1 > "$T/out"
+  echo 1 >> "$T/d/queue.txt"
+  dispatch once; eventually started 2
+  eq "$(state 1 status) $(git -C "$T/wt/abc-1" log -1 --format=%s)" "running local work"
 }
 test_blocked_ticket_waits_for_every_blocker() {
   config MAX_JOBS=3
