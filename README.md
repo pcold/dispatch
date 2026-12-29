@@ -194,6 +194,10 @@ time until the skill is there. If `MODE` names a plugin, it only tries that one.
 includes the ticket worktrees, and not for the user's other projects. `dispatch.log` has the output. The sessions run
 with the plugin, so only enable plugins that you trust.
 
+The engine adds a marketplace only if its `source` is one of these, without other fields, because `claude` would change
+the settings file for others: `github` with `repo`, `git` with a `url` that ends in `.git`, or `directory` or `file` with
+an absolute `path`. The first two can also have a `ref`. Add any other marketplace yourself, once per machine.
+
 The default skill is in the `pstack` plugin of [cursor/plugins](https://github.com/cursor/plugins). This repository's
 [.claude/settings.json](.claude/settings.json) enables it and is an example for other projects. Without the plugin, set
 `MODE` to a skill of your own or to `""`.

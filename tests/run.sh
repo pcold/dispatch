@@ -439,6 +439,30 @@ test_mode_that_names_its_plugin_installs_only_that_one() {
   eventually started 1
   ! grep -F first@market "$STUB/plugin-calls" || fail "installed a plugin that cannot have the skill"
 }
+test_only_marketplaces_that_claude_keeps_as_they_are_are_added() {
+  mode_is_missing last@market
+  project_settings '{
+    "extraKnownMarketplaces": {
+      "relative": {"source": {"source": "directory", "path": "tools/market"}},
+      "extra": {"source": {"source": "github", "repo": "example-owner/extra", "path": "sub/marketplace.json"}},
+      "suffix": {"source": {"source": "git", "url": "https://example.com/suffix"}},
+      "directory": {"source": {"source": "directory", "path": "/example/directory"}},
+      "file": {"source": {"source": "file", "path": "/example/marketplace.json"}},
+      "market": {"source": {"source": "github", "repo": "example-owner/market", "ref": "v1"}}
+    },
+    "enabledPlugins": {
+      "a@relative": true, "a@extra": true, "a@suffix": true, "a@directory": true, "a@file": true, "last@market": true
+    }
+  }'
+  queue 1
+  dispatch once || fail "did not start"
+  eventually started 1
+  eq "$(sed -n 's/.* marketplace add //p' "$STUB/plugin-calls")" "/example/directory --scope project
+/example/marketplace.json --scope project
+example-owner/market#v1 --scope project"
+  eq "$(grep -c ' install ' "$STUB/plugin-calls")" 6
+  has "$T/d/dispatch.log" "not adding the marketplace of a@relative"
+}
 test_missing_mode_that_no_plugin_has_stops_the_engine() {
   mode_is_missing unlisted@market
   queue 1

@@ -543,13 +543,19 @@ has_mode() { # whether claude has the skill of MODE; stops the engine if claude 
 mode_plugins() { # prints "plugin@marketplace<tab>source" for each enabled plugin of the project that can have the skill of MODE
   local settings="$REPO_DIR/.claude/settings.json"
   [ -f "$settings" ] || return 0
-  # Without the ref of the source, claude would change the settings file.
+  # The source is empty unless "marketplace add" can take all of it as its one argument. Otherwise claude would rewrite
+  # the settings file, or take a relative path for a GitHub repository.
   jq -r --arg mode "${MODE#/}" '
+    def argument:
+      (.ref // "" | if . == "" then . else "#" + . end) as $ref | del(.ref)
+      | if . == {source: "github", repo} then .repo + $ref
+        elif . == {source: "git", url} and (.url | endswith(".git")) then .url + $ref
+        elif $ref == "" and (. == {source: "directory", path} or . == {source: "file", path})
+          and (.path | startswith("/")) then .path
+        else "" end;
     .extraKnownMarketplaces as $markets | .enabledPlugins // {} | to_entries[] | select(.value) | .key
     | split("@") as [$plugin, $market] | select(($mode | contains(":") | not) or ($mode | startswith($plugin + ":")))
-    | ($markets[$market // ""].source // {}) as $source
-    | [., ($source.repo // $source.url // $source.path // "") + ($source.ref // "" | if . == "" then . else "#" + . end)]
-    | @tsv' "$settings" 2>> "$DISPATCH_HOME/dispatch.log"
+    | [., ($markets[$market // ""].source // {} | argument)] | @tsv' "$settings" 2>> "$DISPATCH_HOME/dispatch.log"
 }
 check_mode() { # stops the engine if claude does not have the skill of MODE; a session would only ignore the command
   local plugin source
@@ -558,7 +564,11 @@ check_mode() { # stops the engine if claude does not have the skill of MODE; a s
   # worktrees too, and changes nothing for the other projects of the user.
   while IFS=$'\t' read -r plugin source; do
     log "MODE $MODE is missing: installing plugin $plugin"
-    [ -z "$source" ] || repo_claude 300 plugin marketplace add "$source" --scope project < /dev/null
+    if [ -n "$source" ]; then
+      repo_claude 300 plugin marketplace add "$source" --scope project < /dev/null
+    else
+      log "not adding the marketplace of $plugin: the settings have no source for it that the engine can add"
+    fi
     repo_claude 300 plugin install "$plugin" --scope project < /dev/null
     if has_mode; then return 0; fi
   done < <(mode_plugins) >> "$DISPATCH_HOME/dispatch.log"
