@@ -49,3 +49,18 @@ jobs:
       contents: write
       pull-requests: write
     uses: pcold/actions/.github/workflows/resolve-stale-threads.yml@main
+
+  mark-ready:
+    needs: [review, resolve-threads]
+    # Must also run when the review was skipped, because an earlier one may cover the head.
+    if: ${{ !cancelled() }}
+    permissions:
+      # GitHub requires it to mark a draft ready. This job never runs the agent.
+      contents: write
+      pull-requests: write
+      checks: read
+      statuses: read
+    uses: pcold/actions/.github/workflows/mark-ready.yml@main
+    with:
+      # The checks that the ruleset of main requires.
+      required-checks: test
