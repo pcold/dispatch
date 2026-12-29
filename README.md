@@ -322,18 +322,18 @@ A review and a fix within one session is no fix round of the engine. `CI_CAP` li
 ### Local reviews
 
 A session can review its commits before it pushes them, with `"$DISPATCH_ENGINE/local-review.sh"`. This starts a Claude
-session on Opus that reviews the diff to `origin/<BASE_BRANCH>` with the rules in `REVIEW_CONTRACT`. That
-session may only read, unless your Claude settings allow more. The engine tells sessions to use nothing else for this, and
-your prompt says whether they must review. The script enforces these limits:
+session on Opus that reviews the diff to `origin/<BASE_BRANCH>` with the rules in `REVIEW_CONTRACT`. That session may
+only read, unless your Claude settings allow more. The engine tells sessions to use nothing else for this, and your
+prompt says whether they must review. The script enforces these limits:
 
 - The first review before each push always runs.
 - A second one before the same push runs only if the first found something that blocks, and the diff has changed since.
   `FINDING_LABELS` says what blocks, but a `NIT` never counts here, even if it is in the list.
 - A third one before the same push never runs.
-- `local-review.sh interrogate` runs the skill `/interrogate`, a review by several models. It counts as one review. It runs
-  only if the diff changes a file that matches `HIGH_RISK_PATHS`, and it has the `PERMISSION_MODE` of the session. The
-  skill is in the same `pstack` plugin as the default [mode](#mode). The engine does not check that it is installed, and
-  without it you can get a review by only one model.
+- `local-review.sh interrogate` runs the skill `/interrogate`, a review by several models. It counts as one review. It
+  runs only if the diff changes a file that matches `HIGH_RISK_PATHS`, and it has the `PERMISSION_MODE` of the session.
+  The skill is in the same `pstack` plugin as the default [mode](#mode). The engine does not check that it is installed,
+  and without it you can get a review by only one model.
 
 `dispatch.log` has each review and each refusal with its reason. A review that fails, reports no result, or takes longer
 than 25 minutes does not count. Uncommitted changes to tracked files stop a review before it starts. The script cannot

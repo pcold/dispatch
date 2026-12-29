@@ -2057,9 +2057,10 @@ test_second_local_review_needs_a_blocking_finding_and_a_changed_diff() {
   eq "$(reviews)" 2
 }
 test_third_local_review_is_refused_after_two_that_block() {
-  config "HIGH_RISK_PATHS=a.sh"
+  config "HIGH_RISK_PATHS='x/**
+a.sh'"
   review_session
-  finds DEFECT blocking; local_review 0
+  finds DEFECT blocking; local_review 0 interrogate
   change a.sh; local_review 0
   change a.sh
   refused_review "there were two before this push already"
