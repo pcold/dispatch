@@ -3,6 +3,7 @@
 /tickets/
 /state/
 /logs/
+/push-guard/
 /worktrees/
 *.log
 *.pid

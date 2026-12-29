@@ -7,7 +7,7 @@ The engine contains no project settings. Each project keeps a config file and a 
 
 ## Requirements
 
-- bash 3.2 or later (macOS or Linux), `git`, `jq`, `perl`, and `gh` logged in to the project's repository.
+- bash 3.2 or later (macOS or Linux), `git` 2.31 or later, `jq`, `perl`, and `gh` logged in to the project's repository.
 - `claude` logged in with a Claude subscription. The engine removes `ANTHROPIC_API_KEY` and the other
   API and cloud billing variables before it starts a session. It cannot see an `apiKeyHelper` or an `env`
   block in Claude settings files, so do not set API credentials there.
@@ -54,6 +54,19 @@ or on `origin`, the ticket continues from it.
 
 `hold` works in every status. A running session continues, but the engine does not start or resume the ticket
 until `release`.
+
+## Pushes
+
+The engine sets the upstream of each ticket branch to the branch of the same name on `origin`, so a plain `git push`
+does not depend on the git config of the machine.
+
+In a session, a git hook refuses every push to `BASE_BRANCH` or to the default branch of the remote, and prints
+`dispatch: refused to push to <branch>`. This also applies to the clone in `REPO_DIR` and its other worktrees, but only
+in the session. Other repositories, such as test fixtures, are not affected. The project's own git hooks still run.
+A session without the hook does not start, and its attempt ends with exit code 98.
+
+The hook prevents mistakes. `git push --no-verify` skips it, so protect the branch on GitHub too. The hook works through
+`core.hooksPath`, so install the project's git hooks in the clone and not in a session.
 
 ## Resume and retry
 
@@ -114,6 +127,7 @@ session's job ends for any reason, `build-lock.sh` stops the command and release
   worktree, branch, session, began, exit_code and result. `state/ABC-12.exit` is an exit code that the loop has not
   collected yet. `state/ABC-12.held` marks a held ticket.
 - `logs/ABC-12-<attempt>.*` has the prompt, stream-json output and stderr of each session.
+- `push-guard/` has the git hooks and the git config for the sessions. Each launch restores the hooks.
 - `dispatch.log` has launches, results and errors. Each start logs the checksum of `dispatch.sh`.
 
 ## Tests
