@@ -2093,9 +2093,10 @@ test_config_of_checks_and_webhook_is_validated() {
 # ---------- rules against recurring findings ----------
 found() { # <severity> <category> <pr...>; the engine has logged such a finding in each of these pull requests
   local pr
+  touch "$T/d/findings.jsonl"
   for pr in "${@:3}"; do
     printf '{"ticket":"ABC-9","pr":%s,"severity":"%s","category":"%s","at":"a.sh:5","url":"https://r/old%s"}\n' "$pr" "$1" "$2" \
-      "$(cat "$T/d/findings.jsonl" 2>/dev/null | wc -l | tr -d ' ')" >> "$T/d/findings.jsonl"
+      "$(wc -l < "$T/d/findings.jsonl" | tr -d ' ')" >> "$T/d/findings.jsonl"
   done
 }
 filed() { # <title...>; one pass has left exactly these tickets in Linear since the start
@@ -2126,6 +2127,14 @@ formatter, test or harness rule"
 - DEFECT in [PR #7](https://github.com/example-owner/example-repo/pull/7): https://r/0"
   eq "$(jq -r .description "$STUB/created")" "$(tail -n +3 "$ticket")"
   ! grep -rqF lin_secret "$T/d" "$STUB/curl-args" || fail "the key was logged or passed as an argument"
+}
+test_rule_ticket_links_the_latest_findings() {
+  linear_on
+  # shellcheck disable=SC2046 # one word for each pull request
+  found DEFECT naming $(seq 1 21)
+  filed naming
+  eq "$(grep -c '^- ' "$T/d/tickets/ABC-101.md") $(grep '^- ' "$T/d/tickets/ABC-101.md" | sed 's/.*: //' | sed -n '1p;$p' | tr '\n' ' ')" \
+    "20 https://r/old1 https://r/old20 "
 }
 test_each_severity_has_its_own_threshold() {
   linear_on
@@ -2201,7 +2210,7 @@ test_lost_answer_of_linear_does_not_file_twice() {
   rm "${STUB:?}/linear-down"; filed # not in every pass
   an_hour_later
   touch "$STUB/read-only"; filed
-  has "$T/d/dispatch.log" "rules: could not file a ticket for the category naming; next try in an hour"
+  has "$T/d/dispatch.log" "rules: could not file a ticket for the category naming, because Linear says \"Invalid scope: write required\"; next try in an hour"
   rm "${STUB:?}/read-only"; an_hour_later
   touch "$STUB/answer-lost"; filed naming
   eq "$(cat "$T/d/queue.txt" 2>/dev/null)" ""

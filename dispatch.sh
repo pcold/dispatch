@@ -626,11 +626,12 @@ save_rule() { # <category> <lines> <issue> <ticket> <tried>; see file_rule
 file_rule() { # <category>; files a ticket if its findings recur, unless an earlier one is open or was declined
   # The record of a category has the number of lines of findings.jsonl that do not count any more, the id of the Linear
   # issue, its ticket, and the time of a request that has not succeeded. "-" stands for none.
-  local lines=0 issue=- ticket=- tried=0 total now new text="" team="" found="" type="" log="$DISPATCH_HOME/findings.jsonl"
+  local lines=0 issue=- ticket=- tried=0 total now new text="" team="" found="" type="" answer why=""
+  local file="$DISPATCH_HOME/findings.jsonl"
   [ ! -s "$RULES/$1" ] || read -r lines issue ticket tried < "$RULES/$1"
-  total="$(wc -l < "$log" | tr -d ' ')" now="$(date +%s)"
-  [ "$lines" -le "$total" ] || lines=0 # somebody has shortened the log
-  new="$(tail -n "+$((lines + 1))" "$log" | jq -cR --arg category "$1" 'fromjson? | select(.category == $category)')"
+  total="$(wc -l < "$file" | tr -d ' ')" now="$(date +%s)"
+  [ "$lines" -le "$total" ] || lines=0 # somebody has shortened the file
+  new="$(tail -n "+$((lines + 1))" "$file" | jq -cR --arg category "$1" 'fromjson? | select(.category == $category)')"
   [ -n "$new" ] || return 0
   if [ "$ticket" = - ]; then
     text="$(printf '%s' "$new" | rule_ticket "$1")"
@@ -658,14 +659,15 @@ file_rule() { # <category>; files a ticket if its findings recur, unless an earl
   esac
   if [ -z "$found" ]; then
     # shellcheck disable=SC2016
-    found="$(linear "$(jq -cn --arg id "$issue" --arg team "$team" --arg text "$text" '{
+    answer="$(linear "$(jq -cn --arg id "$issue" --arg team "$team" --arg text "$text" '{
       variables: {input: ($text | split("\n") | {id: $id, teamId: $team, priority: 1, title: .[0], description: (.[2:] | join("\n"))})},
-      query: "mutation($input: IssueCreateInput!) { issueCreate(input: $input) { issue { identifier } } }"}')" |
-      jq -r '.data.issueCreate.issue.identifier // empty' 2>/dev/null)"
+      query: "mutation($input: IssueCreateInput!) { issueCreate(input: $input) { issue { identifier } } }"}')")"
+    found="$(printf '%s' "$answer" | jq -r '.data.issueCreate.issue.identifier // empty' 2>/dev/null)"
+    why="$(printf '%s' "$answer" | jq -r '.errors[0].message // empty | gsub("[[:cntrl:]]"; " ")' 2>/dev/null)"
   fi
   found="$(norm_ticket "$found")"
   if [ -z "$found" ] || ! printf '%s\n' "$text" > "$TICKETS/$found.md" || ! put_first "$found"; then
-    log "rules: could not file a ticket for the category $1; next try in an hour"
+    log "rules: could not file a ticket for the category $1${why:+, because Linear says \"$why\"}; next try in an hour"
     return 0
   fi
   save_rule "$1" "$total" "$issue" "$found" 0
