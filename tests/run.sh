@@ -1292,7 +1292,7 @@ test_loop_of_an_older_engine_does_not_start_a_session() {
 PASSED='{name: "test", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-01-01T00:00:00Z", checkSuite: {app: {slug: "github-actions"}, workflowRun: {event: "pull_request", workflow: {name: "CI"}}}}'
 pr() { # <jq filter>; the pull request of ABC-1, by default a draft that passes the ready check, with the filter applied
   jq -n --arg sha "$SHA" "{state: \"OPEN\", isDraft: true, headRefName: \"dispatch/abc-1-fix-the-thing-1\",
-    headRefOid: \$sha, oid: \$sha, mergeStateStatus: \"CLEAN\", threads: [true, true], checks: [$PASSED]} | $1" > "$STUB/pr.json"
+    headRefOid: \$sha, oid: \$sha, mergeStateStatus: \"CLEAN\", mergeable: \"MERGEABLE\", threads: [true, true], checks: [$PASSED]} | $1" > "$STUB/pr.json"
 }
 reported() { # ABC-1 has reported pull request 7 as ready, and nothing has checked it yet
   queue 1
@@ -1361,12 +1361,14 @@ test_ready_check_refuses() {
   not_ready '.checks += [{context: "deploy", state: "PENDING"}]' "checks are still running" ""
   not_ready '.total = 101' "more than 100 checks at the head, which the engine cannot read" ""
   not_ready '.mergeStateStatus = "BLOCKED"' "the merge state of PR #7 is BLOCKED" ""
-  not_ready '.mergeStateStatus = "DIRTY"' "PR #7 has merge conflicts" ""
+  not_ready '.mergeStateStatus = "DIRTY" | .mergeable = "CONFLICTING"' "PR #7 has merge conflicts" ""
   not_ready '.state = "CLOSED"' "PR #7 is CLOSED" ""
   # Nor may the engine touch the pull request of somebody else.
   not_ready '.headRefName = "other" | .checks = []' "PR #7 is not from the branch of the ticket" ""
   not_ready '.isCrossRepository = true | .state = "MERGED"' "PR #7 is not from the branch of the ticket" ""
-  checked '.mergeStateStatus = "DIRTY"' in_review "PR #7 has merge conflicts" ""
+  checked '.mergeStateStatus = "DIRTY" | .mergeable = "CONFLICTING"' in_review "PR #7 has merge conflicts" ""
+  # A conflict that GitHub finds later would not make it a draft again.
+  checked '.mergeStateStatus = "UNKNOWN" | .mergeable = "UNKNOWN"' in_review "GitHub has not checked PR #7 for merge conflicts yet" ""
   checked '.checks[0].conclusion = "FAILURE"' in_review "failed checks: test" ""
   checked ".isDraft = false | .checks += [$PASSED | $old | .conclusion = \"FAILURE\"]" ready_to_merge "PR #7 is ready to merge at $SHA" ""
   checked '.isDraft = false | .checks[0].conclusion = "FAILURE"' in_review "failed checks: test" "$back"

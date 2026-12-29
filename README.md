@@ -102,17 +102,18 @@ checks it. The check passes if all of this is true:
 - Each check in `REVIEW_CHECKS` succeeded at the head. Leave it unset if the repository has no AI review.
 - No review thread is unresolved.
 - `FINDINGS_GATE`, if it is set, exits with 0.
-- There is no merge conflict.
+- GitHub reports that there is no merge conflict.
 
 The engine then marks the draft ready. The next pass reads the pull request again. If it still passes, is not a draft
 and its merge state is `CLEAN`, the ticket becomes `ready_to_merge`. The merge state is not a condition for marking it
 ready, because branch protection can keep a draft `BLOCKED`.
 
 If the check fails, the engine makes the pull request a draft again, also after a person marked it ready. It does not
-do so while checks run, or because of the merge state. Before it queues or starts another session for a ticket, it
-makes the ticket's open pull request a draft too, and the session does not start until that succeeds. The repository
-must therefore support draft pull requests. `dispatch.log` has each change and each failed one, with the pull request,
-the direction, the reason and the SHA. A failed change is tried again in the next pass.
+do so while checks run, or because of the merge state. It also marks a draft ready again that a person made a draft,
+even if the ticket is held. To prevent that, leave a review thread unresolved. Before it queues or starts another
+session for a ticket, it makes the ticket's open pull request a draft too, and the session does not start until that
+succeeds. The repository must therefore support draft pull requests. `dispatch.log` has each change and each failed
+one, with the pull request, the direction, the reason and the SHA. A failed change is tried again in the next pass.
 
 The engine does not start a session for a pull request that fails the check. To do that, run `cleanup` and queue the
 ticket again. It also never accepts a head that the session did not report. It cannot read more than 100 check runs at

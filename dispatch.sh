@@ -334,7 +334,7 @@ pr_info() { # <pr>; one query, so that the head, its checks and the threads belo
   pages="$(gh api graphql --paginate -f owner="${GH_REPO%%/*}" -f repo="${GH_REPO#*/}" -F pr="$1" -f query='
     query($owner: String!, $repo: String!, $pr: Int!, $endCursor: String) {
       repository(owner: $owner, name: $repo) { pullRequest(number: $pr) {
-        state isDraft headRefName headRefOid isCrossRepository mergeStateStatus
+        state isDraft headRefName headRefOid isCrossRepository mergeStateStatus mergeable
         reviewThreads(first: 100, after: $endCursor) { nodes { isResolved } pageInfo { hasNextPage endCursor } }
         commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { totalCount nodes {
           ... on CheckRun { name status conclusion startedAt checkSuite { app { slug } workflowRun { event workflow { name } } } }
@@ -367,7 +367,7 @@ ready_check() { # <pr info> <sha>; prints "pass", "wait <why>", or "draft <why>"
     else "pass" end | gsub("[[:cntrl:]]"; " ")' 2>> "$DISPATCH_HOME/dispatch.log"
 }
 check_pr() { # <ticket>; its session reported a ready pull request
-  local t="$1" pr sha info state draft head merge branch verdict why
+  local t="$1" pr sha info state draft head merge conflict branch verdict why
   [[ "$(sget "$t" result)" =~ ^ready\ ([0-9]+)\ ([0-9a-f]{40})$ ]] || { check_branch "$t"; return 0; }
   pr="${BASH_REMATCH[1]}" sha="${BASH_REMATCH[2]}"
   info="$(pr_info "$pr")" || {
@@ -376,8 +376,8 @@ check_pr() { # <ticket>; its session reported a ready pull request
     return 0
   }
   [ "$(sget "$t" status)" != "done" ] || set_status "$t" in_review
-  read -r state draft head merge branch <<< "$(printf '%s' "$info" |
-    jq -r '"\(.state) \(.isDraft) \(.headRefOid) \(.mergeStateStatus) \(.headRefName)" + if .isCrossRepository then " of a fork" else "" end')"
+  read -r state draft head merge conflict branch <<< "$(printf '%s' "$info" |
+    jq -r '"\(.state) \(.isDraft) \(.headRefOid) \(.mergeStateStatus) \(.mergeable) \(.headRefName)" + if .isCrossRepository then " of a fork" else "" end')"
   if [ "$branch" != "$(sget "$t" branch)" ] || [ "$state" = CLOSED ]; then
     # Another pull request from the branch can be the one that is merged.
     check_branch "$t"
@@ -408,17 +408,18 @@ check_pr() { # <ticket>; its session reported a ready pull request
       esac
     fi
   fi
-  case "$verdict $draft $merge" in
+  case "$verdict $draft $merge $conflict" in
     "draft false "*) set_draft "$t" draft "$pr" "$head" "$why" ;; # if this fails, the next pass tries again
-    "pass "*" DIRTY") why="PR #$pr has merge conflicts" ;;
-    "pass true "*)
+    "pass "*" CONFLICTING") why="PR #$pr has merge conflicts" ;;
+    "pass true "*" MERGEABLE")
       # The next pass reads the pull request again, so a push during the change cannot count as ready.
       # A draft can stay BLOCKED until it is marked ready, so its merge state cannot be a condition here.
       if set_draft "$t" ready "$pr" "$head" "the ready check passed"; then
         why="PR #$pr is marked ready, not confirmed yet"
       else why="could not mark PR #$pr ready"; fi
       ;;
-    "pass false CLEAN")
+    "pass true "*) why="GitHub has not checked PR #$pr for merge conflicts yet" ;;
+    "pass false CLEAN "*)
       because "$t" "PR #$pr is ready to merge at $sha"
       queue_event ready "$t" "$pr" "$sha" "PR #$pr is ready to merge" "$pr-$sha"
       set_status "$t" ready_to_merge
