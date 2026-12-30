@@ -692,7 +692,10 @@ After a change to `PR_ACTIONS` in `dispatch.sh`, run `./update-docs.sh`. The tes
 
 The tests replace `claude`, `gh`, `curl` and the clock with stubs. At the end, a real GraphQL parser reads every
 request that the stubs got, and checks those to Linear against [tests/linear.graphql](tests/linear.graphql). The first
-run installs the parser from npm into `tests/node_modules`. CI runs the tests under the runner's bash and under bash 3.2.
+run installs the parser from npm into `tests/node_modules`.
+
+CI runs the tests in two parallel jobs, under the runner's bash and under bash 3.2. The check `test` passes only if both
+do. Each result has the time of the test, and the summary of each job lists the 10 slowest tests.
 
 A test starts a loop only with `start_loop`, which stops the loop and all its descendants when the test ends, fails or is
 interrupted. The run fails if a process with the temporary directory of the run in its command line is still alive after
