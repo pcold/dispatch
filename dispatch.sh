@@ -130,8 +130,8 @@ done,in_review,ready_to_merge merged * * merge PR #<pr> is merged
 done,in_review,ready_to_merge unreadable * * leave could not read PR #<pr>; see dispatch.log
 done,in_review,ready_to_merge other-branch * * wait PR #<pr> is not from the branch of the ticket
 done,in_review,ready_to_merge closed * * wait PR #<pr> is CLOSED
-done,in_review,ready_to_merge draft,ready other-head * draft the head is <detail>, not the reported <sha>
-done,in_review,ready_to_merge draft,ready unreviewed * draft the local review has not passed at <sha>
+done,in_review,ready_to_merge draft,ready other-head-running * draft the head is <detail>, not the reported <sha>, and its checks have not ended
+done,in_review,ready_to_merge draft,ready unreviewed-running * draft the local review has not passed at <sha>
 done,in_review,ready_to_merge draft,ready unlisted * wait GitHub does not list the checks of the head yet
 done,in_review,ready_to_merge draft,ready too-many * wait more than 100 checks at the head, which the engine cannot read
 done,in_review,ready_to_merge draft,ready running * wait checks are still running
@@ -140,7 +140,10 @@ done,in_review,ready_to_merge draft,ready * */CONFLICTING/capped park PR #<pr> h
 done,in_review,ready_to_merge draft,ready blocked * round unaddressed review findings: <detail>
 done,in_review,ready_to_merge draft,ready still-blocked * park the review verdict is BLOCK after a fix round at this head: <detail>
 done,in_review,ready_to_merge draft,ready capped * park no fix round is left under <detail>
-done,in_review,ready_to_merge draft,ready * */CONFLICTING/again draft PR #<pr> still has merge conflicts after a conflict round at this head
+done,in_review,ready_to_merge draft,ready still-other-head * park the head is still <detail>, not the reported <sha>, after a round at this head
+done,in_review,ready_to_merge draft,ready * */CONFLICTING/again park PR #<pr> still has merge conflicts after a conflict round at this head
+done,in_review,ready_to_merge draft,ready other-head * round the head is <detail>, not the reported <sha>
+done,in_review,ready_to_merge draft,ready unreviewed * draft the local review has not passed at <sha>
 done,in_review,ready_to_merge draft,ready no-checks * draft no check has run at the head
 done,in_review,ready_to_merge draft,ready unaddressed * round unaddressed review findings: <detail>
 done,in_review,ready_to_merge draft,ready still-unaddressed * draft review findings are still open after a fix round at this head: <detail>
@@ -185,6 +188,8 @@ check_transition() { # <ticket> <new status>; only logs, because losing a status
 }
 set_status() { # <ticket> <status>
   check_transition "$1" "$2"
+  # The time of the last change. A ticket of an older engine has none yet.
+  if [ "$(sget "$1" status)" != "$2" ] || [ -z "$(sget "$1" since)" ]; then sset "$1" since "$(date +%s)"; fi
   sset "$1" status "$2"
 }
 tickets_with_state() {
@@ -574,7 +579,8 @@ pr_info() { # <pr>; one query, so that the head, its checks, the threads and the
     }' < /dev/null 2>> "$DISPATCH_HOME/dispatch.log")" || return 1
   printf '%s' "$pages" | findings_gate 2>> "$DISPATCH_HOME/dispatch.log"
 }
-# Reads the pages of pr_info. Prints the pull request with these fields instead of its threads and comments:
+# Reads the pages of pr_info. Prints the pull request, always CONFLICTING if it is DIRTY, with these fields instead of its
+# threads and comments:
 #   open      number of unresolved threads that are not findings of the AI review, or in which somebody else has the last word
 #   blocked   true if the verdict of the review at the head is BLOCK
 #   findings  the findings that block and are not addressed, as "DEFECT at a.sh:5", and that verdict
@@ -616,6 +622,7 @@ findings_gate() {
     [$summary[].line | . as $line | $labels[] | . as $severity | $line | select(startswith("- \($severity): ")) | ltrimstr("- \($severity): ") |
       tonumber? | select(. > 0)] as $counts |
     $pr | del(.reviewThreads, .comments, .fixes) + {
+      mergeable: (if .mergeStateStatus == "DIRTY" then "CONFLICTING" else .mergeable end),
       open: ([$threads[] | select((.isResolved | not) and ([.first.nodes[0] | finding] == []))] + [$inline[] | select(.minor and .other)] | length),
       blocked: ($blocked != []),
       findings: ([$all[] | select(.blocks and (.addressed | not)) | "\(.severity) at \(.at)"] + [$blocked[] | "verdict BLOCK at \(.at)"]),
@@ -650,7 +657,16 @@ close_nits() { # <ticket> <pr> <pr info>; a NIT that no session closed must not 
     else log "$1: could not close a NIT of PR #$2; will retry"; fi
   done <<< "$(printf '%s' "$3" | jq -r '.nits[] | "\(.thread) \(.answered)"')"
 }
-merge_task() { # the first item of a conflict round
+moved_task() { # <ticket> <reported sha> <head>; the first item of a round if the head is not the reported one
+  cat << END
+- The head of the pull request is $3, not $2, which the last session reported.
+  - Run "git fetch origin" and "git merge origin/$(sget "$1" branch)", so that your branch has every commit of the pull
+    request. Never rebase, never force-push, and keep what somebody else pushed.
+  - Push only if your branch then has commits that the pull request needs, or if another item or a failed check needs a fix.
+  - Report the full SHA that is the head of the pull request at the end, also if you did not push.
+END
+}
+merge_task() { # the first item of a conflict round, after moved_task
   cat << END
 - The pull request has merge conflicts with $BASE_BRANCH. If GitHub reports none any more, skip this item. Otherwise:
   - Do not wait for checks first. None is running, and CI may not start while there is a conflict.
@@ -661,12 +677,12 @@ merge_task() { # the first item of a conflict round
   - Wait for the checks at the new head. Ask for a new review only if the last verdict was not carried to that head.
 END
 }
-start_round() { # <ticket> <round|conflict> <sha> <pr info> <reason>; queues one session for a conflict and all open findings
+start_round() { # <ticket> <round|conflict> <head> <pr info> <reason> <reported sha>; queues one session for all that is open
   local n name="fix round"
   [ "$2" = round ] || name="conflict round"
   read -r n _ <<< "$(sget "$1" "$2")"
   n="$((${n:-0} + 1))"
-  { [ "$2" = round ] || merge_task; printf '%s' "$4" | jq -r '.round[]'; } > "$STATE/$1.round" ||
+  { [ "$3" = "$6" ] || moved_task "$1" "$6" "$3"; [ "$2" = round ] || merge_task; printf '%s' "$4" | jq -r '.round[]'; } > "$STATE/$1.round" ||
     { log "$1: could not save the findings; will retry"; return 1; }
   sset "$1" resumes 0
   because "$1" "$name $n: $5"
@@ -694,7 +710,9 @@ ready_check() { # <pr info> <sha>; prints a value of the check column of PR_ACTI
     [$last[] | select(.result != "SUCCESS" and .result != "NEUTRAL") | .name] as $failed |
     [$reviews | split("\n")[] | select(. != "") | . as $review |
       select(any($last[]; .name == $review and .result == "SUCCESS") | not)] as $missing |
-    if .headRefOid != $sha then "other-head \(.headRefOid)"
+    # Until its checks have ended, a round would not know their result.
+    if .headRefOid != $sha then "other-head\(if $commit.oid != .headRefOid or any($runs[]; .result == "PENDING" or
+      .result == "EXPECTED") then "-running" else "" end) \(.headRefOid)"
     elif $commit.oid != $sha then "unlisted"
     elif $all.totalCount > ($runs | length) then "too-many"
     elif any($runs[]; .result == "PENDING" or .result == "EXPECTED") then "running"
@@ -709,12 +727,15 @@ ready_check() { # <pr info> <sha>; prints a value of the check column of PR_ACTI
     elif .lost then "lost-findings"
     else "pass" end | gsub("[[:cntrl:]]"; " ")' 2>> "$DISPATCH_HOME/dispatch.log"
 }
-had_round() { # <ticket> <sha>; changes check, merge and detail of the caller if the head has had its round or a cap allows none
+had_round() { # <ticket> <head>; changes check, merge and detail of the caller if the head has had its round or a cap allows none
   local cap
-  case "$check" in unaddressed | blocked)
+  case "$check" in unaddressed | blocked | other-head)
     cap="$(cap_reached "$1" round)"
     if [[ "$(sget "$1" round)" = *" $2" ]]; then check="still-$check"
-    elif [ -n "$cap" ]; then check=capped detail="$cap: $detail"; fi
+    elif [ -n "$cap" ]; then
+      [ "$check" != other-head ] || detail="the head is $detail, not the reported one"
+      check=capped detail="$cap: $detail"
+    fi
     ;;
   esac
   [[ "$merge" = */CONFLICTING ]] || return 0
@@ -723,7 +744,7 @@ had_round() { # <ticket> <sha>; changes check, merge and detail of the caller if
   if [[ "$(sget "$1" conflict)" = *" $2" ]]; then merge="$merge/again"
   elif [ -n "$cap" ]; then
     merge="$merge/capped"
-    [ "$check" = other-head ] || detail="$cap" # the row for another head comes first, and names that head
+    [ "$check" = other-head-running ] || detail="$cap" # that row comes first, and names the other head
   fi
 }
 refuse_ready() { # <ticket> <pr>; true if the verdict at the head is BLOCK. Queues a round, or sets block and detail to park the ticket
@@ -743,7 +764,7 @@ refuse_ready() { # <ticket> <pr>; true if the verdict at the head is BLOCK. Queu
   if [ "$action" = park ]; then
     block=review-cap detail="$reason"
     rm -f "${STATE:?}/$1.round" # the round has ended
-  else start_round "$1" "$action" "$head" "$info" "$reason"; fi
+  else start_round "$1" "$action" "$head" "$info" "$reason" "$head"; fi
 }
 is_unreviewed() { # <ticket> <sha>; true if a local review of the ticket has started, but none passed this head
   # Before the first one, the head can be older than the setting.
@@ -771,9 +792,13 @@ check_pr() { # <ticket>; its session reported a ready pull request
       read -r check <<< "$(ready_check "$info" "$sha")"
       detail="${check#* }" check="${check%% *}"
       # A push with --no-verify skips the hook that runs the local review.
-      if [ "$check" != other-head ] && [ "$check" != blocked ] && is_unreviewed "$t" "$sha"; then check=unreviewed; fi
+      case "$check" in
+        other-head* | blocked) ;;
+        unlisted | running) ! is_unreviewed "$t" "$sha" || check=unreviewed-running ;; # too early for a conflict round
+        *) ! is_unreviewed "$t" "$sha" || check=unreviewed ;;
+      esac
       # One round for each head. Another one would find the same, and only a push gives the review something new.
-      had_round "$t" "$sha"
+      had_round "$t" "$head"
       ;;
   esac
   if [ "$check" = pass ] && [ -n "$FINDINGS_GATE" ]; then
@@ -819,7 +844,7 @@ check_pr() { # <ticket>; its session reported a ready pull request
   set_status "$t" in_review
   withdraw_ready "$t"
   case "$action" in
-    round | conflict) start_round "$t" "$action" "$sha" "$info" "$reason" ;;
+    round | conflict) start_round "$t" "$action" "$head" "$info" "$reason" "$sha" ;;
     park) park "$t" review-cap "$reason" || because "$t" "$reason" ;;
     *) because "$t" "$reason" ;;
   esac
@@ -1529,7 +1554,7 @@ run() { # <run|once>
   log "$1: stop, pid $$"
 }
 status() {
-  local t pid
+  local t pid since now
   pid="$(loop_pid)"
   echo "loop: ${pid:-not running}"
   echo "running: $(running_count) of $MAX_JOBS"
@@ -1538,6 +1563,13 @@ status() {
   echo "parked: $(for t in $(tickets_with_state); do
     [ "$(sget "$t" status)" != parked ] || printf '%s (%s) ' "$t" "$(sget "$t" reason)"
   done)"
+  now="$(date +%s)"
+  for t in $(tickets_with_state); do
+    since="$(sget "$t" since)"
+    if [ "$(sget "$t" status)" = in_review ] && [ "$((now - ${since:-$now}))" -gt 3600 ]; then
+      echo "warning: $t has been in_review for $(((now - since) / 60)) minutes: $(sget "$t" reason)"
+    fi
+  done
   for t in $(tickets_with_state); do
     printf '%s %s attempt=%s pid=%s branch=%s %s\n' "$t" "$(sget "$t" status | grep . || echo queued)" "$(sget "$t" attempt)" \
       "$(sget "$t" pid)" "$(sget "$t" branch)" "$(sget "$t" reason)"

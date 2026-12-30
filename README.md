@@ -65,7 +65,7 @@ or on `origin`, the ticket continues from it.
 | `running` | The session has started and its result has not been collected. |
 | `waiting` | The session ended without a result, a [fix round](#fix-rounds) or [conflict round](#conflict-rounds) is queued, or an [input](#parked-tickets) of a parked ticket changed. It resumes when a slot is free. |
 | `done` | The session reported a ready pull request, and the engine saw no [final `BLOCK` verdict](#review-findings) at its head. The next pass checks it. |
-| `in_review` | The [ready check](#ready-check) has not passed. `status` shows what is missing. |
+| `in_review` | The [ready check](#ready-check) has not passed. `status` shows what is missing, and warns if the ticket has had this status for over an hour. |
 | `ready_to_merge` | The ready check passed. A person merges the pull request. |
 | `merged` | The pull request is merged. Only `cleanup` is left to do. |
 | `parked` | A rule blocks the ticket, so another attempt would fail the same way. The engine starts it again only after [one of its inputs has changed](#parked-tickets). `status` shows the reason. |
@@ -168,11 +168,14 @@ pull request and each failed one, with the reason and the SHA. A failed change i
   - `branch-merged`: one is merged, and none is open.
   - `branch-none`: none is open or merged.
   - `branch-unknown`: GitHub did not answer. No session starts then.
-- **Check** is the first problem at the head, in the order of the table, or `pass` if there is none. It is `unreviewed`
-  if a push skipped the [local review](#local-review), unless the verdict of the AI review makes it `blocked`, and
-  `unknown` if the engine could not read the checks. A merge conflict is not part of it, but of the merge state.
-- **Merge state** is `mergeStateStatus/mergeable`, as GitHub reports them. The engine adds `/again` to a conflict if the
-  head has had its [conflict round](#conflict-rounds), and `/capped` if a [cap](#caps) allows none.
+- **Check** is the first problem at the head, or `pass` if there is none. It is `other-head` if the head is not the one
+  that the session reported, `unreviewed` if a push skipped the [local review](#local-review), unless the verdict of the
+  AI review makes it `blocked`, and `unknown` if the engine could not read the checks. The first two end in `-running`
+  while a check runs at the head or GitHub does not list the checks yet. A merge conflict is not part of the check, but
+  of the merge state.
+- **Merge state** is `mergeStateStatus/mergeable`, as GitHub reports them, but `DIRTY` always counts as `CONFLICTING`.
+  The engine adds `/again` to a conflict if the head has had its [conflict round](#conflict-rounds), and `/capped` if a
+  [cap](#caps) allows none.
 - **Reason** is what `status` or `dispatch.log` shows. `<detail>` is what the engine found, such as names of checks.
 
 | Action | Meaning |
@@ -195,8 +198,8 @@ pull request and each failed one, with the reason and the SHA. A failed change i
 | `done`, `in_review`, `ready_to_merge` | `unreadable` | any | any | `leave` | `could not read PR #<pr>; see dispatch.log` |
 | `done`, `in_review`, `ready_to_merge` | `other-branch` | any | any | `wait` | `PR #<pr> is not from the branch of the ticket` |
 | `done`, `in_review`, `ready_to_merge` | `closed` | any | any | `wait` | `PR #<pr> is CLOSED` |
-| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `other-head` | any | `draft` | `the head is <detail>, not the reported <sha>` |
-| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `unreviewed` | any | `draft` | `the local review has not passed at <sha>` |
+| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `other-head-running` | any | `draft` | `the head is <detail>, not the reported <sha>, and its checks have not ended` |
+| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `unreviewed-running` | any | `draft` | `the local review has not passed at <sha>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `unlisted` | any | `wait` | `GitHub does not list the checks of the head yet` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `too-many` | any | `wait` | `more than 100 checks at the head, which the engine cannot read` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `running` | any | `wait` | `checks are still running` |
@@ -205,7 +208,10 @@ pull request and each failed one, with the reason and the SHA. A failed change i
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `blocked` | any | `round` | `unaddressed review findings: <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `still-blocked` | any | `park` | `the review verdict is BLOCK after a fix round at this head: <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `capped` | any | `park` | `no fix round is left under <detail>` |
-| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | any | `*/CONFLICTING/again` | `draft` | `PR #<pr> still has merge conflicts after a conflict round at this head` |
+| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `still-other-head` | any | `park` | `the head is still <detail>, not the reported <sha>, after a round at this head` |
+| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | any | `*/CONFLICTING/again` | `park` | `PR #<pr> still has merge conflicts after a conflict round at this head` |
+| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `other-head` | any | `round` | `the head is <detail>, not the reported <sha>` |
+| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `unreviewed` | any | `draft` | `the local review has not passed at <sha>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `no-checks` | any | `draft` | `no check has run at the head` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `unaddressed` | any | `round` | `unaddressed review findings: <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `still-unaddressed` | any | `draft` | `review findings are still open after a fix round at this head: <detail>` |
@@ -351,9 +357,13 @@ session to put every fix, including those for failed checks, into one push, and 
 push. If answers are enough, the session pushes nothing and reports the same head, and the next pass checks that head
 again.
 
+A fix round also starts if the head of the pull request is not the one that the session reported, for example because
+somebody else pushed. It waits until no check is running at the new head. The prompt then names both heads, and tells
+the session to merge the branch from `origin`, to handle what is open and to report the new head.
+
 - Each head gets one round. If findings are still open after it, the pull request stays as it is and `status` shows them.
-  If the [verdict](#review-findings) at that head is `BLOCK`, the engine parks the ticket instead, and `dispatch.log`
-  has the findings.
+  If the [verdict](#review-findings) at that head is `BLOCK`, or the session has again reported another head, the engine
+  parks the ticket instead, and `dispatch.log` has the reason.
 - A ticket gets at most `REVIEW_CAP` rounds. See [Caps](#caps). `round` in the state file has the number of rounds and the
   head of the last one.
 - A round waits for a slot, a hold and blockers as any other resume, and has its full number of resumes.
@@ -364,11 +374,11 @@ If GitHub reports merge conflicts and no check is running at the head, the engin
 resumes the session for a conflict round. This does not need a check at the head, because GitHub may start none while there
 is a conflict. The prompt tells the session to merge `origin/<BASE_BRANCH>` into the branch without a rebase or a
 force-push, to resolve the conflicts, to run `GATES` and to push once. It also lists the open findings, so that their
-fixes go into the same push.
+fixes go into the same push, and says so if the head is not the reported one.
 
 - The rules of a fix round for slots, holds, blockers and resumes apply here too.
 - Each head gets one conflict round, also if it had a fix round. If GitHub still reports conflicts at that head after
-  the round, the pull request stays as it is and `status` says so. With the verdict `BLOCK` at that head, [another
+  the round, the engine parks the ticket. With the verdict `BLOCK` at that head, [another
   order](#review-findings) applies. `conflict` in the state file has the number of conflict rounds and the head of the
   last one.
 - The engine does not decide whether the merge needs a new review. The session asks for one unless the review carried
@@ -379,8 +389,9 @@ fixes go into the same push.
 
 Reviews and CI runs cost money, also on runners of your own. So each ticket has two caps:
 
-- `REVIEW_CAP` is the number of fix rounds. Only a finding that blocks or the [verdict](#review-findings) `BLOCK` starts
-  one, so a NIT that does not block never counts. Conflict rounds do not count either.
+- `REVIEW_CAP` is the number of fix rounds. Only a finding that blocks, the [verdict](#review-findings) `BLOCK` or a
+  head that is not the reported one starts one, so a NIT that does not block never counts. Conflict rounds do not count
+  either.
 - `CI_CAP` is the number of pushes from the sessions of the ticket, because a push starts one CI run. This includes the
   pushes of conflict rounds and those before the pull request is open. A git hook counts them. Another try to push the
   same head does not count again. A push that the remote rejects counts, but a dry run or one that a hook refuses does not.
@@ -388,13 +399,15 @@ Reviews and CI runs cost money, also on runners of your own. So each ticket has 
 
 A ticket may use its caps fully. It is parked as `review-cap` when it needs more:
 
-- A finding that blocks or the verdict `BLOCK` would start another fix round, and `REVIEW_CAP` or `CI_CAP` is used up.
+- A finding that blocks, the verdict `BLOCK` or a head that is not the reported one would start another fix round, and
+  `REVIEW_CAP` or `CI_CAP` is used up.
 - A merge conflict would start another conflict round, and `CI_CAP` is used up. If a finding that blocks is open too, a
   used-up `REVIEW_CAP` also parks the ticket, because the conflict round would fix that finding.
 - The hook has refused a push because of `CI_CAP`, and the session then ends without a ready pull request. If it reports
   another [reason](#parked-tickets) to park, that one counts.
 - The [local review](#local-review) parks the ticket.
 - The [verdict](#review-findings) at the head is still `BLOCK` after its rounds.
+- The head still has a merge conflict after its conflict round, or is still not the reported one after its fix round.
 - The session itself reports `parked review-cap`, for example because of a limit in your prompt.
 
 The engine then makes the pull request a draft, unless [a person decided that it is ready](#ready-check), and escalates
@@ -497,8 +510,8 @@ its state file is exactly one of these:
 | `awaiting-human` | A person must decide or do something first. |
 | `blocked-by:ABC-10` | Another ticket must be finished first. |
 
-- The engine checks only `review-cap`, with the [caps](#caps), the limit of the [local review](#local-review) and the
-  [verdict](#review-findings) `BLOCK` after a round. It tells the session about the reasons, and your prompt says when
+- The engine checks only `review-cap`, with the [caps](#caps), the limit of the [local review](#local-review), and what
+  is still wrong at a head [after its rounds](#caps). It tells the session about the reasons, and your prompt says when
   they apply.
 - `DISPATCH_RESULT: stuck <reason>` also parks the ticket if the text after `stuck` starts with one of these reasons,
   and a space, `,`, `;`, `:` or the end of the line follows, with or without one `.` before it. With any other text, for
@@ -663,8 +676,9 @@ resumes a session, so it does not try a failed move again then. Without the key,
 
 ## Files in `DISPATCH_HOME`
 
-- `state/ABC-12.state` has one `key=value` line each for status, reason, attempt, resumes, pid, log, budget, progress,
-  commit, worktree, branch, session, began, exit_code, result, round, conflict, inputs, checked, unparked and marked.
+- `state/ABC-12.state` has one `key=value` line each for status, since, reason, attempt, resumes, pid, log, budget,
+  progress, commit, worktree, branch, session, began, exit_code, result, round, conflict, inputs, checked, unparked and
+  marked. `since` is the time of the last status change.
   `state/ABC-12.exit` is an exit code that the loop has not collected yet. `state/ABC-12.held` marks a held ticket.
   `state/ABC-12.round` has the tasks of a fix round or conflict round that has not ended. `state/ABC-12.reviews` has the
   [local reviews](#local-review).

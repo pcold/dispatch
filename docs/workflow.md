@@ -84,10 +84,12 @@ flowchart TD
   fix_round -->|resumes the session| waiting
   fix_round -->|one push, new CI run and review| in_review
   fix_round -->|only answers, same head| findings_gate
+  in_review -->|the head is not the reported one, first time at this head, becomes a draft| fix_round
   in_review -->|merge conflicts, first time at this head, becomes a draft| conflict_round
   conflict_round -->|resumes the session| waiting
   conflict_round -->|one push, new CI run| in_review
   in_review -->|needs a round that REVIEW_CAP or CI_CAP does not allow, becomes a draft| parked
+  in_review -->|merge conflicts or another head than the reported one, after the round at this head, becomes a draft| parked
   ready_to_merge -->|merge detected| merged
   merged -->|cleanup| removed
   running -.->|planned SCA-307: model usage| costs
@@ -102,8 +104,9 @@ flowchart TD
 - **Park.** A `parked` ticket has one of these reasons: `review-cap`, `size-limit`, `nit-hold`, `awaiting-human` or
   `blocked-by:<ticket>`. The engine reads it from the session's result before it considers a resume, except that the
   limit of the local review counts whatever the result says. The review verdict `BLOCK` at a head that has had its
-  rounds also parks the ticket, as `review-cap`. So does a round or a push that `REVIEW_CAP` or `CI_CAP` does not allow,
-  unless the session gives another reason. The engine then reports the reason once and records the ticket's
+  rounds also parks the ticket, as `review-cap`. So does a conflict or a head other than the reported one that is still
+  there after its round, and a round or a push that `REVIEW_CAP` or `CI_CAP` does not allow, unless the session gives
+  another reason. The engine then reports the reason once and records the ticket's
   inputs: the base of its pull request, whether the blocker is finished, and the last decisions of a person. These are a
   change of a label, a comment, a mark as ready, an approval and the resolved review threads. It compares them later, for
   one parked ticket in each pass, and the ticket becomes `waiting` when one is new.
@@ -121,7 +124,8 @@ flowchart TD
 - **Verdict.** Before the engine accepts `ready`, it reads the verdict of the AI review at the head. With `BLOCK` and no
   running check, the ticket gets a round or is parked, and does not become `done`. The ready check does the same with a
   verdict that arrives later. [Review findings](../README.md#review-findings) has the order and the exceptions.
-- **Fix round.** The ticket goes through `waiting` and `running` like a resume. [Fix rounds](../README.md#fix-rounds) has
+- **Fix round.** The ticket goes through `waiting` and `running` like a resume. A pull request whose head is not the
+  reported one gets a round too, so that it never waits for nothing. [Fix rounds](../README.md#fix-rounds) has
   the rules.
 - **Ticket for a rule.** It is a new ticket, and the one with the finding goes on as before.
   [Rules against recurring findings](../README.md#rules-against-recurring-findings) says when the engine files it.
