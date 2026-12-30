@@ -227,9 +227,9 @@ pull request and each failed one, with the reason and the SHA. A failed change i
   rest of the action still happens, so a ticket can start a fix round while its pull request stays ready. After a push,
   the table applies again, for example if the review finds something at the new head.
   - The mark of a bot or a GitHub app does not count, and neither does a pull request that was opened as ready.
-  - The engine remembers when it marked the pull request ready itself, because it can have the GitHub account of that
-    person. It cannot tell a session with the same account from the person, and neither can it recognize its own mark after
-    `cleanup` or if an older engine made it. These count as a person.
+  - The engine recognizes its own mark, although it can have the GitHub account of that person. It cannot tell a session with
+    the same account from the person. It also does not recognize its own mark after `cleanup`, if an older engine made it, or
+    if GitHub changed the pull request but reported an error. All of these count as a person.
   - If GitHub does not say who marked it or when the last push was, the pull request stays as it is, and the next pass
     asks again.
 - The table also applies if a person made the pull request a draft, and if the ticket is held or blocked. To keep the
@@ -439,8 +439,8 @@ the session say which one it was: `base`, `labels`, `comments`, `ready`, `approv
   not change how many requests the engine sends. With 10 of them and the default `LOOP_SLEEP`, each is checked about
   every 5 minutes.
 - Pushes that do not change the base, edited comments and threads that a person opens again are not inputs. The engine
-  compares the number of resolved threads, so if a person opens one thread and resolves another between two checks, it
-  sees no change.
+  compares how many of the last 100 threads of a pull request are resolved. So it sees no change if a person resolves an
+  older thread, or opens one thread and resolves another between two checks.
 - The engine records the inputs when it collects the result of the session. A change before that, for example while the
   loop is stopped, does not count. Add another comment then.
 - If GitHub does not answer, the ticket stays parked. If that happens when it is parked, or if an older engine parked it,

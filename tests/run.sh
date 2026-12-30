@@ -2097,8 +2097,8 @@ test_head_that_moves_during_the_change_is_not_ready() {
   has "$T/d/dispatch.log" "ABC-1: PR #7 -> draft at $other: the head is $other"
   eq "$(sent)" ""
 }
-marked() { # <User|Bot> <hour>; the last event that marked the pull request ready
-  echo "{\"createdAt\": \"2026-01-02T$2:00:00Z\", \"actor\": {\"__typename\": \"$1\"}}" > "$STUB/marked.json"
+marked() { # <User|Bot> <hour>; adds an event that marked the pull request ready
+  echo "{\"createdAt\": \"2026-01-02T$2:00:00Z\", \"actor\": {\"__typename\": \"$1\"}}" >> "$STUB/marked.json"
 }
 pushed() { echo "2026-01-02T$1:00:00Z" > "$STUB/pushed"; }
 test_mark_of_a_person_is_kept_until_a_push() {
@@ -2126,31 +2126,26 @@ test_mark_of_a_person_is_kept_in_a_round() {
   checked "$CONFLICT | .isDraft = false" running "" ""
 }
 test_own_mark_is_not_that_of_a_person() {
-  local bad='.checks[0].conclusion = "FAILURE"'
+  local bad='.isDraft = false | .checks[0].conclusion = "FAILURE"'
   reported
+  pushed 01; marked User 01
   # The engine has the account of the person, so GitHub shows the same actor for both.
-  pushed 01; marked User 02
-  checked . in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
-  checked ".isDraft = false | $bad" in_review "failed checks: test" "7 draft=true"
+  checked . in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"; marked User 02
+  checked "$bad" in_review "failed checks: test" "7 draft=true"
   marked User 03
-  checked ".isDraft = false | $bad" in_review "failed checks: test" ""
-  # Also if a person made it a draft in between.
-  checked . in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
   checked "$bad" in_review "failed checks: test" ""
-  marked User 04
-  checked ".isDraft = false | $bad" in_review "failed checks: test" ""
+  # Also if a person made it a draft and marked it ready before the engine looked again.
+  checked . in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"; marked User 04
+  marked User 05
+  checked "$bad" in_review "failed checks: test" ""
 }
-test_own_mark_is_forgotten_once_the_pull_request_is_a_draft() {
+test_mark_of_a_person_after_a_failed_one_of_the_engine_is_kept() {
   reported
   pushed 01
-  checked . in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
-  touch "$STUB/flip-down"; dispatch hold 1
-  checked "$FINDINGS | .isDraft = false | .threads = [found(\"DEFECT\")]" waiting "fix round 1: unaddressed review findings: DEFECT at a.sh:5" ""
-  # The engine could not make it a draft, but a person does, and later marks it ready.
-  rm "${STUB:?}/flip-down"; open_pr
-  jq 'map(.isDraft = true)' "$STUB/prs.json" > "$T/prs"; cp "$T/prs" "$STUB/prs.json"; dispatch once
-  open_pr; marked User 02; dispatch once
-  [ ! -e "$STUB/flips" ] || fail "took the mark of a person for its own"
+  touch "$STUB/marks-down"; checked . in_review "could not mark PR #7 ready" ""; rm "${STUB:?}/marks-down"
+  touch "$STUB/flip-down"; checked . in_review "could not mark PR #7 ready" ""; rm "${STUB:?}/flip-down"
+  marked User 02
+  checked '.isDraft = false | .checks[0].conclusion = "FAILURE"' in_review "failed checks: test" ""
 }
 test_ready_check_refuses() {
   local back="7 draft=true" old='.startedAt = "2025-01-01T00:00:00Z"' new='.startedAt = "2027-01-01T00:00:00Z"'

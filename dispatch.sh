@@ -411,20 +411,27 @@ pr_action() { # <ticket> <ticket column> <pull request> <check> <merge> <pr> <sh
   action=leave reason=""
   log "$1: undeclared pull request action: $2 $3 $4 $5"
 }
-stays_ready() { # <ticket> <pr>; 0 if a person marked it ready and nobody has pushed since, 1 if not, 2 if GitHub does not answer
-  local at branch pushed
-  # The engine can have the GitHub account of that person, so it keeps in mind what it marked itself.
-  [ "$(sget "$1" marked)" != "$2" ] || return 1
+last_mark() { # <ticket> <pr>; prints when and by whom it was last marked ready, and its branch, or nothing if GitHub does not answer
+  local since=""
+  # The engine can have the GitHub account of a person. Its own mark is the only one since the time that set_draft saved.
+  [[ "$(sget "$1" marked)" != "$2 "* ]] || since="$(sget "$1" marked)"
   # shellcheck disable=SC2016
-  read -r at branch <<< "$(gh api graphql -f owner="${GH_REPO%%/*}" -f repo="${GH_REPO#*/}" -F pr="$2" -f query='
+  gh api graphql -f owner="${GH_REPO%%/*}" -f repo="${GH_REPO#*/}" -F pr="$2" -f query='
     query($owner: String!, $repo: String!, $pr: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $pr) {
-      headRefName timelineItems(last: 1, itemTypes: [READY_FOR_REVIEW_EVENT]) { nodes {
+      headRefName timelineItems(last: 20, itemTypes: [READY_FOR_REVIEW_EVENT]) { nodes {
         ... on ReadyForReviewEvent { createdAt actor { __typename } }
       } }
-    } } }' < /dev/null 2>> "$DISPATCH_HOME/dispatch.log" | jq -r '.data.repository.pullRequest // empty |
-    "\((.timelineItems.nodes[0] | select(.actor.__typename == "User") | .createdAt) // "-") \(.headRefName)"' 2>> "$DISPATCH_HOME/dispatch.log")"
+    } } }' < /dev/null 2>> "$DISPATCH_HOME/dispatch.log" | jq -r --arg since "${since#* }" '
+    .data.repository.pullRequest // empty | .timelineItems.nodes as $marks | "\($marks[-1].createdAt // 0) \(
+      if $marks[-1].actor.__typename != "User" then "nobody"
+      elif $since != "" and ([$marks[] | select(.createdAt > $since)] | length) == 1 then "engine"
+      else "person" end) \(.headRefName)"' 2>> "$DISPATCH_HOME/dispatch.log"
+}
+stays_ready() { # <ticket> <pr>; 0 if a person marked it ready and nobody has pushed since, 1 if not, 2 if GitHub does not answer
+  local at by branch pushed
+  read -r at by branch <<< "$(last_mark "$1" "$2")"
   [ -n "$branch" ] || return 2
-  [ "$at" != - ] || return 1
+  [ "$by" = person ] || return 1
   # Not the date of the head, because a commit can be much older than its push.
   pushed="$(gh api -X GET "repos/$GH_REPO/activity" -f ref="refs/heads/$branch" -F per_page=1 < /dev/null 2>> "$DISPATCH_HOME/dispatch.log" |
     jq -r '.[0].timestamp // 0' 2>> "$DISPATCH_HOME/dispatch.log")"
@@ -432,19 +439,21 @@ stays_ready() { # <ticket> <pr>; 0 if a person marked it ready and nobody has pu
   [[ ! "$pushed" > "$at" ]]
 }
 set_draft() { # <ticket> <draft|ready> <pr> <sha> <reason>; leaves a pull request ready if stays_ready
-  local undo=""
+  local undo="" at="" unread="$1: could not read who marked PR #$3 ready"
   if [ "$2" = ready ]; then
-    sset "$1" marked "$3" # first, so that a crash cannot make it look like the mark of a person
+    read -r at _ <<< "$(last_mark "$1" "$3")"
+    [ -n "$at" ] || { log "$unread"; return 1; }
+    sset "$1" marked "$3 $at" # before the change, so that a crash cannot make it look like the mark of a person
   else
     undo=--undo
     stays_ready "$1" "$3"
-    case "$?" in 0) return 0 ;; 2) log "$1: could not read who marked PR #$3 ready"; return 1 ;; esac
+    case "$?" in 0) return 0 ;; 2) log "$unread"; return 1 ;; esac
   fi
   if gh pr ready "$3" -R "$GH_REPO" ${undo:+"$undo"} < /dev/null > /dev/null 2>> "$DISPATCH_HOME/dispatch.log"; then
     log "$1: PR #$3 -> $2 at $4: $5"
-    [ "$2" = ready ] || sset "$1" marked ""
   else
     log "$1: could not change PR #$3 to $2 at $4: $5"
+    [ "$2" != ready ] || sset "$1" marked "" # the next mark is not that of the engine
     return 1
   fi
 }
@@ -456,7 +465,6 @@ draft_branch_prs() { # <ticket> <branch> <reason>; must succeed before a session
     [ -z "$pr" ] || set_draft "$1" draft "$pr" "$sha" "$3" || return 1
   done <<< "$(printf '%s' "$prs" |
     jq -r '.[] | select(.isDraft == false and .isCrossRepository != true) | "\(.number) \(.headRefOid)"')"
-  sset "$1" marked "" # also if a person had made it a draft
 }
 draft_before() { # <ticket> <resume-queued|retry-queued> [detail]; if it fails, the start of the session tries it again
   local action reason
@@ -649,7 +657,6 @@ check_pr() { # <ticket>; its session reported a ready pull request
       [ "$(sget "$t" status)" != merged ] || return 0
       ;;
     draft | ready)
-      [ "$found" = ready ] || sset "$t" marked "" # whoever marks it ready next is not the engine, unless set_draft says so
       read -r check <<< "$(ready_check "$info" "$sha")"
       detail="${check#* }" check="${check%% *}"
       # A push with --no-verify skips the hook that runs the local review.
@@ -713,7 +720,7 @@ check_pr() { # <ticket>; its session reported a ready pull request
 #   closed   1 if that ticket is closed in Linear, "-" if Linear does not say
 #   ready    the time at which a person last marked a pull request ready
 #   approval the time of the last approval by a person who can decide something
-#   resolved the number of review threads that a person has resolved, because GitHub does not say when
+#   resolved how many of the last 100 review threads a person has resolved, because GitHub does not say when
 park_inputs() { # <ticket> <reason>; fails if GitHub does not answer
   local head label="" comment="" ready="" approval="" resolved="" base=0 merged=0 closed=0
   # shellcheck disable=SC2016
