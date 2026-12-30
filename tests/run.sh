@@ -325,7 +325,6 @@ test_leftover_session_uses_only_one_slot() {
   dispatch2 once; eventually started 5
 }
 test_resume_in_another_slot_leaves_the_old_one_free() {
-  config 'MODE=""' # so the session id is the last argument of job.sh that is not empty, and ps on Linux ends with it
   two_instances 2 3
   resume_in_another_slot
   dispatch2 once; eventually started 4

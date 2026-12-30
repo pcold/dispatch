@@ -44,7 +44,7 @@ NEEDS JUSTIFICATION}"
   : "${RULE_AFTER_DEFECTS:=2}" "${RULE_AFTER_NITS:=3}"
   : "${MODE=/poteto-mode}" # without a colon, because an empty value turns it off
   : "${AUTO_COMPACT_WINDOW=200000}" # the same, but an empty value is an error
-  [[ "$AUTO_COMPACT_WINDOW" =~ ^[1-9][0-9]{5,6}$ ]] && [ "$AUTO_COMPACT_WINDOW" -le 1000000 ] ||
+  [[ "$AUTO_COMPACT_WINDOW" =~ ^([1-9][0-9]{5}|1000000)$ ]] ||
     die "config: AUTO_COMPACT_WINDOW must be a number of tokens from 100000 to 1000000"
   [[ "$MODE" =~ ^(/[^[:space:]]+)?$ ]] || die "config: MODE must be one slash command without arguments, or empty"
   for key in REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE BUILD_LOCK NOTIFY_CMD FINDINGS_GATE SLOT_DIR; do
