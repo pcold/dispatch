@@ -3073,7 +3073,7 @@ test_lost_answer_of_linear_does_not_file_twice() {
 echo "bash $BASH_VERSION"
 # npm writes the second file at the end of an installation.
 [ "$ROOT/tests/node_modules/.package-lock.json" -nt "$ROOT/tests/package-lock.json" ] ||
-  npm ci --prefix "$ROOT/tests" --ignore-scripts --no-audit --no-fund || exit 1
+  (cd "$ROOT/tests" && npm ci --ignore-scripts --no-audit --no-fund) || exit 1
 failed=0
 for name in $(declare -F | awk '{ print $3 }' | grep '^test_' | grep -e "${1:-.}"); do
   T="$(cd "$(mktemp -d)" && pwd -P)"
