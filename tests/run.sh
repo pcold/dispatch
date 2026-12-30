@@ -39,6 +39,7 @@ PROMPT_FILE="\$CONFIG_DIR/prompt.md"
 GATES='make a && make "b|c" \\1'
 LOOP_SLEEP=1
 NOTIFY_CMD="$T/notify"
+export STUB="$STUB" # install clears the environment
 END
 }
 config() { printf '%s\n' "$@" >> "$T/config.sh"; }
@@ -2678,7 +2679,6 @@ test_lost_answer_of_linear_does_not_file_twice() {
 
 service_on() { # <Darwin|Linux> [none]; none turns systemd off
   echo "$1" > "$STUB/uname"
-  unset XDG_CONFIG_HOME
   [ "${2:-}" != none ] || touch "$STUB/no-systemd"
 }
 other_config() { # prints a second config in a directory with the same name
@@ -2783,7 +2783,7 @@ test_install_without_a_desktop_login_can_be_repeated() {
   service_on Darwin
   touch "$STUB/no-desktop"
   dispatch install > /dev/null 2> "$T/out" && fail "did not report the failed start"
-  has "$T/out" "at your next login"
+  has "$T/out" "it starts when you log in"
   dispatch status > "$T/out"; has "$T/out" "but not active; run install again"
   rm "${STUB:?}/no-desktop"
   dispatch install > /dev/null || fail "the second install failed"
@@ -2802,19 +2802,33 @@ test_install_next_to_another_loop() {
   has "$T/out" "already running as pid $loop"
   stop_loop
 }
-test_install_checks_the_webhook_without_the_shell() {
+test_install_checks_the_config_without_the_shell() {
+  local dir="$HOME/Library/LaunchAgents"
+  refused() { # <expected message>
+    dispatch install > "$T/out" 2>&1 && fail "installed a loop that cannot start: $1"
+    has "$T/out" "$1"; has "$T/out" "not installed, because the loop could not start"
+    [ -z "$(ls "$dir")" ] || fail "registered it: $1"
+  }
   service_on Darwin
   export DISPATCH_WEBHOOK_URL=https://h DISPATCH_WEBHOOK_SECRET=hidden
   dispatch install > "$T/out" || fail "install failed"
   has "$T/out" "does not get these variables of this shell: DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET"
   dispatch uninstall > /dev/null
   config DISPATCH_WEBHOOK_URL=https://h
-  dispatch install > "$T/out" 2>&1 && fail "installed a loop that cannot start"
-  has "$T/out" "the installed loop could not start"
-  [ -z "$(ls "$HOME/Library/LaunchAgents")" ] || fail "registered it"
-  config DISPATCH_WEBHOOK_SECRET=hidden
+  refused "DISPATCH_WEBHOOK_SECRET must be one line of text"
+  export HOOK_SECRET=hidden
+  config 'DISPATCH_WEBHOOK_SECRET="$HOOK_SECRET"'
+  refused "HOOK_SECRET: unbound variable"
+  config DISPATCH_WEBHOOK_URL=http://h DISPATCH_WEBHOOK_SECRET=hidden
+  sed '/HOOK_SECRET"$/d' "$T/config.sh" > "$T/new"; cp "$T/new" "$T/config.sh"
+  refused "DISPATCH_WEBHOOK_URL must be an https URL"
+  # The log is that of the loop, which does not see OTHER_HOME.
+  export OTHER_HOME="$T/d3"
+  config DISPATCH_WEBHOOK_URL=https://h "DISPATCH_HOME=\"\${OTHER_HOME:-$T/d}\""
   dispatch install > "$T/out" || fail "install failed with both in the config"
   ! grep -q "does not get" "$T/out" || fail "warns about variables that the config sets"
+  cat "$dir"/*.plist > "$T/plist"
+  has "$T/plist" "<string>$T/d/dispatch.log</string>"
   ! grep -rq hidden "$HOME/Library" "$T/out" "$T/d" || fail "wrote the secret to a file"
 }
 test_stale_pid_file_does_not_stop_the_loop_after_a_reboot() {
@@ -2825,6 +2839,10 @@ test_stale_pid_file_does_not_stop_the_loop_after_a_reboot() {
   cp "$T/d2/dispatch.pid.boot" "$T/d/dispatch.pid.boot"
   dispatch once 2> "$T/out" && fail "ignored a pid file of this boot"
   has "$T/out" "already running as pid $loop"
+  # sysctl is not on every PATH, and a loop of an older version has not recorded the boot.
+  eq "$(PATH="$ROOT/tests/stubs:/usr/bin:/bin" dispatch status | head -n 1)" "loop: $loop"
+  : > "$T/d/dispatch.pid.boot"
+  eq "$(dispatch status | head -n 1)" "loop: $loop"
   echo another-boot > "$T/d/dispatch.pid.boot"
   eq "$(dispatch status | head -n 1)" "loop: not running"
   dispatch once || fail "a pid file from before the reboot stops the loop"

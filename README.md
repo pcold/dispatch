@@ -43,10 +43,12 @@ you log out, or [install](#start-after-a-reboot) it.
 | Other Linux | `@reboot` line in the crontab, for a script in `~/.config/dispatch` | at boot, so start the loop yourself until then |
 
 - The name comes from the path of the config, so each config has its own registration. A second `install` changes nothing,
-  or updates the registration if it would differ. Run `uninstall` before you move or delete the config or the engine.
-- The registration contains the `PATH` of the shell that runs `install`, and no other variable. Export what the sessions
-  need, such as `JAVA_HOME`, in the config, and set both variables of the [webhook](#webhook) there. `install` refuses a
-  config with only one of them. `LINEAR_API_KEY` cannot be there, so an installed loop runs without
+  or updates the registration if it would differ. With cron, the next start of the loop uses the update.
+- Run `uninstall` before you move or delete the config or the engine.
+- The registration contains the `PATH` of the shell that runs `install`. Apart from `HOME`, `SHELL`, `USER` and `LOGNAME`,
+  the config must not rely on another variable of that shell. Export what the sessions need, such as `JAVA_HOME`, in the
+  config, and set both variables of the [webhook](#webhook) there. `install` first checks whether the loop can start like
+  this, and otherwise registers nothing. `LINEAR_API_KEY` cannot be in the config, so an installed loop runs without
   [Linear](#linear-api-key), unless the service manager itself has the variable, for example from
   `~/.config/environment.d` with systemd.
 - `kill <loop pid>` restarts an installed loop, for example after an update of the engine. To stop it, run `uninstall`.
@@ -568,8 +570,8 @@ bash tests/run.sh
 
 After a change to `PR_ACTIONS` in `dispatch.sh`, run `./update-docs.sh`. The tests fail if the README differs from it.
 
-The tests replace `claude`, `gh`, `curl`, the service managers and the clock with stubs. CI runs them under the runner's bash and
-under bash 3.2.
+The tests replace `claude`, `gh`, `curl`, the service managers and the clock with stubs. CI runs them under the runner's
+bash and under bash 3.2.
 
 ## Tickets of this repository
 

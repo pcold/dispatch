@@ -219,13 +219,15 @@ find_pids() { # <text> <text>; processes whose command line contains both texts 
   ps -axww -o pid=,command= | FIRST="$1" SECOND="$2" LC_ALL=C awk '
     (i = index($0, ENVIRON["FIRST"])) && index(substr($0, i), ENVIRON["SECOND"]) { print $1 }'
 }
-boot_id() { cat /proc/sys/kernel/random/boot_id 2> /dev/null || sysctl -n kern.bootsessionuuid 2> /dev/null; }
+boot_id() { cat /proc/sys/kernel/random/boot_id 2> /dev/null || /usr/sbin/sysctl -n kern.bootsessionuuid 2> /dev/null; }
 loop_pid() {
-  local pid
+  local pid boot now
   pid="$(cat "$PIDFILE" 2>/dev/null)"
   # A crash leaves the file behind, and after a reboot its pid can be this process or the loop of another config.
   [ "$pid" != "$$" ] || return 0
-  [ ! -s "$PIDFILE.boot" ] || [ "$(cat "$PIDFILE.boot")" = "$(boot_id)" ] || return 0
+  boot="$(cat "$PIDFILE.boot" 2> /dev/null)" now="$(boot_id)"
+  # If one of them is unknown, a loop that runs must not look like a stale one.
+  if [ -n "$boot" ] && [ -n "$now" ] && [ "$boot" != "$now" ]; then return 0; fi
   if process_matches "$pid" dispatch.sh; then echo "$pid"; fi
 }
 
@@ -1182,8 +1184,8 @@ check_mode() { # stops the engine if claude does not have the skill of MODE; a s
   die "claude has no skill for MODE $MODE in $REPO_DIR. Install it there or for the user, enable its plugin in" \
     ".claude/settings.json there (dispatch.log has the errors of an install), or set MODE in the config"
 }
-run() { # <run|once>
-  local tool pid stop="" retry="$1"
+check_requirements() { # stops the engine if a loop could not run with this config and this environment
+  local tool
   for tool in claude gh git jq perl ${LOCAL_REVIEW:+node} ${LINEAR_API_KEY:+curl} ${DISPATCH_WEBHOOK_URL:+curl}; do
     command -v "$tool" > /dev/null || die "$tool is not on PATH"
   done
@@ -1196,6 +1198,10 @@ run() { # <run|once>
     [[ "$DISPATCH_WEBHOOK_SECRET" =~ ^[^[:cntrl:]]+$ ]] || die "DISPATCH_WEBHOOK_SECRET must be one line of text"
     perl -MDigest::SHA -e 1 2> /dev/null || die "the webhook needs the perl module Digest::SHA"
   fi
+}
+run() { # <run|once>
+  local pid stop="" retry="$1"
+  check_requirements
   mkdir -p "$TICKETS" "$STATE" "$LOGS" "$EVENTS" "$RULES" "$WORKTREE_ROOT" ${SLOT_DIR:+"$SLOT_DIR"} ||
     die "could not create the state directories"
   # Twice, because an installed loop tries again every minute, and check_mode starts claude.
@@ -1294,7 +1300,6 @@ set_hold() { # <hold|release> <ticket>
 
 # ---------- start at boot or login ----------
 find_service() { # sets SERVICE, SERVICE_KIND and SERVICE_FILE
-  local config="${XDG_CONFIG_HOME:-$HOME/.config}"
   # The checksum keeps two configs apart whose directories have the same name.
   SERVICE="dispatch-$(basename "$(dirname "$CONFIG_FILE")" | LC_ALL=C tr -c 'A-Za-z0-9\n' -)-$(
     printf '%s' "$CONFIG_FILE" | cksum | tr ' ' -)"
@@ -1302,11 +1307,11 @@ find_service() { # sets SERVICE, SERVICE_KIND and SERVICE_FILE
     SERVICE_KIND=launchd SERVICE_FILE="$HOME/Library/LaunchAgents/$SERVICE.plist"
     return
   fi
-  SERVICE_KIND=systemd SERVICE_FILE="$config/systemd/user/$SERVICE.service"
+  SERVICE_KIND=systemd SERVICE_FILE="$HOME/.config/systemd/user/$SERVICE.service"
   # An earlier registration decides, so that an instance never gets a second one of the other kind.
   if [ ! -e "$SERVICE_FILE" ] &&
-    { [ -e "$config/dispatch/$SERVICE.sh" ] || ! systemctl --user show-environment > /dev/null 2>&1; }; then
-    SERVICE_KIND=cron SERVICE_FILE="$config/dispatch/$SERVICE.sh"
+    { [ -e "$HOME/.config/dispatch/$SERVICE.sh" ] || ! systemctl --user show-environment > /dev/null 2>&1; }; then
+    SERVICE_KIND=cron SERVICE_FILE="$HOME/.config/dispatch/$SERVICE.sh"
   fi
 }
 cron_line() { crontab -l 2> /dev/null | LC_ALL=C awk "/# $SERVICE\$/"; }
@@ -1378,7 +1383,7 @@ END
       # removes it, and starts itself again to use what a later install has changed.
       cat << END
 #!/bin/sh
-PATH='$(shell_text "$PATH")' '$(shell_text "$ENGINE/dispatch.sh")' '$(shell_text "$CONFIG_FILE")' run \\
+USER="\${USER:-\$LOGNAME}" PATH='$(shell_text "$PATH")' '$(shell_text "$ENGINE/dispatch.sh")' '$(shell_text "$CONFIG_FILE")' run \\
   >> '$(shell_text "$DISPATCH_HOME/dispatch.log")' 2>&1
 sleep 60
 [ ! -e "\$0" ] || exec /bin/sh "\$0"
@@ -1410,17 +1415,27 @@ stop_service() { # also stops its loop, but not the sessions
       [ ! -e "$SERVICE_FILE" ] || systemctl --user disable --now "$SERVICE.service" || die "systemd did not stop $SERVICE" ;;
   esac
 }
-install_service() {
-  local definition pid url="$DISPATCH_WEBHOOK_URL" secret="$DISPATCH_WEBHOOK_SECRET" missing=""
+in_service_env() { # <command...>; runs a command of the engine with only the variables that an installed loop gets
+  local user
+  user="$(id -un)"
+  # The last two are for systemctl. A unit gets them too.
+  env -i HOME="$HOME" PATH="$PATH" SHELL="${SHELL:-/bin/sh}" USER="$user" LOGNAME="$user" \
+    ${XDG_RUNTIME_DIR:+"XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"} \
+    ${DBUS_SESSION_BUS_ADDRESS:+"DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS"} \
+    "$BASH" "$ENGINE/dispatch.sh" "$CONFIG_FILE" "$@"
+}
+install() {
+  # The config can read any variable of this shell, so what it says here can differ from what the installed loop sees.
+  in_service_env service-check ||
+    die "not installed, because the loop could not start. It gets only PATH, HOME, SHELL, USER and LOGNAME from this shell"
+  in_service_env service-install \
+    "${LINEAR_API_KEY:+LINEAR_API_KEY }${DISPATCH_WEBHOOK_URL:+DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET}"
+}
+install_service() { # <names of the variables that the loop would use in the shell of the user>
+  local definition pid missing="$1"
+  # The config sets the webhook itself.
+  [ -z "$DISPATCH_WEBHOOK_URL" ] || missing="${missing%DISPATCH_WEBHOOK_URL*}"
   find_service
-  # Load the config again without the variables of this shell, because the installed loop does not get them.
-  unset DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET
-  load_config "$CONFIG_FILE"
-  if [ "${DISPATCH_WEBHOOK_URL:+set}" != "${DISPATCH_WEBHOOK_SECRET:+set}" ]; then
-    die "the installed loop could not start: the config must set both DISPATCH_WEBHOOK_URL and DISPATCH_WEBHOOK_SECRET, or neither"
-  fi
-  [ "$url$secret" = "$DISPATCH_WEBHOOK_URL$DISPATCH_WEBHOOK_SECRET" ] || missing="DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET"
-  [ -z "$LINEAR_API_KEY" ] || missing="LINEAR_API_KEY $missing"
   definition="$(service_definition)"
   if [ "$definition" = "$(cat "$SERVICE_FILE" 2> /dev/null)" ] && service_is_active; then
     echo "already installed: $SERVICE_KIND $SERVICE"
@@ -1436,7 +1451,7 @@ install_service() {
   case "$SERVICE_KIND" in
     launchd)
       launchctl bootstrap "gui/$(id -u)" "$SERVICE_FILE" ||
-        die "launchd did not start $SERVICE. It starts at your next login to the desktop." ;;
+        die "launchd did not start $SERVICE. If you are not logged in to the desktop, it starts when you log in." ;;
     systemd)
       { systemctl --user daemon-reload && systemctl --user enable --now "$SERVICE.service"; } ||
         die "systemd did not start $SERVICE"
@@ -1477,7 +1492,9 @@ load_config "$1"
 case "$2" in
   run | once) run "$2" ;;
   status) status ;;
-  install) install_service ;;
+  install) install ;;
+  service-check) check_requirements ;; # these two are only for install
+  service-install) install_service "${3:-}" ;;
   uninstall) uninstall_service ;;
   cleanup) cleanup "${3:-}" ;;
   hold | release) set_hold "$2" "${3:-}" ;;
