@@ -3,7 +3,8 @@
 Shared ticket dispatcher engine. It takes tickets from a queue file and runs each one as a headless
 Claude Code session in its own git worktree, up to a fixed number at a time.
 
-The engine contains no project settings. Each project keeps a config file and a prompt in its own repository.
+The engine contains no project settings. Each project keeps its [config](#config) in its own repository, in
+`.dispatch/config.sh` on the default branch.
 
 ## Requirements
 
@@ -17,13 +18,23 @@ The engine contains no project settings. Each project keeps a config file and a 
 ## Usage
 
 ```bash
-./dispatch.sh /path/to/config.sh run       # loop until stopped
-./dispatch.sh /path/to/config.sh once      # one pass, then exit
-./dispatch.sh /path/to/config.sh status    # loop, queue and ticket states
-./dispatch.sh /path/to/config.sh cleanup ABC-12
-./dispatch.sh /path/to/config.sh hold ABC-12      # do not start or resume it
-./dispatch.sh /path/to/config.sh release ABC-12   # end the hold
+./dispatch.sh /path/to/machine.sh install   # create the folders and the queue, then exit
+./dispatch.sh /path/to/machine.sh run       # loop until stopped
+./dispatch.sh /path/to/machine.sh once      # one pass, then exit
+./dispatch.sh /path/to/machine.sh status    # loop, queue and ticket states
+./dispatch.sh /path/to/machine.sh cleanup ABC-12
+./dispatch.sh /path/to/machine.sh hold ABC-12      # do not start or resume it
+./dispatch.sh /path/to/machine.sh release ABC-12   # end the hold
 ```
+
+To set up a project on a machine:
+
+1. Commit `.dispatch/config.sh` to the default branch of the project. Start from [example/config.sh](example/config.sh).
+2. Clone the project.
+3. Write the [machine file](#machine-file) outside the repository. Start from [example/machine.sh](example/machine.sh).
+4. Run `install`. It fetches and checks the config, and creates the folders and an empty queue. It keeps a queue and
+   folders that exist.
+5. If `PROMPT_FILE` is not in the repository, write the prompt.
 
 Only one dispatcher runs per `DISPATCH_HOME`. Stop it with `kill <loop pid>`, using the pid from `status`. Sessions
 keep running, and the next start collects their results. Restart it after you update the engine. To stop one
@@ -287,7 +298,7 @@ pull request and each failed one, with the reason and the SHA. A failed change i
   resolves the threads of [NITs that do not block](#review-findings). So do not let your CI or review workflow start on
   `ready_for_review`, `converted_to_draft` or an event for review comments.
 
-**Review checks.** `REVIEW_CHECKS` has one check name per line, for example `review / AI review`. `gh pr checks` lists
+**Review checks.** `REVIEW_CHECKS` has check names such as `review / AI review`, with `\n` between them. `gh pr checks` lists
 the names. The page of the pull request can also show the name of the workflow and the event, which do not belong to
 it. Name a check that succeeds only if the review is clean at the head, and that also runs on drafts.
 
@@ -464,10 +475,10 @@ tracked files stop a review before it starts. The script cannot stop a session t
 
 ## Webhook
 
-Set `DISPATCH_WEBHOOK_URL` and `DISPATCH_WEBHOOK_SECRET`, in the config or in the environment of the dispatcher, to
-send events to a routine. The config has priority. The URL must start with `https://`. This needs `curl` and the perl
-module `Digest::SHA`. The engine never logs the two values or passes them on to sessions, `gh`, `NOTIFY_CMD` or
-`FINDINGS_GATE`.
+Set `DISPATCH_WEBHOOK_URL` and `DISPATCH_WEBHOOK_SECRET`, in the [machine file](#machine-file) or in the environment of
+the dispatcher, to send events to a routine. The machine file has priority. The URL must start with `https://`. This needs
+`curl` and the perl module `Digest::SHA`. The engine never logs the two values or passes them on to sessions, `gh`,
+`NOTIFY_CMD` or `FINDINGS_GATE`.
 
 | Event | When |
 | --- | --- |
@@ -580,19 +591,38 @@ the session say which one it was: `base`, `labels`, `comments`, `ready`, `approv
 
 ## Config
 
-The config is a bash file that the engine sources, so only use one you trust. Except for the [Linear API
-key](#linear-api-key) and the [webhook](#webhook), settings come only from this file, not from the environment.
-`$CONFIG_DIR` is the directory that contains it. Paths must be absolute. Start from
-[example/config.sh](example/config.sh).
+The config of a project is `.dispatch/config.sh` on the default branch of its repository. The engine reads it from
+`origin`, not from the files that are checked out in `REPO_DIR`. A change therefore needs a pull request in the project,
+and applies after the loop is stopped and started again. If `origin` does not answer at the start, the engine says so and
+uses the config of its last fetch. `status`, `cleanup`, `hold` and `release` use the config that the last `run` or `once`
+started with.
+
+Only use a project whose default branch you trust, because its sessions run the code of the project and some keys name
+commands. Never put a secret into the config. Settings do not come from the environment, except for the
+[Linear API key](#linear-api-key) and the [webhook](#webhook).
+
+### File format
+
+The config and the [machine file](#machine-file) look like bash, but the engine reads them as data and never runs them.
+Each line is blank, a comment that starts with `#`, or `KEY=value` without spaces around the `=`. Nothing can follow the
+value, also no comment. If a key is there twice, the last line counts. The engine refuses any other line and any key that
+is not in the table of the file, and says which file and line it is. A value has one of these forms:
+
+| Form | Meaning |
+| --- | --- |
+| `KEY=3` | Letters, digits and `_ . / : @ % + , -`. The value can also be empty. |
+| `KEY='text'` | The text as it is. It cannot contain a `'`. |
+| `KEY="text"` | `$HOME`, `$REPO_DIR` and `$DISPATCH_HOME` stand for their values. In the machine file, a line can only use a key that is set above it. `\n` is a line break. Write `\"`, `\\`, `\$` and `` \` `` for the characters themselves. No other `$` or `\` is allowed. |
+
+### Keys of the project
+
+Paths must be absolute.
 
 | Key | Required or default | Meaning |
 | --- | --- | --- |
 | `LINEAR_TEAM` | required | Linear team key, the part of a ticket ID before the dash. |
 | `GH_REPO` | required | GitHub repository, as `owner/name`. |
-| `REPO_DIR` | required | Local clone that the worktrees are created from. |
-| `DISPATCH_HOME` | required | Directory for the queue, tickets, state and logs. Keep it out of git. |
-| `WORKTREE_ROOT` | required | Directory for the ticket worktrees. |
-| `PROMPT_FILE` | required | Prompt template. |
+| `PROMPT_FILE` | required | Prompt template on the machine. Unlike the config, a prompt in the repository is read from the files that are checked out in `REPO_DIR`, so pull there after it changes. |
 | `GATES` | required | Command that must pass before a push. The engine puts it in the prompt and does not run it. |
 | `BASE_BRANCH` | `main` | Branch on `origin` that new ticket branches start from. |
 | `BRANCH_PREFIX` | `dispatch` | First part of ticket branch names. |
@@ -613,9 +643,9 @@ key](#linear-api-key) and the [webhook](#webhook), settings come only from this 
 | `REVIEW_CAP` | `3` | How many fix rounds a ticket gets before it is parked. See [Caps](#caps). |
 | `CI_CAP` | `10` | How many pushes a ticket gets before it is parked. See [Caps](#caps). |
 | `REVIEW_CONTRACT` | `.github/review-contract.md` | File in the project with the rules for [self-reviews](#self-reviews). |
-| `HIGH_RISK_PATHS` | paths of migrations, authentication, security, Terraform and workflows | Globs, separated by spaces or line breaks. Only a diff that changes a matching file can have an `interrogate` review, and only without `LOCAL_REVIEW`. `""` turns it off. |
-| `REVIEW_CHECKS` | unset | Names of the review checks that must succeed, one per line. See [Ready check](#ready-check). |
-| `FINDING_LABELS` | `DEFECT`, `NEEDS JUSTIFICATION` | Labels of the AI review findings that block, one per line. Add `NIT` to require zero findings. See [Review findings](#review-findings). |
+| `HIGH_RISK_PATHS` | paths of migrations, authentication, security, Terraform and workflows | Globs, separated by spaces or `\n`. Only a diff that changes a matching file can have an `interrogate` review, and only without `LOCAL_REVIEW`. `""` turns it off. |
+| `REVIEW_CHECKS` | unset | Names of the review checks that must succeed, separated by `\n`. See [Ready check](#ready-check). |
+| `FINDING_LABELS` | `DEFECT`, `NEEDS JUSTIFICATION` | Labels of the AI review findings that block, separated by `\n`. Add `NIT` to require zero findings. See [Review findings](#review-findings). |
 | `DEFER_NITS` | unset | `1` lets a session defer a NIT to a follow-up ticket. See [Review findings](#review-findings). |
 | `RULE_AFTER_DEFECTS` | `2` | Number of pull requests with a finding of the same category, not counting NITs, after which the engine files a ticket for a rule. `0` turns this off. See [Rules against recurring findings](#rules-against-recurring-findings). |
 | `RULE_AFTER_NITS` | `3` | The same for NITs. |
@@ -624,8 +654,7 @@ key](#linear-api-key) and the [webhook](#webhook), settings come only from this 
 | `PULL_OWNER` | unset | Name that the `Owner:` line of these issues must have. |
 | `TICKET_TEMPLATE` | title, blank line, description | Text of the ticket file for such an issue. It must contain `@@TITLE@@` and `@@DESCRIPTION@@`, and can use `@@TICKET@@`. Start it with the title, because the first line names the branch. |
 | `FINDINGS_GATE` | unset | Executable with more rules for review findings. See [Ready check](#ready-check). |
-| `LOCAL_REVIEW` | unset | Path of the project's review workflow in the repository, to run its review before each push. See [Local review](#local-review). |
-| `DISPATCH_WEBHOOK_URL`, `DISPATCH_WEBHOOK_SECRET` | unset | Where to send events, and the key that signs them. See [Webhook](#webhook). |
+| `LOCAL_REVIEW` | required | Path of the project's review workflow in the repository, to run its review before each push. `""` turns it off. See [Local review](#local-review). |
 | `NOTIFY_CMD` | unset | Executable to run when a ticket becomes `stuck` or `parked`. |
 
 The prompt template can use `@@TICKET@@`, `@@BRANCH@@`, `@@WORKTREE@@`, `@@GH_REPO@@`, `@@BASE_BRANCH@@`
@@ -635,6 +664,19 @@ and `@@GATES@@`. The engine adds the ticket text and the `DISPATCH_RESULT` instr
 Sessions run builds under the lock with `"$DISPATCH_ENGINE/build-lock.sh" <command>`. Without `BUILD_LOCK`
 the command runs directly. The lock is `flock(2)`, so it also works with `flock <file>` on Linux. When the
 session's job ends for any reason, `build-lock.sh` stops the command and releases the lock.
+
+### Machine file
+
+The file that you pass to `dispatch.sh` has only what differs between machines, in the same [format](#file-format). The
+engine refuses it if it sets any other key, so it cannot override the config of the project. The project cannot set these
+keys either.
+
+| Key | Required or default | Meaning |
+| --- | --- | --- |
+| `REPO_DIR` | required | Local clone that the worktrees are created from. |
+| `DISPATCH_HOME` | required | Directory for the queue, tickets, state and logs. Keep it out of git. |
+| `WORKTREE_ROOT` | required | Directory for the ticket worktrees. |
+| `DISPATCH_WEBHOOK_URL`, `DISPATCH_WEBHOOK_SECRET` | unset | Where to send events, and the key that signs them. See [Webhook](#webhook). |
 
 ### Shared job limit
 
@@ -688,8 +730,8 @@ To let the engine ask Linear about blockers, [pull ready issues](#pull-ready-iss
 Progress and file [tickets for rules](#rules-against-recurring-findings), set `LINEAR_API_KEY` in the environment of the
 dispatcher to a personal API key. For blockers, a read-only key is enough. If you use one, set `RULE_AFTER_DEFECTS` and
 `RULE_AFTER_NITS` to `0`, and do not set `PULL_LABEL`. `LINEAR_API_KEY` comes only from the environment, and a config
-file that sets it is refused. The engine then also needs `curl`. It does not log the key or pass it on to the sessions,
-`gh`, `NOTIFY_CMD` or `FINDINGS_GATE`. Without the key, or if Linear does not answer, only a merged pull request finishes
+or machine file that sets it is refused. The engine then also needs `curl`. It does not log the key or pass it on to the
+sessions, `gh`, `NOTIFY_CMD` or `FINDINGS_GATE`. Without the key, or if Linear does not answer, only a merged pull request finishes
 a blocker, and the engine files no tickets. With `PULL_LABEL`, `run` and `once` do not start without the key.
 
 When the engine starts a new session for a ticket, it moves the Linear issue to the first state of the type "started" in
@@ -716,12 +758,14 @@ resumes a session, so it does not try a failed move again then. Without the key,
 - `push-guard/ABC-12/` has the git hooks and the git config for the ticket's sessions, which each launch restores. It also
   has `pushes` and `refused` for the [caps](#caps), and `self-reviews` and `self-review.lock` for the
   [self-reviews](#self-reviews). `cleanup` removes all of it.
+- `loaded-config.sh` is a copy of the config that the last `run` or `once` started with. Changes to it have no effect on
+  the next start.
 - `dispatch.log` has launches, results and errors. Each start logs the checksum of `dispatch.sh`.
 
 ## Tests
 
 ```bash
-shellcheck ./*.sh example/*.sh self/*.sh tests/run.sh tests/stubs/*
+shellcheck ./*.sh example/*.sh .dispatch/*.sh tests/run.sh tests/stubs/*
 bash tests/run.sh
 ```
 
@@ -738,18 +782,21 @@ A test starts a loop only with `start_loop`, which stops the loop and all its de
 interrupted. The run fails if a process with the temporary directory of the run in its command line is still alive after
 the last test. It lists these processes and stops those in its own process group.
 
+The tests load `.dispatch/config.sh` and the examples with the engine, which refuses unknown keys, bash code and a config
+without `LOCAL_REVIEW`.
+
 ## Tickets of this repository
 
-The engine also runs the tickets of its own repository, with [self/config.sh](self/config.sh) and
-[self/prompt.md](self/prompt.md):
+The engine also runs the tickets of its own repository, with [.dispatch/config.sh](.dispatch/config.sh) and
+[.dispatch/prompt.md](.dispatch/prompt.md). Run it from a clone that is only used for this, which is both the engine and
+`REPO_DIR` in the machine file:
 
 ```bash
-./dispatch.sh self/config.sh run
+./dispatch.sh /path/to/machine.sh run
 ```
 
-Run it from a clone that is only used for this. That clone is both the engine and `REPO_DIR`, and the queue is in
-`~/dispatch-self`. The gate needs `shellcheck`, the [local review](#local-review) needs Node.js, and the engine installs
-the skill of the default [mode](#mode) if it is missing. To update the engine, stop the loop, pull and start it again.
+The gate needs `shellcheck`, the [local review](#local-review) needs Node.js, and the engine installs the skill of the
+default [mode](#mode) if it is missing. To update the engine, stop the loop, pull and start it again.
 
 There is no list of tickets in the repository. A ticket that changes the same files as an earlier one, which is most
 often `dispatch.sh`, gets a `Blocked by:` line that names it. It then starts once the earlier one is merged, and other
