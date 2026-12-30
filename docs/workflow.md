@@ -35,6 +35,8 @@ flowchart TD
   queued -->|cannot start| stuck
   queued -->|cleanup| removed
   running -->|DISPATCH_RESULT: ready| done
+  running -->|DISPATCH_RESULT: ready, but the review verdict at the head is BLOCK| fix_round
+  running -->|the same again at a head that had its round| parked
   running -->|no result, or the watchdog stopped it, and resumes are left| waiting
   running -->|DISPATCH_RESULT: stuck, or MAX_RESUMES used| stuck
   running -->|DISPATCH_RESULT: parked, or stuck with the name of a rule| parked
@@ -97,7 +99,8 @@ flowchart TD
   not reported a result, the ticket then resumes, up to `MAX_RESUMES` times, and after that it is `stuck`.
 - **Park.** A `parked` ticket has one of these reasons: `review-cap`, `size-limit`, `nit-hold`, `awaiting-human` or
   `blocked-by:<ticket>`. The engine reads it from the session's result before it considers a resume, except that the
-  limit of the local review counts whatever the result says. It then reports the reason once and records the ticket's
+  limit of the local review counts whatever the result says. A `ready` with the review verdict `BLOCK` at a head that had
+  its round also parks the ticket, as `review-cap`. The engine then reports the reason once and records the ticket's
   inputs: the base of its pull request, the last change of a label and the last comment by a person, and whether the
   blocker is finished. It compares them later, for one parked ticket in each pass, and the ticket becomes `waiting` when
   one is new. [Parked tickets](../README.md#parked-tickets) says what counts. The queue and a restart of `run` leave the
@@ -108,6 +111,8 @@ flowchart TD
 - **Findings gate.** This part of the ready check holds back a pull request while a finding of the AI review that blocks
   is not addressed. [Review findings](../README.md#review-findings) says when it is. A NIT blocks only if the project
   wants that.
+- **Verdict.** Before the engine accepts `ready`, it reads the verdict of the AI review at the head. With `BLOCK` and no
+  running check, the ticket gets a fix round, or a conflict round if there is a conflict, and never becomes `done`.
 - **Fix round.** The ticket goes through `waiting` and `running` like a resume. [Fix rounds](../README.md#fix-rounds) has
   the rules.
 - **Ticket for a rule.** It is a new ticket, and the one with the finding goes on as before.

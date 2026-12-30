@@ -64,7 +64,7 @@ or on `origin`, the ticket continues from it.
 | --- | --- |
 | `running` | The session has started and its result has not been collected. |
 | `waiting` | The session ended without a result, a [fix round](#fix-rounds) or [conflict round](#conflict-rounds) is queued, or an [input](#parked-tickets) of a parked ticket changed. It resumes when a slot is free. |
-| `done` | The session reported a ready pull request. The next pass checks it. |
+| `done` | The session reported a ready pull request, and the engine saw no [final `BLOCK` verdict](#review-findings) at its head. The next pass checks it. |
 | `in_review` | The [ready check](#ready-check) has not passed. `status` shows what is missing. |
 | `ready_to_merge` | The ready check passed. A person merges the pull request. |
 | `merged` | The pull request is merged. Only `cleanup` is left to do. |
@@ -109,8 +109,8 @@ the subscription, also if the CI pays for its own with API credits.
 - The third reviewed commit in a row with a DEFECT parks the ticket as `review-cap`. The engine does so when the session
   ends, whatever it reports, and `dispatch.log` has the places of the DEFECTs. A push that passes gives the ticket its 2
   fix attempts again, and so does a new [input](#parked-tickets) of the parked ticket.
-- If a DEFECT is wrong, the session says so in a commit message. The review reads the commits, and also the title and the
-  description of the open pull request.
+- If a DEFECT is wrong, the session commits a test that pins the behavior and says so in the commit message. The review
+  reads the commits, and also the title and the description of the open pull request.
 - A review that does not finish refuses the push too, but does not use a fix attempt. This happens if GitHub or Claude
   does not answer, if the contract does not exist, or if the hook cannot read the workflow. As inputs it reads `|` blocks
   and plain or quoted text on one line. It reads no expressions such as `${{ vars.MODEL }}`, and no `\` in double quotes.
@@ -256,19 +256,29 @@ A finding blocks the pull request if its label is in `FINDING_LABELS`, also if i
 are `DEFECT` and `NEEDS JUSTIFICATION`. If your project requires zero findings, add `NIT`. A finding is addressed if one
 of these is true:
 
-- Its thread is resolved. An ordinary comment has no thread, so hide it as resolved instead.
+- Its thread is resolved. An ordinary comment has no thread, so hide it as resolved instead. For a `DEFECT`, this counts
+  only if one of the last 100 commits of the pull request was made after the finding and is not a merge.
 - A worker has answered it. The answer is the last comment in the thread and comes from the GitHub account of the engine.
   The answer to an ordinary comment is another one with a link to it, and the newest one counts. It has one of these
   forms:
   - `🤖 dispatch: Fixed in 1a2b3c4: ...`. The commit is one of the last 100 of the pull request, is not a merge, and was
     made after the finding.
-  - `🤖 dispatch: No change: <reason>`.
+  - `🤖 dispatch: No change: <reason>`, but not for a `DEFECT`.
   - `🤖 dispatch: Deferred to ABC-13: <reason>`, only for a `NIT` and only with `DEFER_NITS=1`. The session creates the
     follow-up ticket, so it needs a tool for that.
+
+So only a commit settles a `DEFECT`: a fix, or a test that pins the disputed behavior.
 
 The engine tells this to the sessions. It does not check that the commit fixes the finding, that the reason is good or that
 the follow-up ticket exists. An answer also does not change a check of the review that failed because of the finding. Such a
 check stays red until a person asks for a new review.
+
+**Verdict.** The summary of the review ends with a verdict and its commit, such as `**Verdict: BLOCK** at 1a2b3c4`. While
+the verdict at the head is `BLOCK`, it counts as an open finding of its own, and the engine does not accept the result
+`ready`. Once no check is running at the head, the ticket gets a [fix round](#fix-rounds) instead of the status `done`, or a
+[conflict round](#conflict-rounds) if there is a conflict. If the head has had that round, the ticket becomes `parked` as
+`review-cap`. If GitHub does not answer or a check is still running, the ticket becomes `done`, and the ready check judges
+the verdict in a later pass.
 
 A thread of the review with another label must be resolved, as any other thread. If the summary of the review counts
 findings that block, but the engine recognizes none of them, the action is `wait`.
@@ -310,6 +320,7 @@ review only after that push. If answers are enough, the session pushes nothing a
 pass checks that head again.
 
 - Each head gets one round. If findings are still open after it, the pull request stays a draft and `status` shows them.
+  If the session then reports `ready` with the [verdict](#review-findings) `BLOCK` at that head, the engine parks the ticket.
 - The engine does not limit the rounds of a ticket. Put a limit into your prompt, and let the session end with
   `parked review-cap`. `round` in the state file has the number of rounds and the head of the last one.
 - A round waits for a slot, a hold and blockers as any other resume, and has its full number of resumes.
@@ -396,8 +407,9 @@ its state file is exactly one of these:
 | `awaiting-human` | A person must decide or do something first. |
 | `blocked-by:ABC-10` | Another ticket must be finished first. |
 
-- The engine does not check these rules, except for the limit of the [local review](#local-review). It tells the session
-  about the reasons, and your prompt says when they apply.
+- The engine does not check these rules, except for the limit of the [local review](#local-review) and the
+  [verdict](#review-findings) `BLOCK` after a round, which both park the ticket as `review-cap`. It tells the session about
+  the reasons, and your prompt says when they apply.
 - `DISPATCH_RESULT: stuck <reason>` also parks the ticket if the text after `stuck` starts with one of these reasons,
   and a space, `,`, `;`, `:` or the end of the line follows, with or without one `.` before it. With any other text, for
   example `size-limit.txt is missing`, the ticket is `stuck`.
