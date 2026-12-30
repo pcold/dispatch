@@ -1917,6 +1917,30 @@ test_base_that_is_closed_counts_also_if_its_ticket_is_stuck() {
   prs '.[0].state = "CLOSED"'; dispatch once
   eq "$(state 1 status) $(state 2 status)" "stuck stuck"
 }
+test_only_the_pull_request_with_the_commit_below_counts() {
+  local old
+  streams 1
+  old="$(author rev-parse origin/main)"
+  push_pr 7 x/api "Change the API" a.txt one
+  # An older pull request of another branch with the same name.
+  author push -q origin "$old:refs/pull/3/head"
+  prs '. + [{number: 3, state: "MERGED", title: "old", headRefName: "x/api", headRefOid: $sha, mergeCommit: {oid: $sha}}]' --arg sha "$old"
+  ticket 1 "Touches: a.txt"
+  dispatch once; eventually started 1
+  write 1 b.txt one; finish_stacked 1
+  prs 'map(if .number == 7 then .state = "CLOSED" else . end)'; dispatch once
+  eq "$(state 1 status), $(state 1 reason)" "stuck, x/api, which its branch builds on, was closed without a merge"
+  [ -z "$(on_origin 1)" ] || fail "pushed the commits of a closed pull request"
+}
+test_base_that_its_author_rebased_and_merged_releases_the_ticket() {
+  stacked_and_ready
+  author checkout -q x/abc-12-y; author commit -q --amend -m "ABC-12: z"
+  author push -q -f origin x/abc-12-y x/abc-12-y:refs/pull/7/head
+  prs '.[0].headRefOid = $sha' --arg sha "$(author rev-parse HEAD)"
+  squash_pr 7
+  caught_up 1 "done, "
+  eq "$(on_origin 1)" "$(tip 1)"
+}
 test_interrupted_catch_up_goes_on_without_a_session() {
   local step
   stacked_and_ready

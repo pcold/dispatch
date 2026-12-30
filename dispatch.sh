@@ -460,35 +460,54 @@ local_head() { # <ticket>; prints the branch and the head of a ticket that is re
   [ "$(sget "$1" status)" != ready_to_push ] || echo "$(sget "$1" branch) $(git -C "$REPO_DIR" rev-parse "refs/heads/$(sget "$1" branch)")"
 }
 follow_base() { # <ticket>; sets head if its base is not merged, or catch_up if it is; 1 if it must wait, 2 if it is stuck
-  local found pr merge owner
+  local list found pr merge owner open=""
+  catch_up="$(sget "$1" release)" # decided by an attempt that was interrupted
+  [ -z "$catch_up" ] || return 0
+  # The open ones, then the merged ones, and the newest one again as the last line.
   # shellcheck disable=SC2016
-  read -r found pr head merge <<< "$(gh pr list -R "$GH_REPO" --head "$base" --base "$BASE_BRANCH" --state all \
+  list="$(gh pr list -R "$GH_REPO" --head "$base" --base "$BASE_BRANCH" --state all \
     --json number,state,headRefOid,isCrossRepository,mergeCommit < /dev/null 2>> "$DISPATCH_HOME/dispatch.log" |
-    jq -r 'map(select(.isCrossRepository != true)) | (map(select(.state == "OPEN")) + map(select(.state == "MERGED")) + .)[0] // {state: "none"} |
+    jq -r 'map(select(.isCrossRepository != true)) | (sort_by([.state != "OPEN", .state != "MERGED", -.number])[],
+      ((max_by(.number) // {state: "none"}) | .state = "last " + .state)) |
       "\(.state) \(.number) \(.headRefOid) \(.mergeCommit.oid)"')"
-  case "$found" in
-    OPEN) return 0 ;;
-    MERGED) catch_up="release $pr $head $merge" head=""; return 0 ;;
-    "") return 1 ;;
-    CLOSED)
-      # An earlier pull request of the same branch name does not count, only one with the commit that this branch builds on.
-      git -C "$REPO_DIR" fetch -q origin "refs/pull/$pr/head" 2>> "$DISPATCH_HOME/dispatch.log"
-      if in_branch "$(sget "$1" stacked)" "$head"; then
-        mark_stuck "$1" "$base, which its branch builds on, was closed without a merge"
-        return 2
-      fi ;;
-  esac
-  head=""
+  [ -n "$list" ] || return 1
+  # A branch name can be used again. So only a pull request with the commit that this ticket builds on counts.
+  while read -r found pr head merge; do
+    [ "$found" != last ] || break
+    git -C "$REPO_DIR" cat-file -e "$head^{commit}" 2>/dev/null ||
+      git -C "$REPO_DIR" fetch -q origin "refs/pull/$pr/head" < /dev/null 2>> "$DISPATCH_HOME/dispatch.log"
+    if in_branch "$(sget "$1" stacked)" "$head"; then
+      [ "$found" != OPEN ] || return 0
+      end_base "$1" "$found" "$pr" "$head" "$merge"
+      return
+    fi
+    [ "$found" != OPEN ] || open="${open:-$head}"
+  done <<< "$list"
+  # An open one can have lost the commit in a rebase by its author.
+  head="$open"
+  [ -z "$head" ] || return 0
   owner="$(ticket_of "$base")"
   case "$(sget "$owner" status)" in
     ready_to_push) read -r _ head <<< "$(local_head "$owner")" ;;
     # Its session works on the branch now, so stay with what this branch has of it.
     running | waiting | stuck | parked | "done") head="$(git -C "$REPO_DIR" merge-base "refs/heads/$base" "refs/heads/$(sget "$1" branch)")" ;;
     *)
-      mark_stuck "$1" "$base, which its branch builds on, has no pull request, and no ticket works on it"
-      return 2 ;;
+      read -r _ found pr head merge <<< "${list##*$'\n'}"
+      end_base "$1" "$found" "$pr" "$head" "$merge"
+      return ;;
   esac
   [ -n "$head" ]
+}
+end_base() { # <ticket> <state of the pull request below> <number> <head> <merge commit>; for follow_base
+  head=""
+  if [ "$2" = MERGED ]; then
+    catch_up="release $3 $4 $5"
+    sset "$1" release "$catch_up"
+    return 0
+  fi
+  mark_stuck "$1" "$base, which its branch builds on, $([ "$2" = CLOSED ] && echo "was closed without a merge" ||
+    echo "has no pull request, and no ticket works on it")"
+  return 2
 }
 claim_slot() { # <ticket>; locks a free slot in SLOT_DIR as descriptor 9; fails if there is none
   # The job inherits the descriptor, so the kernel frees the slot when the job ends, also after a crash.
@@ -1270,6 +1289,7 @@ prepare_worktree() { # <ticket>
   sset "$t" worktree "$wt"
   sset "$t" branch "$branch"
   sset "$t" base "$base"
+  sset "$t" stacked "$head" # before the launch, which can still be put off
   sset "$t" stream "$([ -n "$base" ] && stream_of "$base" || echo "$t")"
   # If the directory is gone, git still has it registered and would refuse to add it again.
   git -C "$REPO_DIR" worktree remove "$wt" 2>/dev/null
