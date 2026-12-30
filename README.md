@@ -627,6 +627,10 @@ The tests replace `claude`, `gh`, `curl` and the clock with stubs. At the end, a
 request that the stubs got, and checks those to Linear against [tests/linear.graphql](tests/linear.graphql). The first
 run installs the parser from npm into `tests/node_modules`. CI runs the tests under the runner's bash and under bash 3.2.
 
+A test starts a loop only with `start_loop`, which stops the loop and all its descendants when the test ends, fails or is
+interrupted. The run fails if a process with the temporary directory of the run in its command line is still alive after
+the last test. It lists these processes and stops those in its own process group.
+
 ## Tickets of this repository
 
 The engine also runs the tickets of its own repository, with [self/config.sh](self/config.sh) and
