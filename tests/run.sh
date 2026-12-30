@@ -2899,7 +2899,7 @@ parked_because() { # <why>
   case "$(state 1 why)" in "$1"*) ;; *) fail "parked because: $(state 1 why)" ;; esac
 }
 CI_HEADS=(aaaaaaa1111111111111111111111111111111aa ddddddd4444444444444444444444444444444dd eeeeeee5555555555555555555555555555555ee)
-ci_review() { # <number> <open DEFECTs> <new DEFECTs> [head]; the CI has reviewed another head of ABC-1, and one pass sees it
+ci_finds() { # <number> <open DEFECTs> <new DEFECTs> [head]; the CI has reviewed another head of ABC-1
   local head="${4:-${CI_HEADS[$1 - 1]}}"
   pr "$FINDINGS | .headRefOid = \"$head\" | .oid = \"$head\" | .isDraft = false |
     .commits = [{oid: \"$head\", committedDate: \"2026-01-0$1T00:00:00Z\", parents: {totalCount: 1}}] |
@@ -2907,7 +2907,10 @@ ci_review() { # <number> <open DEFECTs> <new DEFECTs> [head]; the CI has reviewe
       .first.nodes[0].createdAt = (if \$n < $3 then \"2026-01-0$1T01:00:00Z\" else \"2025-01-01T00:00:00Z\" end)] |
     .comments = [comment(1; review(\"<!-- claude-review -->\\n<!-- claude-review-head: $head $SHA eA== 0 -->\\n<!-- claude-review-history: $1 1 x -->\\n\" +
       \"**Verdict: \" + (if $2 > 0 then \"BLOCK\" else \"CLEAN\" end) + \"** at \`${head:0:7}\`\\n\\n- DEFECT: $2\\n\"))]"
-  finish 1 0 "DISPATCH_RESULT: ready 7 $head"; dispatch once; dispatch once
+}
+ci_review() { # <number> <open DEFECTs> <new DEFECTs>; the session of ABC-1 ends after that review
+  ci_finds "$@"
+  finish 1 0 "DISPATCH_RESULT: ready 7 ${CI_HEADS[$1 - 1]}"; dispatch once; dispatch once
 }
 test_converging_reviews_of_the_ci_go_on_past_two() {
   queue 1; dispatch once; eventually started 1
@@ -2931,6 +2934,32 @@ test_repeated_defect_of_the_ci_parks() {
   # Two are left, and only one of them is new.
   ci_review 2 2 1
   parked_because "no fix round is left because a DEFECT that was already reported is back"
+}
+test_second_review_of_a_head_that_still_has_a_defect_parks() {
+  queue 1; dispatch once; eventually started 1
+  ci_review 1 3 3; eventually started 2
+  # The session only answered and asked for a new review, which still finds one.
+  ci_finds 2 1 1 "${CI_HEADS[0]}"
+  commit fixed; refused_by_reviews "a DEFECT that was already reported is back"
+  finish 1; dispatch once
+  parked_because "a push was refused because a DEFECT that was already reported is back"
+}
+test_no_round_starts_before_the_reviews_are_read() {
+  queue 1; dispatch once; eventually started 1
+  ci_review 1 2 2; eventually started 2
+  touch "$STUB/reviews-down"
+  ci_review 2 2 2
+  eq "$(state 1 status) $(state 1 reason)" "in_review could not read the reviews of PR #7"
+  started 2 || fail "started a round without the last review"
+  rm "${STUB:?}/reviews-down"; dispatch once
+  parked_because "no fix round is left because the DEFECT count did not drop, from 2 to 2"
+}
+test_unreadable_record_of_the_reviews_parks_instead_of_a_round() {
+  reported
+  echo "no JSON" > "$T/d/state/ABC-1.reviews"
+  checked "$FINDINGS | .threads = [found(\"DEFECT\")]" parked review-cap ""
+  parked_because "no fix round is left because the engine could not read its reviews, see dispatch.log"
+  started 1 || fail "started a round"
 }
 test_local_reviews_and_those_of_the_ci_have_one_ceiling() {
   queue 1; dispatch once; eventually started 1

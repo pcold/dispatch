@@ -333,7 +333,8 @@ of the status `done`:
 
 1. If there is a merge conflict and the head has had no [conflict round](#conflict-rounds), the ticket gets one.
 2. If the head has had no [fix round](#fix-rounds), the ticket gets one.
-3. The ticket becomes `parked` as `review-cap`. This also happens instead of a round that a [cap](#caps) does not allow.
+3. The ticket becomes `parked` as `review-cap`. This also happens instead of a round that the
+   [progress of the reviews](#progress-of-the-reviews) or a [cap](#caps) does not allow.
 
 If the review blocks on findings other than a `DEFECT`, answers are enough only after a new review. The session answers the
 findings and asks for one at the same head.
@@ -423,6 +424,8 @@ the hook refuses every further push, if one of these is true. The reason of the 
 - The engine reads the reviews of the CI from the summary comment of the shared review of
   [pcold/actions](https://github.com/pcold/actions), before each push and when it checks the pull request. That comment
   has the number of reviews. The engine sees only the last review, so one that it missed has no DEFECT count.
+- While GitHub does not answer, no round starts and the hook refuses the push. If the engine cannot read its own record of
+  the reviews, it parks the ticket instead of starting a round.
 - The CI review comments only on a new DEFECT, but counts all that stand. So if it counts more than it has commented on
   since the last push, one is back.
 - If the CI reviews the same head again and still finds a DEFECT, that one still stands.

@@ -689,6 +689,11 @@ start_round() { # <ticket> <round|conflict> <sha> <pr info> <reason>; queues one
 reviews() { # <ticket> <command of reviews.sh>
   DISPATCH_REVIEW_CAP="$REVIEW_CAP" "$ENGINE/reviews.sh" "$STATE/$1.reviews" "${@:2}" 2>> "$DISPATCH_HOME/dispatch.log"
 }
+new_reviews() { # <ticket> <pr info> <branch>; records the last review of the CI, and fails if it is new and GitHub does not answer
+  local n; n="$(printf '%s' "$2" | jq -r .reviews)"
+  # One more request only after a new review.
+  [ "$n" = 0 ] || [ "$n" = "$(sget "$1" ci_reviews)" ] || { reviews "$1" fetch "$GH_REPO" "$3" && sset "$1" ci_reviews "$n"; }
+}
 cap_reached() { # <ticket>; prints why the ticket gets no other round, because the push of the round would be refused, or nothing
   local pushes
   pushes="$(grep -c . "$DISPATCH_HOME/push-guard/$1/pushes" 2> /dev/null)"
@@ -746,7 +751,7 @@ refuse_ready() { # <ticket> <pr>; true if the verdict at the head is BLOCK. Queu
   [ -n "$head" ] && [ "$branch" = "$(sget "$1" branch)" ] || return 1
   # Not "blocked" while a check runs, because that can be a new review of this head. check_pr waits for its end.
   read -r check detail <<< "$(ready_check "$info" "$head")"
-  [ "$check" = blocked ] || return 1
+  [ "$check" = blocked ] && new_reviews "$1" "$info" "$branch" || return 1
   log_findings "$1" "$2" "$info"
   had_round "$1" "$head"
   pr_action "$1" "done" draft "$check" "$merge" "$2" "$head" "$detail"
@@ -762,7 +767,7 @@ is_unreviewed() { # <ticket> <sha>; true if a local review of the ticket has sta
     [ "$(jq -s --arg head "$2" 'any(.[]; .head == $head and .defects == 0)' "$STATE/$1.reviews" 2>> "$DISPATCH_HOME/dispatch.log")" != true ]
 }
 check_pr() { # <ticket>; its session reported a ready pull request
-  local t="$1" pr sha info found=unreadable head="" merge="-" branch check="-" detail="" action reason n
+  local t="$1" pr sha info found=unreadable head="" merge="-" branch check="-" detail="" action reason
   [[ "$(sget "$t" result)" =~ ^ready\ ([0-9]+)\ ([0-9a-f]{40})$ ]] || { check_branch "$t"; return 0; }
   pr="${BASH_REMATCH[1]}" sha="${BASH_REMATCH[2]}"
   if info="$(pr_info "$pr")"; then
@@ -770,12 +775,7 @@ check_pr() { # <ticket>; its session reported a ready pull request
     read -r found head merge branch <<< "$(printf '%s' "$info" |
       jq -r '(if .state != "OPEN" then .state | ascii_downcase elif .isDraft then "draft" else "ready" end) +
         " \(.headRefOid) \(.mergeStateStatus)/\(.mergeable) \(.headRefName)" + if .isCrossRepository then " of a fork" else "" end')"
-    if [ "$branch" = "$(sget "$t" branch)" ]; then
-      log_findings "$t" "$pr" "$info"
-      n="$(printf '%s' "$info" | jq -r .reviews)"
-      # One more request only after a new review.
-      [ "$n" = 0 ] || [ "$n" = "$(sget "$t" ci_reviews)" ] || ! reviews "$t" fetch "$GH_REPO" "$branch" || sset "$t" ci_reviews "$n"
-    else found=other-branch; fi
+    if [ "$branch" = "$(sget "$t" branch)" ]; then log_findings "$t" "$pr" "$info"; else found=other-branch; fi
   fi
   case "$found" in
     unreadable | other-branch | closed)
@@ -784,6 +784,8 @@ check_pr() { # <ticket>; its session reported a ready pull request
       [ "$(sget "$t" status)" != merged ] || return 0
       ;;
     draft | ready)
+      # Without them, a round could start whose push the hook refuses.
+      new_reviews "$t" "$info" "$branch" || { because "$t" "could not read the reviews of PR #$pr"; return 0; }
       read -r check <<< "$(ready_check "$info" "$sha")"
       detail="${check#* }" check="${check%% *}"
       # A push with --no-verify skips the hook that runs the local review.
@@ -1329,7 +1331,7 @@ DISPATCH_RESULT: parked <rule>
 DISPATCH_RESULT: stuck <short reason>
 
 Use parked if a rule stops you and another attempt would fail the same way. <rule> is exactly one of:
-- review-cap: the ticket has used all the reviews, review rounds or pushes that it may have
+- review-cap: the reviews make no progress, or the ticket has used all the reviews or pushes that it may have
 - size-limit: the change is larger than the project allows
 - nit-hold: only minor review findings are left, and the project does not let you go on
 - awaiting-human: a person must decide or do something first
