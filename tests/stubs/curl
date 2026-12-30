@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Stub curl: answers a Linear request for ABC-<n> with the state type in $STUB/linear/ABC-<n>, or like Linear does for
-# an unknown issue. Records its arguments and its config from stdin. Answers with HTTP 500 while $STUB/linear-down exists.
+# an unknown issue. Records its arguments and its config from stdin. Answers with HTTP 500 while $STUB/linear-down exists,
+# and with an error and HTTP 200 while $STUB/linear-error exists.
 # A webhook call, which signs its body, is recorded in $STUB/webhook/<n>.body and .config. It answers with the HTTP status
 # in $STUB/webhook-code (default 200), or fails with $STUB/webhook-fails, which holds the time of the TLS handshake.
 # While $STUB/webhook-killed exists, it is killed before it can write anything.
@@ -32,6 +33,7 @@ answer() { # [HTTP status]; prints the body from stdin and what -w asks for, and
 case " $* " in *" --fail "*) fail=1 ;; esac
 case " $* " in *' -w \n%{http_code} '*) format='\n%{http_code}' ;; esac
 [ ! -f "$STUB/linear-down" ] || answer 500 <<< "<html>down</html>"
+[ ! -f "$STUB/linear-error" ] || answer <<< '{"errors":[{"message":"Internal error"}],"data":null}'
 while [ "$#" -gt 0 ] && [ "$1" != --data ]; do shift; done
 touch "$STUB/issues"
 case "$2" in

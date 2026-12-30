@@ -90,6 +90,7 @@ stuck running
 stuck waiting
 stuck merged
 stuck removed
+parked waiting
 parked merged
 parked removed
 done in_review
@@ -185,15 +186,18 @@ mark_merged() { # <ticket> <pr> <sha> <reason>; fails if the event is not saved,
   queue_event merged "$1" "$2" "$3" "$4" "$2" || return 1
   set_status "$1" merged
 }
+escalate() { # <stuck|parked> <ticket> <reason>; called once, when the ticket gets the status
+  queue_event "$1" "$2" "" "" "$3" "$(date +%s)-$$" # each time is an event of its own
+  log "$2: $1: $3"
+  # In the background, so that a slow command cannot stop the loop.
+  if [ -n "$NOTIFY_CMD" ]; then
+    nohup "$NOTIFY_CMD" "$1" "$2" "$3" < /dev/null >> "$DISPATCH_HOME/dispatch.log" 2>&1 3<&- &
+  fi
+}
 mark_stuck() { # <ticket> <reason>
   sset "$1" reason "$2"
   set_status "$1" stuck
-  queue_event stuck "$1" "" "" "$2" "$(date +%s)-$$" # each time is an event of its own
-  log "$1: stuck: $2"
-  # In the background, so that a slow command cannot stop the loop.
-  if [ -n "$NOTIFY_CMD" ]; then
-    nohup "$NOTIFY_CMD" stuck "$1" "$2" < /dev/null >> "$DISPATCH_HOME/dispatch.log" 2>&1 3<&- &
-  fi
+  escalate stuck "$1" "$2"
 }
 rule_block() { # <result>; prints the reason to park the ticket, or nothing if no rule blocks it
   local result ticket rule='review-cap|size-limit|nit-hold|awaiting-human|blocked-by:[[:space:]]*([a-z0-9]+-[0-9]+)'
@@ -263,15 +267,17 @@ has_pr_of() { # <ticket>; true if the title or the branch of a pull request on s
   [ "$(jq --arg t "$1" 'any(.[]; (.title | startswith($t + ":")) or
     (.headRefName | test("/" + $t + "-"; "i")))' 2>/dev/null)" = true ]
 }
-is_merged() { # <ticket>; false if GitHub cannot answer
+is_merged() { # <ticket>; 1 if not, 2 if GitHub does not answer
   local recent="$STATE/merged-prs.json" key prs
   # GitHub cannot search for a part of a branch name, so look through the latest merges. One list serves a whole pass.
   if [ ! -f "$recent" ] && merged_prs 200 sort:updated-desc > "$recent.tmp"; then mv -f "$recent.tmp" "$recent"; fi
   if [ -f "$recent" ] && has_pr_of "$1" < "$recent"; then return 0; fi
   # Older ones: the text search covers titles, and "head:" finds branches that start with the text.
   key="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
-  prs="$(merged_prs 100 "(\"$1\" OR head:$BRANCH_PREFIX/$key-)")" || return 1
-  printf '%s' "$prs" | has_pr_of "$1"
+  prs="$(merged_prs 100 "(\"$1\" OR head:$BRANCH_PREFIX/$key-)")" || return 2
+  if printf '%s' "$prs" | has_pr_of "$1"; then return 0; fi
+  [ -f "$recent" ] || return 2
+  return 1
 }
 linear_error() { # <answer>; prints the reason that it gives, or nothing
   printf '%s' "$1" | jq -r '.errors[0].message // empty | gsub("[[:cntrl:]]"; " ")' 2>/dev/null
@@ -292,12 +298,13 @@ linear() { # <request>; sends JSON to the Linear API and prints the answer, fail
   fi
   printf '%s' "$answer"
 }
-is_closed_in_linear() { # <ticket>; true if it is Done or Canceled, false without a key or an answer
+is_closed_in_linear() { # <ticket>; 0 if it is Done or Canceled, 1 if not, 2 without a key or an answer
   local answer
-  answer="$(linear "{\"query\":\"{ issue(id: \\\"$1\\\") { state { type } } }\"}")" || return 1
+  answer="$(linear "{\"query\":\"{ issue(id: \\\"$1\\\") { state { type } } }\"}")" || return 2
   # The types are the same in every team, unlike the names of the states.
-  case "$(printf '%s' "$answer" | jq -r '.data.issue.state.type' 2>/dev/null)" in
+  case "$(printf '%s' "$answer" | jq -r '.data.issue.state.type // empty' 2>/dev/null)" in
     completed | canceled) return 0 ;;
+    "") return 2 ;; # an error, which can also come with HTTP 200
   esac
   return 1
 }
@@ -364,7 +371,6 @@ start_ticket() { # <ticket>; 0 launched, finished or refused, 1 this ticket must
 }
 fill_slots() {
   local t line
-  rm -f "${STATE:?}/merged-prs.json"
   for t in $(tickets_with_state); do
     [ "$(sget "$t" status)" = waiting ] || continue
     start_ticket "$t"
@@ -670,14 +676,99 @@ check_pr() { # <ticket>; its session reported a ready pull request
     *) because "$t" "$reason" ;;
   esac
 }
+# What a parked ticket waits for, as "<base> <label> <comment> <merged> <closed>", each 0 if there is none:
+#   base     the commit of BASE_BRANCH that its pull request is based on; a merge into BASE_BRANCH alone does not change it
+#   label    the time at which a person last added or removed a label; not the labels, because workflows change them too
+#   comment  the time of the last comment, review comment or answer in a thread by a person who can decide something
+#   merged   1 if the ticket of a "blocked-by:" reason has a merged pull request, "-" if GitHub does not say
+#   closed   1 if that ticket is closed in Linear, "-" if Linear does not say
+park_inputs() { # <ticket> <reason>; fails if GitHub does not answer
+  local head label="" comment="" base=0 merged=0 closed=0
+  # shellcheck disable=SC2016
+  read -r head label comment <<< "$(gh api graphql -f owner="${GH_REPO%%/*}" -f repo="${GH_REPO#*/}" -f branch="$(sget "$1" branch)" -f query='
+    query($owner: String!, $repo: String!, $branch: String!) { repository(owner: $owner, name: $repo) {
+      pullRequests(headRefName: $branch, first: 30, orderBy: {field: CREATED_AT, direction: DESC}) { nodes {
+        headRefOid isCrossRepository
+        labels: timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) { nodes {
+          ... on LabeledEvent { createdAt actor { __typename } }
+          ... on UnlabeledEvent { createdAt actor { __typename } }
+        } }
+        comments(last: 100) { nodes { author { __typename } authorAssociation viewerDidAuthor createdAt body } }
+        reviews(last: 10, states: [COMMENTED, CHANGES_REQUESTED]) { nodes { author { __typename } authorAssociation
+          viewerDidAuthor createdAt: submittedAt body first: comments(first: 1) { nodes { body } } } }
+      } }
+    } }' < /dev/null 2>> "$DISPATCH_HOME/dispatch.log" | jq -r '
+    .data.repository.pullRequests.nodes | map(select(.isCrossRepository | not)) |
+    # An answer in a thread is a review with one comment. Anyone can comment in a public repository.
+    def by_person: .author.__typename == "User" and (.authorAssociation | test("^(OWNER|MEMBER|COLLABORATOR)$")) and
+      ((.viewerDidAuthor and (.first.nodes[0].body // .body | startswith("🤖 dispatch:"))) | not);
+    [.[].labels.nodes[] | select(.actor.__typename == "User") | .createdAt] as $labels |
+    [.[] | (.comments, .reviews).nodes[] | select(by_person) | .createdAt] as $comments |
+    "\(.[0].headRefOid // 0) \($labels | max // 0) \($comments | max // 0)"' 2>> "$DISPATCH_HOME/dispatch.log")"
+  [ -n "$comment" ] || return 1
+  if [ "$head" != 0 ]; then
+    # Only the first page lists the changed files.
+    base="$(gh api "repos/$GH_REPO/compare/$BASE_BRANCH...$head?per_page=1&page=2" --jq .merge_base_commit.sha \
+      < /dev/null 2>> "$DISPATCH_HOME/dispatch.log")" && [[ "$base" =~ ^[0-9a-f]{40}$ ]] || return 1
+  fi
+  if [[ "$2" = blocked-by:* ]]; then
+    is_merged "${2#*:}"
+    case "$?" in 0) merged=1 ;; 2) merged=- ;; esac
+    is_closed_in_linear "${2#*:}"
+    case "$?" in 0) closed=1 ;; 2) closed=- ;; esac
+  fi
+  echo "$base $label $comment $merged $closed"
+}
+check_inputs() { # <ticket>; lets a parked ticket run again if one of its inputs is new
+  local now base label comment merged closed old_base old_label old_comment old_merged old_closed changed="" reviews="$STATE/$1.reviews"
+  now="$(park_inputs "$1" "$(sget "$1" reason)")" || return 0
+  read -r base label comment merged closed <<< "$now"
+  read -r old_base old_label old_comment old_merged old_closed <<< "$(sget "$1" inputs)"
+  if [ -z "$old_base" ]; then sset "$1" inputs "$now"; return 0; fi
+  # Only something newer counts. A deleted comment, or a blocker that GitHub or Linear cannot confirm now, does not.
+  [ "$base" = 0 ] || [ "$base" = "$old_base" ] || changed="base"
+  [[ ! "$label" > "$old_label" ]] || changed="labels"
+  [[ ! "$comment" > "$old_comment" ]] || changed="comments"
+  # If the blocker was finished in one of the two ways, the other one is no news.
+  if [ "$old_merged" != 1 ] && [ "$old_closed" != 1 ]; then
+    case "$old_merged$merged $old_closed$closed" in "01 "* | *" 01") changed="blocker" ;; esac
+  fi
+  if [ -z "$changed" ]; then
+    # What was not known can be older than the park, so it is recorded and not taken for a change.
+    [ "$old_merged" != - ] || old_merged="$merged"
+    [ "$old_closed" != - ] || old_closed="$closed"
+    sset "$1" inputs "$old_base $old_label $old_comment $old_merged $old_closed"
+    return 0
+  fi
+  if [ -s "$reviews" ]; then
+    # local-review.sh refuses every push after a record that parks, so the ticket gets its fix attempts again.
+    if ! jq -sc 'if .[-1].parks then .[-1] += {parks: false, round: 0} else . end | .[]' "$reviews" > "$reviews.tmp" ||
+      ! mv -f "$reviews.tmp" "$reviews"; then log "$1: could not reset its local reviews; will retry"; return 0; fi
+  fi
+  draft_before "$1" resume-queued "a change: $changed"
+  sset "$1" unparked "This ticket was parked: $(sget "$1" reason). Since then there is a new input: $changed."
+  sset "$1" resumes 0
+  set_status "$1" waiting
+  because "$1" "no longer parked, because of a change: $changed"
+}
 check_prs() {
-  local t
+  local t n next="" min=0 max=0
   for t in $(tickets_with_state); do
     case "$(sget "$t" status)" in
       "done" | in_review | ready_to_merge) check_pr "$t" ;;
-      waiting | stuck | parked) check_branch "$t" ;;
+      waiting | stuck) check_branch "$t" ;;
+      parked)
+        n="$(sget "$t" checked)" n="${n:-0}"
+        if [ -z "$next" ] || [ "$n" -lt "$min" ]; then next="$t" min="$n"; fi
+        [ "$n" -le "$max" ] || max="$n"
+        ;;
     esac
   done
+  # Only one parked ticket in each pass, in turn, so that many of them cannot use up the request limit of GitHub.
+  [ -n "$next" ] || return 0
+  sset "$next" checked "$((max + 1))"
+  check_branch "$next"
+  [ "$(sget "$next" status)" != parked ] || check_inputs "$next"
 }
 
 # ---------- rules against recurring findings ----------
@@ -934,6 +1025,9 @@ third commit in a row that is reviewed and has a DEFECT parks the ticket. Do not
 then stays a draft.
 
 END
+  if [ -n "$(sget "$1" unparked)" ]; then
+    printf '%s\n%s\n\n' "$(sget "$1" unparked)" "Look at it before anything else, because it can change what stopped the ticket."
+  fi
   if [ -s "$STATE/$1.round" ]; then
     echo "This session is a fix round or a conflict round. This was open when it was queued. Handle all of it in this round:"
     echo
@@ -1019,14 +1113,19 @@ finish_job() { # <ticket> [why the engine stopped it]
   fi
   if [ -z "$block" ] && [ "${code:-0}" = 0 ] && [[ "$result" =~ ^ready\ [0-9]+\ [0-9a-f]{40}$ ]]; then
     rm -f "${STATE:?}/${t:?}.round"
+    sset "$t" unparked ""
     set_status "$t" "done"
     log "$t: done: $result"
   elif [ -n "$block" ]; then
     # Another attempt would fail the same way, so this uses no resume.
+    log "$t: the session reported: $result"
+    sset "$t" unparked ""
+    sset "$t" inputs "$(park_inputs "$t" "$block")" # if GitHub does not answer, the next pass records them
     sset "$t" reason "$block"
     set_status "$t" parked
-    log "$t: parked: $block; the session reported: $result"
+    escalate parked "$t" "$block"
   elif [ "${result#stuck }" != "$result" ]; then
+    sset "$t" unparked ""
     mark_stuck "$t" "${result#stuck }"
   else
     why="${2:-exit code ${code:-unknown} without a valid DISPATCH_RESULT}"
@@ -1208,6 +1307,7 @@ run() { # <run|once>
     if ! cleanup_is_running; then
       [ "$retry" != run ] || retry_incomplete
       retry=""
+      rm -f "${STATE:?}/merged-prs.json"
       check_prs
       reap
       file_rules
@@ -1228,6 +1328,9 @@ status() {
   echo "running: $(running_count) of $MAX_JOBS"
   echo "queued: $(queue_lines | tr '\n' ' ')"
   echo "held: $(for t in "$STATE"/*.held; do [ ! -e "$t" ] || basename "$t" .held; done | tr '\n' ' ')"
+  echo "parked: $(for t in $(tickets_with_state); do
+    [ "$(sget "$t" status)" != parked ] || printf '%s (%s) ' "$t" "$(sget "$t" reason)"
+  done)"
   for t in $(tickets_with_state); do
     printf '%s %s attempt=%s pid=%s branch=%s %s\n' "$t" "$(sget "$t" status | grep . || echo queued)" "$(sget "$t" attempt)" \
       "$(sget "$t" pid)" "$(sget "$t" branch)" "$(sget "$t" reason)"
