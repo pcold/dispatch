@@ -11,7 +11,7 @@ plain_git() { # git in a repository of its own, so that no setting of the clone,
   env -i PATH="$PATH" HOME=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$tmp/tree" "$@"
 }
 review() { # prints the result as JSON
-  local base prs ref objects
+  local base prs uses objects action="$tmp/action"
   # The variables of the hook tie git to the ticket's repository, and turn on the push guard.
   # shellcheck disable=SC2046
   unset $(git rev-parse --local-env-vars)
@@ -26,13 +26,18 @@ review() { # prints the result as JSON
   prs="$(gh pr list -R "$DISPATCH_GH_REPO" --head "$branch" --state open --json title,body,isCrossRepository)" || return
   { printf '%s' "$prs" | jq -r '.[] | select(.isCrossRepository != true) | .title, .body' &&
     plain_git log "$base..$sha" && plain_git diff --patch-with-raw "$base...$sha"; } > "$tmp/changes" || return
-  ref="$(sed -nE 's|^ *uses: *pcold/actions/\.github/workflows/claude-review\.yml@([A-Za-z0-9][^[:space:]]*).*|\1|p' \
+  uses="$(sed -nE \
+    -e 's#^ *uses: *(pcold/actions/\.github/workflows/claude-review\.yml@[A-Za-z0-9][^[:space:]]*).*#\1#p' \
+    -e 's#^ *uses: *(\./\.github/workflows/claude-review\.yml)([[:space:]].*)?$#\1#p' \
     "$tmp/tree/$DISPATCH_LOCAL_REVIEW" | head -n 1)"
-  [ -n "$ref" ] || { echo "$DISPATCH_LOCAL_REVIEW does not use the review of pcold/actions" >&2; return 1; }
-  git init -q "$tmp/action" && git -C "$tmp/action" fetch -q --depth 1 https://github.com/pcold/actions "$ref" &&
-    git -C "$tmp/action" checkout -q FETCH_HEAD || return
+  case "$uses" in
+    ./*) action="$tmp/tree" ;; # pcold/actions itself, where CI runs the review of the commit
+    *@*) git init -q "$action" && git -C "$action" fetch -q --depth 1 https://github.com/pcold/actions "${uses#*@}" &&
+      git -C "$action" checkout -q FETCH_HEAD || return ;;
+    *) echo "$DISPATCH_LOCAL_REVIEW does not use the review of pcold/actions" >&2; return 1 ;;
+  esac
   "$engine/reviews.sh" "$DISPATCH_REVIEWS" earlier > "$tmp/earlier" || return
-  cd "$tmp/tree" && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 node "$engine/local-review.mjs" "$tmp/action" \
+  cd "$tmp/tree" && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 node "$engine/local-review.mjs" "$action" \
     "$DISPATCH_LOCAL_REVIEW" "$tmp/changes" "$base" "$sha" "$tmp/earlier"
 }
 
