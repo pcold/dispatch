@@ -82,7 +82,8 @@ or on `origin`, the ticket continues from it.
 | `parked` | A rule blocks the ticket, so another attempt would fail the same way. The engine starts it again only after [one of its inputs has changed](#parked-tickets). `status` shows the reason. |
 | `stuck` | The ticket could not start, the session reported a problem, or it has no resumes left. `status` shows the reason. |
 
-[docs/workflow.md](docs/workflow.md) has a diagram of every status change, and of the planned ones.
+[docs/workflow.md](docs/workflow.md) shows the main path, [why a ticket stopped](docs/workflow.md#why-it-stopped) and what
+clears it, and a diagram of every status change.
 
 `hold` works in every status. A running session continues, but the engine does not start or resume the ticket
 until `release`.
