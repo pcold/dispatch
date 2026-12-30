@@ -3222,16 +3222,23 @@ suite_with() { # <tests>; prints the path of a copy of this suite with these tes
   echo "$dir/run.sh"
 }
 test_suite_fails_if_a_loop_outlives_it() {
-  local suite
+  local suite reader alive=yes
   suite="$(suite_with 'test_copy() {
+    # Like a person who reads a file of the test in another terminal.
+    perl -e "setpgrp; exec @ARGV" sh -c "sleep 30; :" "$T/reader" & echo "$!" > "$LOOP_PID.reader"
     "$BASH" "$ROOT/dispatch.sh" "$T/config.sh" run &
     eventually test -s "$T/d/dispatch.pid"; cp "$T/d/dispatch.pid" "$LOOP_PID"
   }')"
   ! LOOP_PID="$T/pid" TMPDIR="$T" "$BASH" "$suite" '^test_copy$' > "$T/out" 2>&1 || fail "the suite passed"
+  reader="$(cat "$T/pid.reader")"
+  ! gone "$reader" || alive=no
+  "$ROOT/kill-tree.sh" "$reader"
   has "$T/out" "ok   test_copy"
   has "$T/out" "FAIL processes outlived the tests:"
   grep "^ *$(cat "$T/pid") .*/test_copy/config.sh run$" "$T/out" > /dev/null || fail "the loop is not reported"
   gone "$(cat "$T/pid")" || fail "the loop still runs"
+  grep "^ *$reader .*/test_copy/reader$" "$T/out" > /dev/null || fail "the process in another group is not reported"
+  eq "$alive" yes
 }
 test_loop_of_a_failed_test_is_stopped() {
   local suite
@@ -3279,6 +3286,7 @@ survivors() { # <pid, process group and command line> of each process of this ru
 }
 clean_up() {
   local pids
+  trap '' HUP INT TERM # a second Ctrl-C must not cut this short
   # Only in the process group of this run. In another one it can be a person who reads a file of a test.
   pids="$(survivors | awk -v group="$(ps -o pgid= -p "$$" | tr -d ' ')" '$2 == group { print $1 }')"
   # shellcheck disable=SC2086
@@ -3295,7 +3303,7 @@ for name in $(declare -F | awk '{ print $3 }' | grep '^test_' | grep -e "${1:-.}
   if (setup && "$name" && only_declared_transitions); then echo "ok   $name"; else echo "FAIL $name"; failed=1; fi
   # Let every remaining stub session exit before its directory is removed.
   for n in 1 2 3 4 5; do printf '0\n\n' > "$T/stub/release/ABC-$n"; done
-  sleep 0.5
+  for n in 1 2 3 4 5; do [ -n "$(survivors)" ] || break; sleep 0.1; done
   [ ! -d "$T/stub/requests" ] || mv "$T/stub/requests" "$requests/$name"
   rm -rf "${T:?}"
 done
