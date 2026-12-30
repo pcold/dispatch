@@ -15,7 +15,7 @@ flowchart TD
   running["running<br/>claude -p session: work, local gate, push, pull request"]
   waiting["waiting<br/>resumes when a slot is free and it is not blocked or held"]
   stuck["stuck<br/>runs NOTIFY_CMD"]
-  parked["parked<br/>a rule blocks it, so the engine never starts it again. Escalates once for review-cap"]
+  parked["parked<br/>a rule blocks it until an input changes, runs NOTIFY_CMD"]
   done["done<br/>session reported a ready pull request"]
   removed["removed<br/>worktree and state are gone"]
   ready_to_push["Ready to push, local branch only<br/>planned SCA-305"]:::planned
@@ -50,6 +50,7 @@ flowchart TD
   stuck -->|restart of run, unless held| waiting
   stuck -->|merge detected| merged
   stuck -->|cleanup| removed
+  parked -->|an input changed| waiting
   parked -->|merge detected| merged
   parked -->|cleanup| removed
   done -->|cleanup| removed
@@ -96,10 +97,12 @@ flowchart TD
   not reported a result, the ticket then resumes, up to `MAX_RESUMES` times, and after that it is `stuck`.
 - **Park.** A `parked` ticket has one of these reasons: `review-cap`, `size-limit`, `nit-hold`, `awaiting-human` or
   `blocked-by:<ticket>`. The engine reads it from the session's result before it considers a resume. It sets
-  `review-cap` itself if the ticket needs a round or a push that `REVIEW_CAP` or `CI_CAP` does not allow, or at the limit
-  of the local review, whatever the result says. Only `review-cap` runs `NOTIFY_CMD` and sends the `parked` event. The
-  queue, a resume and a restart of `run` all leave the ticket alone. Only `cleanup` or a merge of its pull request ends the
-  status.
+  `review-cap` itself if the ticket needs a round or a push that `REVIEW_CAP` or `CI_CAP` does not allow, or at the
+  limit of the local review, whatever the result says. It then reports the reason once and records the ticket's inputs:
+  the base of its pull request, the last change of a label and the last comment by a person, and whether the blocker is
+  finished. It compares them later, for one parked ticket in each pass, and the ticket becomes `waiting` when one is
+  new. [Parked tickets](../README.md#parked-tickets) says what counts. The queue and a restart of `run` leave the ticket
+  alone. `cleanup` and a merge of its pull request also end the status.
 - **Ready check.** In every pass the engine checks the pull request that the session reported, at the reported head
   SHA. The table in [Ready check](../README.md#ready-check) shows what it then does to the pull request, also before it
   queues or starts a session.
