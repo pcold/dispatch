@@ -347,6 +347,7 @@ END
 }
 test_engine_stays_at_a_version_that_works() {
   local loop loops old case script file reason
+  export LINEAR_API_KEY=secret-key
   config PULL_OWNER=disp; engine_clone; old="$(head_of "$T/engine")"
   while IFS='|' read -r case script file reason; do
     engine_version "$case" "$script" "$file"
@@ -355,7 +356,7 @@ test_engine_stays_at_a_version_that_works() {
     eventually logged "stays at $old and does not update to $(head_of "$T/engine-work"): its check failed"
     has "$T/d/dispatch.log" "$reason"
     # It goes on, and does not check the same version in every pass.
-    [ "$case" != syntax ] || { queue 1; eventually started 1; sleep 1.5; }
+    [ "$case" != syntax ] || { queue 1; echo unstarted > "$STUB/linear/ABC-1"; eventually started 1; sleep 1.5; }
     eq "$case: $(head_of "$T/engine") $(grep -c "does not update to $(head_of "$T/engine-work")" "$T/d/dispatch.log")" "$case: $old 1"
     ! logged "start of version $case" || fail "started the version '$case'"
     [ "$case" = config ] || stop_loop
@@ -363,9 +364,10 @@ test_engine_stays_at_a_version_that_works() {
     git -C "$T/engine-work" checkout -q "$old" -- .
   done << 'END'
 syntax|s/^set -u$/if/|job.sh|has a syntax error
-hang|s/^preflight() {/preflight() { sleep 60;/|dispatch.sh|took more than 15 minutes
+hang|s/^preflight() {/preflight() { sleep 60;/|dispatch.sh|reached its time limit
 config|s/ PULL_OWNER / /|dispatch.sh|cannot set PULL_OWNER
 END
+  ! grep -x LINEAR_API_KEY "$STUB/calls/ABC-1/env" || fail "a session got the key that the check needs"
   # The version that repairs it replaces the loop that has refused the last one.
   engine_version repaired ''
   eventually logged "run: start of version repaired, pid $loop"
@@ -412,15 +414,57 @@ test_config_that_changes_after_the_check_does_not_stop_the_loop() {
   local loop loops
   engine_clone
   start_loop "$T/engine"; eventually logged "start of version 1, pid $loop"
-  # The project merges a broken config right after the check has fetched the last one.
+  # Between the check and the restart, the project merges a broken config and a session fetches it.
   git clone -q "$T/origin.git" "$T/repo2"
   echo NO_SUCH_KEY=1 >> "$T/repo2/.dispatch/config.sh"; git -C "$T/repo2" commit -q -a -m broken
-  printf '#!/bin/sh\ngit-upload-pack "$@"\ngit -C "%s" push -q origin main >&2\n' "$T/repo2" > "$T/upload-pack"
-  chmod +x "$T/upload-pack"
-  git -C "$T/repo" config remote.origin.uploadpack "$T/upload-pack"
+  printf '#!/bin/sh\nunset $(git rev-parse --local-env-vars)\ngit -C "%s" push -q origin main && git -C "%s" fetch -q\n' \
+    "$T/repo2" "$T/repo" > "$T/engine/.git/hooks/post-merge"
+  chmod +x "$T/engine/.git/hooks/post-merge"
   engine_version 2 ''
   eventually logged "start of version 2, pid $loop"
-  eq "$(git -C "$T/origin.git" rev-parse main)" "$(head_of "$T/repo2")"
+  eq "$(git -C "$T/repo" rev-parse origin/main)" "$(head_of "$T/repo2")"
+  queue 1; eventually started 1
+}
+test_engine_that_cannot_be_copied_does_not_start() {
+  engine_clone; publish_config
+  mkdir "$T/bin"; printf '#!/bin/sh\nexit 1\n' > "$T/bin/tar"; chmod +x "$T/bin/tar"
+  queue 1
+  ! PATH="$T/bin:$PATH" "$BASH" "$T/engine/dispatch.sh" "$T/machine.sh" once 2> "$T/err" || fail "started"
+  has "$T/err" "could not copy the engine"
+  ! started 1 || fail "ran a session from the clone"
+}
+test_start_waits_while_another_loop_updates_the_clone() {
+  engine_clone; publish_config; queue 1
+  # The clone looks changed while the other loop holds the lock.
+  perl -MFcntl=:flock -e 'open(my $lock, ">>", "$ARGV[0]/.git/dispatch.lock") or die; flock($lock, LOCK_EX) or die;
+    rename "$ARGV[0]/job.sh", "$ARGV[0]/job.old" or die; sleep 2; rename "$ARGV[0]/job.old", "$ARGV[0]/job.sh"' "$T/engine" &
+  eventually [ -e "$T/engine/job.old" ]
+  "$BASH" "$T/engine/dispatch.sh" "$T/machine.sh" once; eventually started 1
+  has <(engine_of 1) "/engine-versions/$(head_of "$T/engine")"
+}
+test_child_that_outlives_a_step_does_not_stop_the_update() {
+  local loop loops dir
+  engine_clone
+  start_loop "$T/engine"; eventually logged "start of version 1, pid $loop"
+  # The fetch of the engine and the one of the check both leave a process behind that holds their standard error.
+  printf '#!/bin/sh\nsleep 30 > /dev/null &\necho "$!" >> "%s/children"\nexec git-upload-pack "$@"\n' "$T" > "$T/upload-pack"
+  chmod +x "$T/upload-pack"
+  for dir in engine repo; do git -C "$T/$dir" config remote.origin.uploadpack "$T/upload-pack"; done
+  engine_version 2 ''
+  eventually logged "start of version 2, pid $loop"
+  stop_loop
+  # shellcheck disable=SC2046
+  kill $(cat "$T/children")
+}
+test_pid_file_of_a_crash_does_not_look_like_an_update() {
+  queue 1; dispatch once; eventually started 1
+  finish 1 0 "DISPATCH_RESULT: stuck needs a person"; dispatch once
+  eq "$(state 1 status)" stuck
+  mkdir "$T/loop-engine"; cp "$ROOT"/*.sh "$ROOT"/local-review.mjs "$T/loop-engine"
+  # The new loop gets the pid of the crashed one, as in a container.
+  printf 'echo "$$" > "%s/d/dispatch.pid"\nexec "$BASH" "%s" "$@"\n' "$T" "$ROOT/dispatch.sh" > "$T/loop-engine/dispatch.sh"
+  start_loop "$T/loop-engine"
+  eventually logged "ABC-1: retrying after a restart"
 }
 test_stalled_origin_of_the_engine_does_not_stop_the_loop() {
   local loop loops

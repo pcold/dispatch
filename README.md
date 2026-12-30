@@ -38,8 +38,9 @@ To set up a project on a machine:
    folders that exist.
 5. If `PROMPT_FILE` is not in the repository, write the prompt.
 
-Only one dispatcher runs per `DISPATCH_HOME`. Stop it with `kill <loop pid>`, using the pid from `status`. Sessions keep
-running, and the next start collects their results. To stop one session for good, run `hold ABC-12` and then
+Only one dispatcher runs per `DISPATCH_HOME`. Stop it with `kill <loop pid>`, using the pid from `status`. The loop first
+ends its pass, and the check of an [update](#updates-of-the-engine) if one runs, which can take up to 15 minutes. Sessions
+keep running, and the next start collects their results. To stop one session for good, run `hold ABC-12` and then
 `pkill -P <ticket pid>`. Use `nohup` to keep the loop running after you log out.
 
 ### Updates of the engine
@@ -56,7 +57,7 @@ branch of the clone that it was started from. If there is a new commit, the loop
 This never comes in the middle of a pass, so the loop is not launching a session or collecting a result then. It does
 not wait for running sessions. These go on with the scripts of the version that started them, and the new version
 collects their results. Unlike a restart by a person, an update does not [retry `stuck` tickets](#resume-and-retry) or
-give tickets their resumes again. The new version reads the config of the project again.
+give tickets their resumes again. The new version uses the config of the project that the check has read.
 
 If the check or the fast-forward fails, the loop stays at its version, and `dispatch.log` says why. It tries the same
 commit again after an hour, and a newer one after the next pass.
@@ -67,7 +68,8 @@ you run from it.
 
 A loop updates itself only if its engine is a clone on the default branch of `origin` without changes to tracked files.
 It does not touch any other engine, such as a worktree, and `dispatch.log` says so at the start. `once` never updates
-the engine, but it also runs from a copy, so its sessions keep their scripts.
+the engine, but it also runs from a copy, so its sessions keep their scripts. If the engine cannot copy such a clone, it
+does not start.
 
 ## Queue a ticket
 
@@ -789,7 +791,8 @@ resumes a session, so it does not try a failed move again then. Without the key,
 - `loaded-config.sh` is a copy of the config that the last `run` or `once` started with. Changes to it have no effect on
   the next start.
 - `engine-versions/<commit>` is the [copy of the engine](#updates-of-the-engine) that the loop and its sessions use. A
-  start or an update removes older copies if no ticket is `running`.
+  start or an update removes older copies if no ticket is `running`. `engine-update.log` has the output of the last step
+  of an update.
 - `dispatch.log` has launches, results and errors. Each start logs the checksum of `dispatch.sh`.
 
 ## Tests

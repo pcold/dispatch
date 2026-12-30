@@ -9,6 +9,8 @@ export GIT_TERMINAL_PROMPT=0
 ENGINE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 die() { echo "dispatch: $*" >&2; exit 1; }
+RESTARTED="${DISPATCH_RESTARTED:-}" # set by update_engine for the version that it starts, and for nothing below that
+unset DISPATCH_RESTARTED
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$DISPATCH_HOME/dispatch.log"; }
 # At the time limit, or if this is stopped, the whole process group ends, so that no child of the command stays behind.
 with_limit() { # <seconds> <command...>
@@ -89,9 +91,10 @@ load_config() { # <machine file> <command>
   LOADED_CONFIG="$DISPATCH_HOME/loaded-config.sh" CONFIG_TEXT=""
   case "$2" in
     install | check | run | once)
-      # A loop that update_engine has just restarted uses the config that passed the check, not one that came since.
-      if [ "$(cat "$DISPATCH_HOME/dispatch.pid" 2> /dev/null)" != "$$" ] &&
-        ! { git -C "$REPO_DIR" fetch -q origin && git -C "$REPO_DIR" remote set-head origin --auto > /dev/null; }; then
+      if [ -n "$RESTARTED" ]; then
+        # Exactly the config that passed the check. A session can fetch a later one into REPO_DIR at any time.
+        CONFIG_TEXT="$(cat "$ENGINE/.checked-config")" || die "config: cannot read the config that passed the check"
+      elif ! { git -C "$REPO_DIR" fetch -q origin && git -C "$REPO_DIR" remote set-head origin --auto > /dev/null; }; then
         echo "dispatch: could not update $REPO_DIR, so this uses $file as of its last fetch" >&2
         [ ! -d "$DISPATCH_HOME" ] || log "$2: could not update $REPO_DIR, so this uses $file as of its last fetch"
       fi
@@ -1589,22 +1592,30 @@ cleanup_is_running() {
 # ---------- updates of the engine ----------
 # A loop uses its own copy of the engine, in engine-versions/<commit>. Several loops can be started from one clone, so an
 # update of the clone must not change the files of another loop or of a running session.
-is_updatable() { # <directory>; true for a clone on the default branch of origin whose tracked files have no changes
+is_updatable() ( # <directory> [commit]; true for a clone on the default branch of origin whose tracked files have no
+  # changes. With a commit, it also fast-forwards the clone. Fails with 2 if it cannot tell.
   # Not for a linked worktree, where .git is a file, because somebody works on a branch there.
-  [ -d "$1/.git" ] && [ -z "$(git -C "$1" status --porcelain --untracked-files=no 2>&1)" ] &&
-    [ "$(git -C "$1" rev-parse --abbrev-ref origin/HEAD 2> /dev/null)" = "origin/$(git -C "$1" symbolic-ref -q --short HEAD)" ]
-}
+  [ -d "$1/.git" ] && [ -w "$1/.git" ] || exit 1
+  # One loop at a time, because a clone looks changed while another loop fast-forwards it.
+  exec 8>> "$1/.git/dispatch.lock" &&
+    perl -MFcntl=:flock -e 'alarm 60; open(my $lock, ">>&=", 8) or exit 1; flock($lock, LOCK_EX) or exit 1' || exit 2
+  [ -z "$(git -C "$1" status --porcelain --untracked-files=no 2>&1)" ] &&
+    [ "$(git -C "$1" rev-parse --abbrev-ref origin/HEAD 2> /dev/null)" = "origin/$(git -C "$1" symbolic-ref -q --short HEAD)" ] ||
+    exit 1
+  [ -z "${2:-}" ] || git -C "$1" merge -q --ff-only "$2" 8>&-
+)
 add_version() { # <commit>; copies the engine at this commit from CLONE, if there is no complete copy yet
   local dir="$DISPATCH_HOME/engine-versions/$1"
+  local tmp="$dir.$$" # two starts can copy the same commit at once
   if [ ! -d "$dir" ]; then
-    rm -rf "${dir:?}.tmp"
-    { mkdir -p "$dir.tmp" && git -C "$CLONE" archive -o "$dir.tmp.tar" "$1" . ':(exclude)tests' &&
-      tar -xf "$dir.tmp.tar" -C "$dir.tmp" &&
-      rm -f "${dir:?}.tmp.tar" && mv -f "$dir.tmp" "$dir"; } 2>> "$DISPATCH_HOME/dispatch.log" || return 1
+    { mkdir -p "$tmp" && git -C "$CLONE" archive -o "$tmp.tar" "$1" . ':(exclude)tests' && tar -xf "$tmp.tar" -C "$tmp" &&
+      { [ -d "$dir" ] || mv -f "$tmp" "$dir"; }; } 2>> "$DISPATCH_HOME/dispatch.log" || return 1
+    rm -rf "${tmp:?}" "${tmp:?}.tar"
   fi
   printf '%s\n' "$CLONE" > "$dir/.clone"
 }
 start_version() { # <commit> <command> [seconds]; replaces this process with the copy of that commit, or runs it with a limit
+  # Runs in a subshell if it has a limit, because the loop must not keep the exported variables.
   set -- "${3:-}" "$BASH" "$DISPATCH_HOME/engine-versions/$1/dispatch.sh" "$MACHINE_FILE" "$2"
   # Not as arguments, because ps shows those. The machine file can have other webhook values by now.
   DISPATCH_WEBHOOK_URL="$GIVEN_WEBHOOK_URL" DISPATCH_WEBHOOK_SECRET="$GIVEN_WEBHOOK_SECRET"
@@ -1613,9 +1624,17 @@ start_version() { # <commit> <command> [seconds]; replaces this process with the
 }
 leave_clone() { # <run|once>; starts again from a copy, so that this process and its sessions use the files of one commit
   local commit
-  is_updatable "$ENGINE" && commit="$(git -C "$ENGINE" rev-parse HEAD)" || return 0
+  is_updatable "$ENGINE"
+  case "$?" in
+    0) ;;
+    1) return 0 ;;
+    *) die "could not lock the engine with $ENGINE/.git/dispatch.lock" ;;
+  esac
   CLONE="$ENGINE"
-  if mkdir -p "$DISPATCH_HOME" && add_version "$commit"; then start_version "$commit" "$1"; fi
+  # Never from the clone itself, because another loop can fast-forward it at any time.
+  { mkdir -p "$DISPATCH_HOME" && commit="$(git -C "$ENGINE" rev-parse HEAD)" && add_version "$commit"; } ||
+    die "could not copy the engine to $DISPATCH_HOME/engine-versions; see dispatch.log"
+  start_version "$commit" "$1"
 }
 find_clone() { # <run|once>; sets CLONE and COMMIT, which stay empty if the engine does not update itself
   local dir
@@ -1623,16 +1642,24 @@ find_clone() { # <run|once>; sets CLONE and COMMIT, which stay empty if the engi
   if [[ "$ENGINE" =~ /engine-versions/([0-9a-f]{40})$ ]]; then
     COMMIT="${BASH_REMATCH[1]}" CLONE="$(cat "$ENGINE/.clone")"
   elif [ "$1" = run ]; then
-    log "the engine does not update itself: $ENGINE is no clone, has changes or another branch, or could not be copied"
+    log "the engine does not update itself: $ENGINE is no clone, or has changes or another branch"
   fi
   [ "$(running_count)" = 0 ] || return 0 # a session can still use an older copy
   for dir in "$DISPATCH_HOME"/engine-versions/*; do [ "${dir##*/}" = "$COMMIT" ] || rm -rf "${dir:?}"; done
 }
+update_step() { # <command...>; sets output to what it prints. A child that outlives the command cannot block this, as in $()
+  local code file="$DISPATCH_HOME/engine-update.log"
+  ("$@") < /dev/null > "$file" 2>&1
+  code="$?"
+  output="$(tr '\n' ' ' < "$file")"
+  [ "$code" != 124 ] || output="it reached its time limit. $output"
+  return "$code"
+}
 update_engine() { # restarts the loop with the newest commit of the engine, if that passes its check; only between two passes
-  local new output why
+  local new output why=""
   [ -n "$CLONE" ] || return 0
-  if ! output="$(with_limit 60 git -C "$CLONE" fetch -q origin 2>&1)"; then
-    [ -n "$FETCH_FAILED" ] || log "could not look for an update of the engine within 60 s: ${output//$'\n'/ }"
+  if ! update_step with_limit 60 git -C "$CLONE" fetch -q origin; then
+    [ -n "$FETCH_FAILED" ] || log "could not look for an update of the engine: $output"
     FETCH_FAILED=1
     return
   fi
@@ -1642,17 +1669,19 @@ update_engine() { # restarts the loop with the newest commit of the engine, if t
   # The project can fix its config, and claude can answer again. But a check takes seconds, so not in every pass.
   if [ "$new" = "$REFUSED" ] && [ "$((SECONDS - REFUSED_AT))" -lt 3600 ]; then return 0; fi
   if ! is_updatable "$CLONE" || ! git -C "$CLONE" merge-base --is-ancestor "$COMMIT" "$new"; then
-    why="$CLONE has changes or another branch, or cannot be fast-forwarded"
+    why="$CLONE has changes or another branch, is locked, or cannot be fast-forwarded"
   elif ! add_version "$new"; then
     why="could not copy it"
-  elif ! output="$(start_version "$new" check 900 2>&1)"; then
-    why="its check failed or took more than 15 minutes: ${output//$'\n'/ }"
-  elif ! output="$(git -C "$CLONE" merge -q --ff-only "$new" 2>&1)"; then
-    why="could not fast-forward $CLONE: ${output//$'\n'/ }"
-  elif [ -n "$stop" ]; then # a signal came meanwhile, and the next version would not know it
-    return 0
-  else
-    log "updating the engine from $COMMIT to $new"
+  elif ! update_step start_version "$new" check 900; then
+    why="its check failed: $output"
+  elif ! update_step is_updatable "$CLONE" "$new"; then
+    why="could not fast-forward $CLONE: $output"
+  fi
+  [ -n "$why" ] || log "updating the engine from $COMMIT to $new"
+  # A signal came meanwhile. It can have ended the check, and the next version would not know it.
+  [ -z "$stop" ] || return 0
+  if [ -z "$why" ]; then
+    export DISPATCH_RESTARTED=1
     start_version "$new" run
   fi
   REFUSED="$new" REFUSED_AT="$SECONDS"
@@ -1719,7 +1748,7 @@ create_folders() {
 }
 preflight() { # stops the engine if it cannot run this project on this machine
   local tool
-  for tool in claude gh git jq perl ${LOCAL_REVIEW:+node} ${LINEAR_API_KEY:+curl} ${DISPATCH_WEBHOOK_URL:+curl}; do
+  for tool in claude gh git jq perl tar ${LOCAL_REVIEW:+node} ${LINEAR_API_KEY:+curl} ${DISPATCH_WEBHOOK_URL:+curl}; do
     command -v "$tool" > /dev/null || die "$tool is not on PATH"
   done
   # The shared review is written in TypeScript.
@@ -1740,18 +1769,21 @@ check() { # what a new version of the engine must pass before a loop restarts wi
   for file in "$ENGINE"/*.sh; do "$BASH" -n "$file" || die "$file has a syntax error"; done
   preflight
   [ -z "$LOCAL_REVIEW" ] || node --check "$ENGINE/local-review.mjs" || die "local-review.mjs has a syntax error"
+  # Only in a copy, for the restart of the loop. A person can also run this in a clone.
+  [[ "$ENGINE" != */engine-versions/* ]] || printf '%s\n' "$CONFIG_TEXT" > "$ENGINE/.checked-config" ||
+    die "could not save the config"
 }
 run() { # <run|once>
   local pid stop="" retry="$1" FETCH_FAILED="" REFUSED="" REFUSED_AT=0
   leave_clone "$1"
-  if [ "$(loop_pid)" = "$$" ]; then
-    # update_engine started this version in the same process, right after its check. Only a restart by a person retries
-    # stuck tickets and gives all resumes again.
+  if [ -n "$RESTARTED" ]; then
+    # Its check has just run, and the pid file is still right. Only a restart by a person retries stuck tickets and gives
+    # all resumes again.
     retry=""
   else
     preflight # can take minutes, so it must not come between the search for another dispatcher and the pid file
     pid="$(loop_pid)"
-    [ -z "$pid" ] || die "already running as pid $pid"
+    [ -z "$pid" ] || [ "$pid" = "$$" ] || die "already running as pid $pid" # its own pid is left from before a crash
     rm -f "${PIDFILE:?}"
     (set -o noclobber; echo "$$" > "$PIDFILE") 2>/dev/null || die "another dispatcher is starting"
   fi
