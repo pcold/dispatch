@@ -19,20 +19,29 @@ PROJECT_KEYS="LINEAR_TEAM GH_REPO PROMPT_FILE GATES LOCAL_REVIEW BASE_BRANCH BRA
   REVIEW_CAP CI_CAP REVIEW_CONTRACT HIGH_RISK_PATHS AUTO_COMPACT_WINDOW PULL_LABEL PULL_STATE PULL_OWNER TICKET_TEMPLATE"
 MACHINE_KEYS="REPO_DIR DISPATCH_HOME WORKTREE_ROOT DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET"
 
-machine_values() { local key; for key in $MACHINE_KEYS; do printf '%s=%q\n' "$key" "${!key-}"; done; }
+variables() { # prints each variable with its value on one line, except those that bash changes by itself
+  local key
+  for key in $(compgen -v); do
+    case "$key" in
+      before | _ | PIPESTATUS | LINENO | RANDOM | SRANDOM | SECONDS | EPOCH* | COLUMNS | LINES | BASHPID | BASH_ARG[CV] | \
+        BASH_COMMAND | BASH_LINENO | BASH_MONOSECONDS | BASH_REMATCH | BASH_SUBSHELL) ;;
+      *) printf '%s=%q\n' "$key" "${!key-}" ;;
+    esac
+  done
+}
 eval_text() { eval "$1"; } # a function of its own, so that a "return" in the text ends only the text
 load_keys() { # <file name for messages> <its text> <keys that it can set>
-  local key before=""
-  : # bash sets PIPESTATUS only after a first command
-  before="$(compgen -v)"
+  local key before
+  before="$(variables)"
   eval_text "$2" || die "could not load config: $1"
   [ -z "${LINEAR_API_KEY+x}" ] || die "config: LINEAR_API_KEY must come from the environment"
-  for key in $(compgen -v | grep -vxF -e "$before"); do
+  # Not with the values as arguments, because ps shows those and some are secret.
+  for key in $(variables | LC_ALL=C grep -vxF -f <(printf '%s\n' "$before") | LC_ALL=C cut -d = -f 1); do
     case " ${3//[[:space:]]/ } " in *" $key "*) ;; *) die "config: $1 cannot set $key" ;; esac
   done
 }
 load_config() { # <machine file> <command>
-  local key text values linear_key="${LINEAR_API_KEY:-}" file=.dispatch/config.sh
+  local key linear_key="${LINEAR_API_KEY:-}" file=.dispatch/config.sh
   # Clear the keys first so that only the two files can set them.
   # shellcheck disable=SC2086
   unset $PROJECT_KEYS REPO_DIR DISPATCH_HOME WORKTREE_ROOT LINEAR_API_KEY
@@ -47,15 +56,20 @@ load_config() { # <machine file> <command>
     [[ "${!key}" = /* ]] || die "config: $key must be an absolute path"
   done
   git -C "$REPO_DIR" rev-parse --git-dir > /dev/null 2>&1 || die "config: REPO_DIR is not a git repository"
-  case "$2" in install | run | once)
-    { git -C "$REPO_DIR" fetch -q origin && git -C "$REPO_DIR" remote set-head origin --auto > /dev/null; } ||
-      echo "dispatch: could not update $REPO_DIR, so this uses $file as of its last fetch" >&2 ;;
+  LOADED_CONFIG="$DISPATCH_HOME/loaded-config.sh" CONFIG_TEXT=""
+  case "$2" in
+    install | run | once)
+      if ! { git -C "$REPO_DIR" fetch -q origin && git -C "$REPO_DIR" remote set-head origin --auto > /dev/null; }; then
+        echo "dispatch: could not update $REPO_DIR, so this uses $file as of its last fetch" >&2
+        [ ! -d "$DISPATCH_HOME" ] || log "$2: could not update $REPO_DIR, so this uses $file as of its last fetch"
+      fi
+      ;;
+    # The loop goes on with the config of its start, so a later one must not change or break these commands.
+    *) [ ! -f "$LOADED_CONFIG" ] || CONFIG_TEXT="$(cat "$LOADED_CONFIG")" ;;
   esac
-  text="$(git -C "$REPO_DIR" show "refs/remotes/origin/HEAD:$file" 2> /dev/null)" ||
+  [ -n "$CONFIG_TEXT" ] || CONFIG_TEXT="$(git -C "$REPO_DIR" cat-file blob "refs/remotes/origin/HEAD:$file" 2> /dev/null)" ||
     die "config: no $file on the default branch of origin in $REPO_DIR. If it is there now, run install"
-  values="$(machine_values)"
-  load_keys "$file" "$text" "$PROJECT_KEYS"
-  [ "$(machine_values)" = "$values" ] || die "config: $file cannot set a key of the machine file: $MACHINE_KEYS"
+  load_keys "$file" "$CONFIG_TEXT" "$PROJECT_KEYS"
   # Without this, bash 3.2 expands the braces of a quoted "$(jq '{q: "f {a, b}"}')", and passes on several broken arguments.
   set +B
   # Only the engine uses this key. Its sessions and the other commands that it starts must not inherit it.
@@ -1628,6 +1642,8 @@ run() { # <run|once>
   rm -f "${PIDFILE:?}"
   (set -o noclobber; echo "$$" > "$PIDFILE") 2>/dev/null || die "another dispatcher is starting"
   trap 'rm -f "${PIDFILE:?}"' EXIT
+  { printf '%s\n' "$CONFIG_TEXT" > "$LOADED_CONFIG.tmp" && mv -f "$LOADED_CONFIG.tmp" "$LOADED_CONFIG"; } ||
+    die "could not save the config"
   # Only a flag: exiting inside launch could lose the pid of a new job.
   trap 'stop=1' TERM INT
   exec < /dev/null

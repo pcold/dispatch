@@ -446,7 +446,6 @@ test_foreign_directory_is_left_alone() {
 test_api_billing_never_reaches_child() {
   export ANTHROPIC_API_KEY=x ANTHROPIC_AUTH_TOKEN=x ANTHROPIC_BASE_URL=x CLAUDE_CODE_USE_BEDROCK=1
   export CLAUDE_CODE_USE_VERTEX=1 CLAUDE_CODE_USE_FOUNDRY=1 CLAUDE_CODE_OAUTH_TOKEN=x
-  config 'export ANTHROPIC_API_KEY=from-config'
   queue 1
   dispatch once; eventually started 1
   ! grep -E '^(ANTHROPIC_|CLAUDE_CODE_USE_)' "$STUB/calls/ABC-1/env" || fail "billing variable reached claude"
@@ -763,8 +762,21 @@ test_config_comes_from_the_default_branch() {
   # The last one that is known serves while origin does not answer.
   mv "$T/origin.git" "$T/away"
   dispatch once 2> "$T/err" || fail "did not start without origin"
-  has "$T/err" "as of its last fetch"
+  has "$T/err" "as of its last fetch"; has "$T/d/dispatch.log" "as of its last fetch"
   has <(dispatch status) "running: 0 of 2"
+}
+test_other_commands_use_the_config_of_the_loop() {
+  local loop
+  config MAX_JOBS=2; queue 1; start_loop; eventually started 1
+  # The loop fetches such a change too, but goes on with its own config.
+  config MAX_JOBS=3 MAX_JOB=4; publish_config
+  git -C "$T/repo" fetch -q origin
+  has <(dispatch status) "running: 1 of 2"
+  dispatch hold 2 || fail "a later config stopped hold"
+  ! dispatch once 2> "$T/err" || fail "accepted the later config"
+  has "$T/err" "cannot set MAX_JOB"
+  has <(dispatch status) "running: 1 of 2"
+  stop_loop
 }
 test_update_of_the_clone_does_not_get_the_webhook() {
   printf '#!/bin/sh\nenv | cut -d= -f1 >> "%s/hook-env"\n' "$T" > "$T/repo/.git/hooks/reference-transaction"
@@ -790,17 +802,13 @@ test_each_key_has_only_one_file() {
     has "$T/err" "machine.sh cannot set ${line%%=*}"
   done
   cp -f "$T/whole-machine.sh" "$T/machine.sh"
-  for line in MAX_JOB=2 "export MAX_JOB=2" $'MAX_JOB=2\nreturn 0'; do
+  # Also variables that exist already, in the environment or in the engine.
+  for line in MAX_JOB=2 "export MAX_JOB=2" $'MAX_JOB=2\nreturn 0' 'PATH="$HOME/bin:$PATH"' ENGINE=/tmp \
+    "export ANTHROPIC_API_KEY=x" "DISPATCH_HOME='$T/d3'" "REPO_DIR='$T/other'" DISPATCH_WEBHOOK_SECRET=private; do
     cp -f "$T/whole.sh" "$T/config.sh"; echo "$line" >> "$T/config.sh"
-    ! dispatch once 2> "$T/err" || fail "accepted $line in the project"
+    ! ANTHROPIC_API_KEY=y DISPATCH_WEBHOOK_SECRET=ambient dispatch once 2> "$T/err" || fail "accepted $line in the project"
     line="${line#export }"
     has "$T/err" ".dispatch/config.sh cannot set ${line%%=*}"
-  done
-  for line in "DISPATCH_HOME='$T/d3'" "REPO_DIR='$T/other'" DISPATCH_WEBHOOK_SECRET=private; do
-    cp -f "$T/whole.sh" "$T/config.sh"; echo "$line" >> "$T/config.sh"
-    ! dispatch once 2> "$T/err" || fail "accepted $line in the project"
-    ! DISPATCH_WEBHOOK_SECRET=ambient dispatch once 2>> "$T/err" || fail "accepted $line over the environment"
-    has "$T/err" ".dispatch/config.sh cannot set a key of the machine file"
     ! grep -qF -e private -e ambient "$T/err" || fail "printed a private value"
   done
 }

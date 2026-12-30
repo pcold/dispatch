@@ -32,7 +32,8 @@ To set up a project on a machine:
 1. Commit `.dispatch/config.sh` to the default branch of the project. Start from [example/config.sh](example/config.sh).
 2. Clone the project.
 3. Write the [machine file](#machine-file) outside the repository. Start from [example/machine.sh](example/machine.sh).
-4. Run `install`. It creates the folders and an empty queue, and changes nothing that exists.
+4. Run `install`. It fetches and checks the config, and creates the folders and an empty queue. It keeps a queue and
+   folders that exist.
 5. If `PROMPT_FILE` is not in the repository, write the prompt.
 
 Only one dispatcher runs per `DISPATCH_HOME`. Stop it with `kill <loop pid>`, using the pid from `status`. Sessions
@@ -593,13 +594,14 @@ the session say which one it was: `base`, `labels`, `comments`, `ready`, `approv
 The config of a project is `.dispatch/config.sh` on the default branch of its repository. The engine reads it from
 `origin`, not from the files that are checked out in `REPO_DIR`. A change therefore needs a pull request in the project,
 and applies after the loop is stopped and started again. If `origin` does not answer at the start, the engine says so and
-uses the config of its last fetch. `status`, `cleanup`, `hold` and `release` always do that.
+uses the config of its last fetch. `status`, `cleanup`, `hold` and `release` use the config that the last `run` or `once`
+started with.
 
 The engine runs the file as bash code, so only use a project whose default branch you trust. Never put a secret into it.
 Settings do not come from the environment, except for the [Linear API key](#linear-api-key) and the [webhook](#webhook).
 
-The engine refuses to start if the config sets a variable that is not in this table, such as a misspelled key. Paths must
-be absolute, and can use `$HOME`, `$REPO_DIR` and `$DISPATCH_HOME`.
+The engine refuses to start if the config sets a variable that is not in this table, such as a misspelled key or `PATH`.
+Paths must be absolute, and can use `$HOME`, `$REPO_DIR` and `$DISPATCH_HOME`.
 
 | Key | Required or default | Meaning |
 | --- | --- | --- |
@@ -740,6 +742,8 @@ resumes a session, so it does not try a failed move again then. Without the key,
 - `push-guard/ABC-12/` has the git hooks and the git config for the ticket's sessions, which each launch restores. It also
   has `pushes` and `refused` for the [caps](#caps), and `self-reviews` and `self-review.lock` for the
   [self-reviews](#self-reviews). `cleanup` removes all of it.
+- `loaded-config.sh` is a copy of the config that the last `run` or `once` started with. Changes to it have no effect on
+  the next start.
 - `dispatch.log` has launches, results and errors. Each start logs the checksum of `dispatch.sh`.
 
 ## Tests
