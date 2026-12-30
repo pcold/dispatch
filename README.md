@@ -411,10 +411,11 @@ A review and a fix within one session is no fix round of the engine. `CI_CAP` li
 A session can review its commits before it pushes them, with `"$DISPATCH_ENGINE/self-review.sh"`. This starts a Claude
 session on Opus that reviews the diff to `origin/<BASE_BRANCH>` with the rules in `REVIEW_CONTRACT`. That session may
 only read, unless your Claude settings allow more. The engine tells sessions to use nothing else for this, and your
-prompt says whether they must review. The script enforces these limits:
+prompt says whether they must review.
 
-- With [`LOCAL_REVIEW`](#local-review), it runs only `interrogate`, because each push already runs a review. That review
-  has a limit of its own.
+With [`LOCAL_REVIEW`](#local-review), the script refuses every review, also `interrogate`, because each push already runs
+one, with the same limit of two before a push. Otherwise, it enforces these limits:
+
 - The first review before each push always runs.
 - A second one before the same push runs only if the first found something that blocks, and the diff has changed since.
   `FINDING_LABELS` says what blocks, but a `NIT` never counts here, even if it is in the list.
@@ -580,7 +581,7 @@ key](#linear-api-key) and the [webhook](#webhook), settings come only from this 
 | `REVIEW_CAP` | `3` | How many fix rounds a ticket gets before it is parked. See [Caps](#caps). |
 | `CI_CAP` | `10` | How many pushes a ticket gets before it is parked. See [Caps](#caps). |
 | `REVIEW_CONTRACT` | `.github/review-contract.md` | File in the project with the rules for [self-reviews](#self-reviews). |
-| `HIGH_RISK_PATHS` | paths of migrations, authentication, security, Terraform and workflows | Globs, separated by spaces or line breaks. Only a diff that changes a matching file can have an `interrogate` review. `""` turns it off. |
+| `HIGH_RISK_PATHS` | paths of migrations, authentication, security, Terraform and workflows | Globs, separated by spaces or line breaks. Only a diff that changes a matching file can have an `interrogate` review, and only without `LOCAL_REVIEW`. `""` turns it off. |
 | `REVIEW_CHECKS` | unset | Names of the review checks that must succeed, one per line. See [Ready check](#ready-check). |
 | `FINDING_LABELS` | `DEFECT`, `NEEDS JUSTIFICATION` | Labels of the AI review findings that block, one per line. Add `NIT` to require zero findings. See [Review findings](#review-findings). |
 | `DEFER_NITS` | unset | `1` lets a session defer a NIT to a follow-up ticket. See [Review findings](#review-findings). |

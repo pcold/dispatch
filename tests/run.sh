@@ -3018,14 +3018,20 @@ test_two_self_reviews_at_once_are_not_both_the_first() {
   eq "$(self_reviews)" 1
   has "$T/d/dispatch.log" "ABC-1: refused a self-review (review): the first one before this push found nothing that blocks"
 }
-test_self_review_leaves_plain_reviews_to_the_local_review() {
-  workflow; config LOCAL_REVIEW=review.yml
-  self_review_session
+test_no_push_gets_more_than_two_reviews_with_the_local_review() {
+  local refusal why="every push runs the local review already"
+  reviewed_session
   has "$STUB/calls/ABC-1/stdin" "Do not review the diff in any other way"
-  ! grep -qF "If you review the diff yourself" "$STUB/calls/ABC-1/stdin" || fail "offers a plain self-review"
-  self_finds NIT clean
-  refused_self_review "every push runs the local review already"
-  change src/auth/login.sh; self_review 0 interrogate
+  ! grep -qF self-review.sh "$STUB/calls/ABC-1/stdin" || fail "offers a review that is always refused"
+  self_finds DEFECT blocking; finds DEFECT
+  # Each kind is tried before the first push and after each refused one, always with a new high-risk diff.
+  for refusal in "This is fix attempt 1 of 1." "parked review-cap" "parked review-cap"; do
+    change src/auth/login.sh
+    refused_self_review "$why" interrogate
+    refused_self_review "$why"
+    push_refused "$refusal"
+  done
+  eq "$(reviews) $(self_reviews)" "2 "
 }
 test_nits_alone_are_closed_without_a_round() {
   local nits='.threads = [found("NIT"), (found("NIT") | .last.nodes[0] = by("owner"; "🤖 dispatch: No change: it is the style here.")), (found("NIT") | .isResolved = true)] | .comments = [outside]'

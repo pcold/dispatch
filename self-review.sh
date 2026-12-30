@@ -3,6 +3,7 @@
 # Reviews the commits of the ticket's branch in a Claude session of its own, before they are pushed. A dispatched session
 # runs it. It allows one review before each push, and a second one only if the first found something that blocks and the
 # diff has changed since. "interrogate" is a review by several models, which counts as one and needs a high-risk diff.
+# With LOCAL_REVIEW, the reviews of the pushes use up this limit, so it refuses both kinds.
 # Exit code 0: reviewed. 1: failed, which does not count as a review. 3: refused.
 set -u
 kind="${1:-review}" n=0 result="" risky="" globs=()
@@ -21,7 +22,7 @@ log() { printf '%s %s: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${guard##*/}" "$*
 refuse() { log "refused a self-review ($kind): $*"; echo "dispatch: refused a self-review: $*" >&2; exit 3; }
 failed() { log "a self-review ($kind) failed: $*"; echo "dispatch: the self-review failed: $*" >&2; exit 1; }
 
-[ "$kind" = interrogate ] || [ -z "${DISPATCH_LOCAL_REVIEW:-}" ] || refuse "every push runs the local review already"
+[ -z "${DISPATCH_LOCAL_REVIEW:-}" ] || refuse "every push runs the local review already"
 range="origin/$DISPATCH_BASE_BRANCH...HEAD"
 cd "$(git rev-parse --show-toplevel)" || failed "not in the worktree"
 [ -z "$(git status --porcelain --untracked-files=no)" ] || failed "commit your changes first"

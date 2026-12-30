@@ -1206,18 +1206,19 @@ commit message, which the review reads. The second commit in a row that is revie
 not use --no-verify, because the pull request then stays a draft.
 
 END
-  else cat << 'END'
+  else
+    cat << 'END'
 If you review the diff yourself before a push, commit first, and then only run "$DISPATCH_ENGINE/self-review.sh". It can
 take 25 minutes, so run it in the background and wait for it. It allows one review before each push, and a second one only
 if the first found something that blocks and your fix changed the diff. If it refuses, go on without another review.
 
 END
-  fi
-  [ -z "$HIGH_RISK_PATHS" ] || cat << 'END'
+    [ -z "$HIGH_RISK_PATHS" ] || cat << 'END'
 If the diff is high-risk, you can run "$DISPATCH_ENGINE/self-review.sh" interrogate in the background before the push. This
 is a review by several models. It counts as one review, and the script refuses it if the diff is not high-risk.
 
 END
+  fi
   printf 'Do not review the diff in any other way, also not with subagents.\n\n'
   if [ -n "$(sget "$1" unparked)" ]; then
     printf '%s\n%s\n\n' "$(sget "$1" unparked)" "Look at it before anything else, because it can change what stopped the ticket."
