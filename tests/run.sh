@@ -2227,6 +2227,8 @@ $row
   described "## Edge cases
 
 $row" "$NO_TABLE"
+  described "$EDGE_CASES --- |
+$row" "$NO_TABLE"
   described "${EDGE_CASES/Test/Notes}
 $row" "$NO_TABLE"
   # The table of another section does not count.
@@ -2238,6 +2240,7 @@ $row" "$NO_TABLE"
   checked '.isDraft = false | .body = ""' in_review "the edge-case table is not complete: $NO_HEADING" "7 draft=true"
 }
 test_complete_edge_case_table_passes() {
+  local line
   reported
   head_adds "test_empty() { :; }
 it('keeps a | in a name')
@@ -2255,11 +2258,19 @@ $EDGE_CASES
   # As a person can write it in the browser, which also sends other line ends.
   described "$(printf '%s\r\n' '## Edge Cases ##' 'Text with a | in it.' '' 'Input | Tests | Notes' ':-- | :-: | --' 'a | `test_empty` | none' \
     '### More' '|Test|' '|-|' '|`test_a`|')"
+  # Each of these ends a table on GitHub.
+  for line in '- A note.' '* A note.' '1. A note.' '> A note.' '***' '</details>' '<p>A note.</p>' '<!-- A note. -->' \
+    $'~~~\nA note.\n~~~' '    A note.' '#### A note.'; do
+    described "$EDGE_CASES
+| a | empty | b | \`test_empty\` |
+$line
+Text with a | in it."
+  done
 }
 test_edge_case_row_without_a_test_is_refused() {
   local row
   reported
-  for row in '| a | missing | b | test_empty |' '| a | missing | b | |' '| a | `test_empty` |'; do
+  for row in '| a | missing | b | test_empty |' '| a | missing | b | |' '| a | `test_empty` |' 'Text.' '<b>a</b> | b'; do
     described "$EDGE_CASES
 | a | empty | b | \`test_empty\` |
 $row" "no test in backticks in the row $row"
@@ -2284,6 +2295,21 @@ test_empty_list() { :; }"
 | a | three | b | \`z\` |" "the pull request adds no line with x y, z"
   described "$EDGE_CASES
 | a | renamed | b | \`test_new\` |"
+}
+test_edge_case_test_in_a_moved_file_is_refused() {
+  local moved
+  git -C "$T/repo" checkout -q main
+  printf '%s\n' 'test_moved() { :; }' 'test_b() { :; }' 'test_c() { :; }' 'test_d() { :; }' > "$T/repo/old.sh"
+  git -C "$T/repo" add old.sh; git -C "$T/repo" commit -q -m tests; git -C "$T/repo" push -q origin main
+  git -C "$T/repo" config diff.renames false
+  reported
+  moved="$(git -C "$T/repo" show main:old.sh)
+test_new() { :; }"
+  head_adds "$moved"
+  described "$EDGE_CASES
+| a | moved | b | \`test_moved\` |" "the pull request adds no line with test_moved"
+  described "$EDGE_CASES
+| a | new | b | \`test_new\` |"
 }
 test_change_without_an_input_needs_a_reason() {
   reported

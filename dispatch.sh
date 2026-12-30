@@ -726,20 +726,25 @@ edge_tests() { # reads a description, prints each test that its edge-case table 
       gsub(/\\\|/, "\001", row); sub(/^ *\|/, "", row); sub(/\| *$/, "", row)
       return split(row, cell, "|")
     }
+    function ends_table(line) { # as on GitHub: an empty line or another block does, but a line of text is a row
+      return line ~ /^ *$/ || line ~ /^    / || line ~ /^ *(>|###+( |$)|[-*+]( |$)|[0-9]+[.)]( |$)|[-*_][-*_ ]*$)/ ||
+        line ~ /^ *<\/?[a-z][a-z0-9-]*( [^<>]*)?\/?> *$/ ||
+        line ~ /^ *<\/?(blockquote|center|details|div|h[1-6]|hr|li|ol|p|pre|summary|table|ul)[ >\/]/
+    }
     function refuse(why) { print why; refused = 1; exit 1 }
     { gsub(/[[:cntrl:]]/, " ") } # also the CR that GitHub puts at the end of each line that a person edits
     # GitHub shows no table in a comment or in a code block.
-    !fence && /^ ? ? ?<!--/ { comment = 1 }
+    !fence && /^ ? ? ?<!--/ { comment = 1; table = 0 }
     comment { if (/-->/) comment = 0; next }
     match($0, /^ ? ? ?(```+|~~~+)/) {
       mark = substr($0, 1, RLENGTH); rest = substr($0, RLENGTH + 1); gsub(/ /, "", mark)
-      if (!fence && (mark ~ /~/ || rest !~ /`/)) { fence = mark; next }
+      if (!fence && (mark ~ /~/ || rest !~ /`/)) { fence = mark; table = 0; next }
       if (fence && index(mark, fence) == 1 && rest ~ /^ *$/) { fence = ""; next }
     }
     fence { next }
     /^ ? ? ?##?( |$)/ { section = (tolower($0) ~ /^ *## +edge cases *#* *$/); found = found || section; table = 0; next }
     !section { next }
-    /^ *$/ || /^ ? ? ?###/ { table = 0 }
+    ends_table(tolower($0)) { table = 0 }
     /^ *None: *[^ ]/ { none = 1 }
     table {
       n = cells($0); names = 0; text = column <= n ? cell[column] : ""
@@ -750,7 +755,7 @@ edge_tests() { # reads a description, prints each test that its edge-case table 
       }
       if (column && !names) refuse("no test in backticks in the row " $0)
     }
-    !table && /\|/ && /^ *\|? *:?-+:? *(\| *:?-+:? *)*\|? *$/ {
+    !table && /\|/ && /^ ? ? ?\|? *:?-+:? *(\| *:?-+:? *)*\|? *$/ && cells($0) == cells(header) {
       table = 1; column = 0
       for (n = cells(header); n > 0; n--) if (tolower(cell[n]) ~ /^ *tests? *$/) column = n
     }
@@ -766,7 +771,8 @@ edge_cases() { # <pr info> <sha>; prints "pass", or a value of the check column 
   local tests name diff added missing=""
   tests="$(printf '%s' "$1" | jq -r '.body // ""' | edge_tests)" || { echo "edge-cases $tests"; return 0; }
   # From the clone, because GitHub refuses to show a large diff. The session pushed the head from here.
-  diff="$(git -C "$REPO_DIR" diff --no-ext-diff --no-textconv --no-color "origin/$BASE_BRANCH...$2" \
+  # The options override the git config of the host. Without the detection of renames, a moved file is all new.
+  diff="$(git -C "$REPO_DIR" diff --no-ext-diff --no-textconv --no-color --find-renames -l0 "origin/$BASE_BRANCH...$2" \
     2>> "$DISPATCH_HOME/dispatch.log")" || { echo edge-cases-unknown; return 0; }
   # Only what the diff adds, so that the name of an unchanged, deleted or renamed test does not count.
   added="$(printf '%s\n' "$diff" | LC_ALL=C sed -n -e '/^+++ /d' -e 's/^+//p')"
@@ -1329,9 +1335,9 @@ implementation. Put the table into the description of the pull request in this f
 | \`LIMIT\` in the config | empty | the default applies | \`test_empty_limit\` |
 
 The last column names each covering test in backticks, exactly as a line that the pull request adds has it. A test that
-was there before does not count, so list the cases that one covers in a sentence below the table. If the change parses
-and matches no input, write "None: <reason>" below the heading instead of the table. The engine does not mark the pull
-request ready without this.
+was there before does not count, so list the cases that one covers in a sentence below the table, after an empty line. If
+the change parses and matches no input, write "None: <reason>" below the heading instead of the table. The engine does not
+mark the pull request ready without this.
 
 Open the pull request as a draft, with "gh pr create --draft", and leave it a draft. The engine marks it ready after its
 own check of the reported head. If it is ready already, a person may have decided that, so do not make it a draft unless
