@@ -44,7 +44,7 @@ flowchart TD
   running -->|git push| local_review
   local_review -->|none, the push goes on| running
   local_review -->|DEFECT, the push is refused| running
-  local_review -->|DEFECT in the third commit in a row| parked
+  local_review -->|DEFECT in the second commit in a row| parked
   waiting -->|resume| running
   waiting -->|merge detected| merged
   waiting -->|cannot start| stuck
@@ -87,7 +87,7 @@ flowchart TD
   in_review -->|merge conflicts, first time at this head, becomes a draft| conflict_round
   conflict_round -->|resumes the session| waiting
   conflict_round -->|one push, new CI run| in_review
-  fix_round -.->|planned SCA-327: review and CI cap reached, escalate| parked
+  in_review -->|needs a round that REVIEW_CAP or CI_CAP does not allow, becomes a draft| parked
   ready_to_merge -->|merge detected| merged
   merged -->|cleanup| removed
   running -.->|planned SCA-307: model usage| costs
@@ -105,7 +105,8 @@ flowchart TD
 - **Park.** A `parked` ticket has one of these reasons: `review-cap`, `size-limit`, `nit-hold`, `awaiting-human` or
   `blocked-by:<ticket>`. The engine reads it from the session's result before it considers a resume, except that the
   limit of the local review counts whatever the result says. The review verdict `BLOCK` at a head that has had its
-  rounds also parks the ticket, as `review-cap`. The engine then reports the reason once and records the ticket's
+  rounds also parks the ticket, as `review-cap`. So does a round or a push that `REVIEW_CAP` or `CI_CAP` does not allow,
+  unless the session gives another reason. The engine then reports the reason once and records the ticket's
   inputs: the base of its pull request, whether the blocker is finished, and the last decisions of a person. These are a
   change of a label, a comment, a mark as ready, an approval and the resolved review threads. It compares them later, for
   one parked ticket in each pass, and the ticket becomes `waiting` when one is new.
@@ -135,10 +136,12 @@ flowchart TD
   merged into `BASE_BRANCH`, or its Linear issue is Done or Canceled. A blocker that is only `done`, `in_review` or
   `ready_to_merge` still blocks. A running session continues.
 - **Local gate.** The engine puts `GATES` in the prompt, and the session runs it. The engine does not check it.
+- **Self-review.** A session can start `self-review.sh` before a push. It refuses more reviews than
+  [the limit](../README.md#self-reviews) allows.
 - **Push.** The session pushes the ticket branch to the branch of the same name on `origin`. A git hook refuses a
-  push to the base branch or the default branch.
+  push to the base branch or the default branch, and every push after `CI_CAP`.
 - **Local review.** If the project sets `LOCAL_REVIEW`, the same hook runs the review of the CI on the pushed commit, and
-  refuses the push if it finds a DEFECT. The status stays `running`. After the third reviewed commit in a row with a DEFECT,
+  refuses the push if it finds a DEFECT. The status stays `running`. After the second reviewed commit in a row with a DEFECT,
   the engine parks the ticket when its session ends. [Local review](../README.md#local-review) has the rules.
 
 ## Keep it in sync

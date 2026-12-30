@@ -5,7 +5,7 @@
 set -u
 umask 077
 sha="$1" branch="$2" engine="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-fix_attempts=2 # a DEFECT after these parks the ticket
+fix_attempts=1 # a DEFECT after these parks the ticket, so no push gets a third review
 refuse() { echo "dispatch: refused to push $branch: $*" >&2; exit 1; }
 
 plain_git() { # git in a repository of its own, so that no setting of the clone, the user or the session applies
@@ -63,7 +63,7 @@ echo "dispatch: local review of $reviewed: $verdict, $defects DEFECT" >&2
 printf '%s' "$record" | jq -r '.findings[] | "- \(.severity) at \(.path):\(.line): \(.body)"' >&2
 [ "$defects" != 0 ] || exit 0
 [ "$parks" != true ] ||
-  refuse "a DEFECT is left after $fix_attempts fix attempts, so the engine parks the ticket." \
+  refuse "a DEFECT is left after fix attempt $fix_attempts of $fix_attempts, so the engine parks the ticket." \
     "End with DISPATCH_RESULT: parked review-cap"
 refuse "the local review found a DEFECT. Fix the findings, commit and push again." \
   "This is fix attempt $round of $fix_attempts."
