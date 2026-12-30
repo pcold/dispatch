@@ -2775,6 +2775,31 @@ test_moved_head_that_is_not_reported_after_its_round_parks() {
   parked_once "the head is still $OTHER, not the reported $SHA, after a round at this head"
   started 2 || fail "started a second round at the same head"
 }
+test_moved_head_without_checks_gets_time_for_them() {
+  local wait="the head is $OTHER, not the reported $SHA, and its checks have not ended"
+  reported
+  # Right after a push, GitHub can list no check, or not all of them.
+  checked "$MOVED | .checks = []" in_review "$wait" ""
+  checked "$MOVED | .checks = []" in_review "$wait" ""
+  checked "$MOVED | .total = 101" in_review "$wait" ""
+  eq "$(state 1 round)" ""
+  # A head that never gets a check must not wait forever.
+  sed "s/^unchecked=.*/unchecked=$OTHER $(($(date +%s) - 601))/" "$T/d/state/ABC-1.state" > "$T/state"; cp "$T/state" "$T/d/state/ABC-1.state"
+  checked "$MOVED | .checks = []" running "" ""
+  eq "$(state 1 round)" "1 $OTHER"
+}
+test_moved_head_of_a_rewritten_branch_is_not_merged() {
+  local prompt="$STUB/calls/ABC-1/stdin" branch
+  reported
+  checked "$MOVED" running "" ""
+  eventually started 2
+  branch="$(state 1 branch)"
+  has "$prompt" "\"git merge-base --is-ancestor $SHA origin/$branch\""
+  has "$prompt" '"DISPATCH_RESULT: parked awaiting-human"'
+  # The check comes before the merge that it guards.
+  eq "$(grep -oE -e 'merge-base --is-ancestor|git merge origin/dispatch' "$prompt" | paste -s -d , -)" \
+    "merge-base --is-ancestor,git merge origin/dispatch"
+}
 test_moved_head_without_a_local_review_parks_after_its_round() {
   webhook; workflow; config LOCAL_REVIEW=review.yml
   reported

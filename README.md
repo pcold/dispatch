@@ -172,8 +172,8 @@ pull request and each failed one, with the reason and the SHA. A failed change i
 - **Check** is the first problem at the head, or `pass` if there is none. It is `other-head` if the head is not the one
   that the session reported, `unreviewed` if a push skipped the [local review](#local-review), unless the verdict of the
   AI review makes it `blocked`, and `unknown` if the engine could not read the checks. The first two end in `-running`
-  while a check runs at the head or GitHub does not list the checks yet. A merge conflict is not part of the check, but
-  of the merge state.
+  while a check runs at the head or GitHub does not list the checks yet, for `other-head` up to 10 minutes. A merge
+  conflict is not part of the check, but of the merge state.
 - **Merge state** is `mergeStateStatus/mergeable`, as GitHub reports them, but `DIRTY` always counts as `CONFLICTING`.
   The engine adds `/again` to a conflict if the head has had its [conflict round](#conflict-rounds), and `/capped` if a
   [cap](#caps) allows none.
@@ -360,8 +360,10 @@ push. If answers are enough, the session pushes nothing and reports the same hea
 again.
 
 A fix round also starts if the head of the pull request is not the one that the session reported, for example because
-somebody else pushed. It waits until no check is running at the new head. The prompt then names both heads, and tells
-the session to merge the branch from `origin`, to handle what is open and to report the new head.
+somebody else pushed. It waits until no check is running at the new head. If GitHub lists no check there, or more than
+100, it waits 10 minutes. The prompt then names both heads, and tells the session to merge the branch from `origin`, to
+handle what is open and to report the new head. If the new head does not contain the reported one, somebody may have
+rewritten the branch. The prompt then tells the session not to merge or push, and to end with `parked awaiting-human`.
 
 - Each head gets one round. If findings are still open after it, the pull request stays as it is and `status` shows them.
   If the [verdict](#review-findings) at that head is `BLOCK`, or the session has again reported another head, the engine
@@ -680,8 +682,9 @@ resumes a session, so it does not try a failed move again then. Without the key,
 ## Files in `DISPATCH_HOME`
 
 - `state/ABC-12.state` has one `key=value` line each for status, since, reason, attempt, resumes, pid, log, budget,
-  progress, commit, worktree, branch, session, began, exit_code, result, round, conflict, inputs, checked, unparked and
-  marked. `since` is the time of the last status change.
+  progress, commit, worktree, branch, session, began, exit_code, result, round, conflict, unchecked, inputs, checked,
+  unparked and marked. `since` is the time of the last status change. `unchecked` is a head that is not the reported one
+  and has no complete list of checks, with the time at which the engine first saw that.
   `state/ABC-12.exit` is an exit code that the loop has not collected yet. `state/ABC-12.held` marks a held ticket.
   `state/ABC-12.round` has the tasks of a fix round or conflict round that has not ended. `state/ABC-12.reviews` has the
   [local reviews](#local-review).

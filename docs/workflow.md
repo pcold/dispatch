@@ -125,7 +125,8 @@ flowchart TD
   running check, the ticket gets a round or is parked, and does not become `done`. The ready check does the same with a
   verdict that arrives later. [Review findings](../README.md#review-findings) has the order and the exceptions.
 - **Fix round.** The ticket goes through `waiting` and `running` like a resume. A pull request whose head is not the
-  reported one gets a round too, so that it never waits for nothing. [Fix rounds](../README.md#fix-rounds) has
+  reported one gets a round too, so that it never waits for nothing. If somebody rewrote the branch, the session of that
+  round parks the ticket as `awaiting-human`. [Fix rounds](../README.md#fix-rounds) has
   the rules.
 - **Ticket for a rule.** It is a new ticket, and the one with the finding goes on as before.
   [Rules against recurring findings](../README.md#rules-against-recurring-findings) says when the engine files it.

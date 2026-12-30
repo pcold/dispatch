@@ -661,8 +661,11 @@ close_nits() { # <ticket> <pr> <pr info>; a NIT that no session closed must not 
 moved_task() { # <ticket> <reported sha> <head>; the first item of a round if the head is not the reported one
   cat << END
 - The head of the pull request is $3, not $2, which the last session reported.
-  - Run "git fetch origin" and "git merge origin/$(sget "$1" branch)", so that your branch has every commit of the pull
-    request. Never rebase, never force-push, and keep what somebody else pushed.
+  - Run "git fetch origin", and then "git merge-base --is-ancestor $2 origin/$(sget "$1" branch)". If that fails, somebody
+    may have removed or rewritten commits of the branch, and a merge would bring them back. Then do not merge or push, skip
+    all other items, say so, and end with "DISPATCH_RESULT: parked awaiting-human".
+  - Otherwise run "git merge origin/$(sget "$1" branch)", so that your branch has every commit of the pull request. Never
+    rebase, never force-push, and keep what somebody else pushed.
   - Push only if your branch then has commits that the pull request needs, or if another item or a failed check needs a fix.
   - Report the full SHA that is the head of the pull request at the end, also if you did not push.
 END
@@ -696,7 +699,7 @@ cap_reached() { # <ticket> <round|conflict>; prints the cap that leaves no other
   read -r n _ <<< "$(sget "$1" round)"
   pushes="$(grep -c . "$DISPATCH_HOME/push-guard/$1/pushes" 2> /dev/null)"
   if [ "${pushes:-0}" -ge "$CI_CAP" ]; then echo "CI_CAP=$CI_CAP"
-  # Only a finding that blocks starts a fix round, so a NIT never counts.
+  # Only a finding that blocks, the verdict BLOCK or a moved head starts a fix round, so a NIT never counts.
   elif [ "$2" = round ] && [ "${n:-0}" -ge "$REVIEW_CAP" ]; then echo "REVIEW_CAP=$REVIEW_CAP"; fi
 }
 ready_check() { # <pr info> <sha>; prints a value of the check column of PR_ACTIONS, and its <detail>
@@ -711,9 +714,10 @@ ready_check() { # <pr info> <sha>; prints a value of the check column of PR_ACTI
     [$last[] | select(.result != "SUCCESS" and .result != "NEUTRAL") | .name] as $failed |
     [$reviews | split("\n")[] | select(. != "") | . as $review |
       select(any($last[]; .name == $review and .result == "SUCCESS") | not)] as $missing |
-    # Until its checks have ended, a round would not know their result.
+    # Until its checks have ended, a round would not know their result. If none or not all are listed, nobody can tell.
     if .headRefOid != $sha then "other-head\(if $commit.oid != .headRefOid or any($runs[]; .result == "PENDING" or
-      .result == "EXPECTED") then "-running" else "" end) \(.headRefOid)"
+      .result == "EXPECTED") then "-running" elif $last == [] or $all.totalCount > ($runs | length) then "-unchecked"
+      else "" end) \(.headRefOid)"
     elif $commit.oid != $sha then "unlisted"
     elif $all.totalCount > ($runs | length) then "too-many"
     elif any($runs[]; .result == "PENDING" or .result == "EXPECTED") then "running"
@@ -798,6 +802,11 @@ check_pr() { # <ticket>; its session reported a ready pull request
     draft | ready)
       read -r check <<< "$(ready_check "$info" "$sha")"
       detail="${check#* }" check="${check%% *}"
+      # Give GitHub 10 minutes to list the checks. A conflict does not wait, because CI may not start then.
+      if [ "$check" = other-head-unchecked ]; then
+        check=other-head
+        [[ "$merge" = */CONFLICTING ]] || unchanged_for "$t" unchecked "$head" "$(date +%s)" 600 || check=other-head-running
+      fi
       # A push with --no-verify skips the hook that runs the local review.
       case "$check" in
         other-head* | blocked) ;;
