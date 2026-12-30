@@ -24,12 +24,12 @@ judge() { # <jq filter>; its input has the reviews that count, in their order, a
     '"$1"
 }
 stop() {
-  judge '.reviews[-1] as $new | .reviews[-2] as $old | ($new.defects // 0) as $now | ($old.defects // 0) as $then |
+  judge '.reviews[-1] as $new | .reviews[-2] as $old | ($new.defects // 0) as $now | ($old.defects // 0) as $prior |
     [$new | defects | select(.posted)] as $back |
     if $now > 0 and ($new.again or ($back != [] and any(.reviews[:-1][]; .defects > 0))) then
       "a DEFECT that was already reported is back\($back | places)"
-    elif $now > 0 and $then > 0 and $now >= $then then
-      "the DEFECT count did not drop, from \($then) to \($now)\([$new | defects] | places)"
+    elif $now > 0 and $prior > 0 and $now >= $prior then
+      "the DEFECT count did not drop, from \($prior) to \($now)\([$new | defects] | places)"
     elif .count >= $cap then
       "all \($cap) reviews are used (REVIEW_CAP)" + if $now > 0 then ", and the last one found a DEFECT" else "" end
     else empty end | gsub("[[:cntrl:]]"; " ")'

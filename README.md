@@ -444,8 +444,7 @@ A ticket may use its caps fully. It is parked as `review-cap` when it needs more
 
 - A finding that blocks or the verdict `BLOCK` would start another fix round, and the reviews make no
   [progress](#progress-of-the-reviews), or `REVIEW_CAP` or `CI_CAP` is used up.
-- A merge conflict would start another conflict round, and `CI_CAP` is used up. If a finding that blocks is open too, the
-  rule for fix rounds also applies, because the conflict round would fix that finding.
+- A merge conflict would start another conflict round, and the same applies, because that round needs a push.
 - The hook has refused a push because of a cap, and the session then ends without a ready pull request. If it reports
   another [reason](#parked-tickets) to park, that one counts.
 - The hook has refused a push because the last review found a DEFECT and no other one may start. This counts whatever the

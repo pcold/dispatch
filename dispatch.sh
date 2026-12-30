@@ -689,12 +689,11 @@ start_round() { # <ticket> <round|conflict> <sha> <pr info> <reason>; queues one
 reviews() { # <ticket> <command of reviews.sh>
   DISPATCH_REVIEW_CAP="$REVIEW_CAP" "$ENGINE/reviews.sh" "$STATE/$1.reviews" "${@:2}" 2>> "$DISPATCH_HOME/dispatch.log"
 }
-cap_reached() { # <ticket> <round|conflict>; prints why there is no other round of this kind, or nothing
+cap_reached() { # <ticket>; prints why the ticket gets no other round, because the push of the round would be refused, or nothing
   local pushes
   pushes="$(grep -c . "$DISPATCH_HOME/push-guard/$1/pushes" 2> /dev/null)"
   if [ "${pushes:-0}" -ge "$CI_CAP" ]; then echo "of CI_CAP=$CI_CAP"
-  # Only a finding that blocks starts a fix round, so a NIT never counts.
-  elif [ "$2" = round ]; then reviews "$1" stop; fi
+  else reviews "$1" stop || echo "the engine could not read its reviews, see dispatch.log"; fi
 }
 ready_check() { # <pr info> <sha>; prints a value of the check column of PR_ACTIONS, and its <detail>
   printf '%s' "$1" | jq -r --arg sha "$2" --arg reviews "$REVIEW_CHECKS" '
@@ -725,15 +724,13 @@ ready_check() { # <pr info> <sha>; prints a value of the check column of PR_ACTI
 }
 had_round() { # <ticket> <sha>; changes check, merge and detail of the caller if the head has had its round or a cap allows none
   local cap
+  cap="$(cap_reached "$1")"
   case "$check" in unaddressed | blocked)
-    cap="$(cap_reached "$1" round)"
     if [[ "$(sget "$1" round)" = *" $2" ]]; then check="still-$check"
     elif [ -n "$cap" ]; then check=capped detail="$cap: $detail"; fi
     ;;
   esac
   [[ "$merge" = */CONFLICTING ]] || return 0
-  # A conflict round also fixes the open findings. So if one blocks, it needs what a fix round needs.
-  cap="$(cap_reached "$1" "$(printf '%s' "$info" | jq -r 'if .findings == [] then "conflict" else "round" end')")"
   if [[ "$(sget "$1" conflict)" = *" $2" ]]; then merge="$merge/again"
   elif [ -n "$cap" ]; then
     merge="$merge/capped"

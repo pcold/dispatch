@@ -2771,8 +2771,8 @@ test_conflict_round_waits_for_blockers_and_slots() {
   eq "$(state 1 status)" running
   has "$STUB/calls/ABC-1/stdin" '"git merge origin/main"'
 }
-used_reviews() { # ABC-1 has used all its reviews, and each found fewer DEFECTs
-  jq -nc 'range(5) | {time: ., head: "\(.)", defects: (5 - .), findings: []}' > "$T/d/state/ABC-1.reviews"
+used_reviews() { # [number]; ABC-1 has used this many reviews, by default all, and each found fewer DEFECTs
+  jq -nc --argjson n "${1:-5}" 'range($n) | {time: ., head: "\(.)", defects: (5 - .), findings: []}' > "$T/d/state/ABC-1.reviews"
 }
 parked_once() { # <reason of the message>; ABC-1 stays parked, with one message and one event
   local loop
@@ -2802,7 +2802,7 @@ test_review_cap_parks_instead_of_another_round() {
 }
 test_last_round_under_the_cap_runs() {
   reported
-  used_reviews; sed '$d' "$T/d/state/ABC-1.reviews" > "$T/reviews"; cp "$T/reviews" "$T/d/state/ABC-1.reviews"
+  used_reviews 4
   checked "$FINDINGS | .threads = [found(\"DEFECT\")]" running "" ""
   eq "$(state 1 round)" "1 $SHA"
   used_reviews
@@ -2985,9 +2985,18 @@ test_conflict_round_is_no_way_around_the_review_cap() {
 }
 test_conflict_without_a_blocking_finding_needs_no_fix_round() {
   reported
-  used_reviews
+  used_reviews 4
   checked "$FINDINGS | $CONFLICT | .threads = [found(\"NIT\")]" running "" ""
   has "$T/d/dispatch.log" "ABC-1: conflict round 1: PR #7 has merge conflicts"
+  eventually started 2; commit merged; session_git push -q origin HEAD || fail "refused the push of the round"
+}
+test_conflict_round_whose_push_would_be_refused_does_not_start() {
+  webhook
+  reported
+  used_reviews
+  checked "$FINDINGS | $CONFLICT | .threads = [found(\"NIT\")]" parked review-cap ""
+  parked_once "PR #7 has merge conflicts, and no round is left because all 5 reviews are used (REVIEW_CAP), and the last one found a DEFECT"
+  ! session_git push -q origin HEAD 2> "$T/err" || fail "the push was not refused"
 }
 test_project_hook_that_refuses_uses_no_push() {
   config CI_CAP=1
