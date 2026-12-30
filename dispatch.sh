@@ -23,6 +23,8 @@ load_config() { # <file>
   CONFIG_DIR="$(cd "$(dirname "$1")" && pwd)"
   # shellcheck source=/dev/null
   . "$CONFIG_DIR/$(basename "$1")" || die "could not load config: $1"
+  # Without this, bash 3.2 expands the braces of a quoted "$(jq '{a: 1, b: 2}')", and passes on several broken arguments.
+  set +B
   [ -z "${LINEAR_API_KEY+x}" ] || die "config: LINEAR_API_KEY must come from the environment"
   # Only the engine uses this key. Its sessions and the other commands that it starts must not inherit it.
   LINEAR_API_KEY="$linear_key"

@@ -608,8 +608,7 @@ After a change to `PR_ACTIONS` in `dispatch.sh`, run `./update-docs.sh`. The tes
 
 The tests replace `claude`, `gh`, `curl` and the clock with stubs. After each test, a real GraphQL parser reads every
 request that the stubs got, and checks those to Linear against [tests/linear.graphql](tests/linear.graphql). The first
-run installs the parser from npm into `tests/node_modules`. CI runs them under the runner's bash and
-under bash 3.2.
+run installs the parser from npm into `tests/node_modules`. CI runs the tests under the runner's bash and under bash 3.2.
 
 ## Tickets of this repository
 
