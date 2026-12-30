@@ -376,12 +376,13 @@ open_blockers() { # <ticket>; prints each blocker that is neither merged nor clo
     if ! is_merged "$b" && ! is_closed_in_linear "$b"; then echo "$b"; fi
   done
 }
-# A stream is a chain of tickets that stack on each other or touch the same paths. The state has the branch that a held
-# ticket builds on as "base", the commit of it that the branch must contain as "held", and the first ticket as "stream".
+# A stream is a chain of tickets that stack on each other or touch the same paths. The state has the branch that a stacked
+# ticket builds on as "base", the commit of it that the branch must contain as "stacked", and the first ticket as "stream".
 touches() ( # <ticket>; prints each path or area of its "Touches:" lines
   export LC_ALL=C
   { cat "$TICKETS/$1.md" 2>/dev/null; echo; } | tr -d '`*\r' |
-    sed -nE 's/^([-+>#[:space:]]|[0-9]+[.)])*[Tt]ouches[[:space:]]*:[[:space:]]*//p' | tr ',' '\n' |
+    sed -nE 's/^([-+>#[:space:]]|[0-9]+[.)])*[Tt]ouches[[:space:]]*:[[:space:]]*//p' |
+    sed -E 's/[[:space:]]+\([^()]*\)//g' | tr ',' '\n' |
     sed -E -e 's/^[[:space:]]+//' -e 's/^\.\///' -e 's/[[:space:].;\/]+$//' | grep -vxE '(-|[Nn]one|[Nn]othing)?'
 )
 overlap() { # <paths> <paths>; prints the first path that is in both lists, or that is below a path of the other list
@@ -463,19 +464,29 @@ follow_base() { # <ticket>; sets head if its base is not merged, or catch_up if 
   # shellcheck disable=SC2016
   read -r found pr head merge <<< "$(gh pr list -R "$GH_REPO" --head "$base" --base "$BASE_BRANCH" --state all \
     --json number,state,headRefOid,isCrossRepository,mergeCommit < /dev/null 2>> "$DISPATCH_HOME/dispatch.log" |
-    jq -r 'map(select(.isCrossRepository != true)) | (map(select(.state == "OPEN")) + map(select(.state == "MERGED")))[0] |
-      if . then "\(.state) \(.number) \(.headRefOid) \(.mergeCommit.oid)" else "none" end')"
+    jq -r 'map(select(.isCrossRepository != true)) | (map(select(.state == "OPEN")) + map(select(.state == "MERGED")) + .)[0] // {state: "none"} |
+      "\(.state) \(.number) \(.headRefOid) \(.mergeCommit.oid)"')"
   case "$found" in
     OPEN) return 0 ;;
     MERGED) catch_up="release $pr $head $merge" head=""; return 0 ;;
     "") return 1 ;;
+    CLOSED)
+      # An earlier pull request of the same branch name does not count, only one with the commit that this branch builds on.
+      git -C "$REPO_DIR" fetch -q origin "refs/pull/$pr/head" 2>> "$DISPATCH_HOME/dispatch.log"
+      if in_branch "$(sget "$1" stacked)" "$head"; then
+        mark_stuck "$1" "$base, which its branch builds on, was closed without a merge"
+        return 2
+      fi ;;
   esac
+  head=""
   owner="$(ticket_of "$base")"
   case "$(sget "$owner" status)" in
     ready_to_push) read -r _ head <<< "$(local_head "$owner")" ;;
     # Its session works on the branch now, so stay with what this branch has of it.
     running | waiting | stuck | parked | "done") head="$(git -C "$REPO_DIR" merge-base "refs/heads/$base" "refs/heads/$(sget "$1" branch)")" ;;
-    *) mark_stuck "$1" "$base, which its branch builds on, was closed without a merge"; return 2 ;;
+    *)
+      mark_stuck "$1" "$base, which its branch builds on, has no pull request, and no ticket works on it"
+      return 2 ;;
   esac
   [ -n "$head" ]
 }
@@ -505,7 +516,7 @@ claim_slot() { # <ticket>; locks a free slot in SLOT_DIR as descriptor 9; fails 
   return 1
 }
 start_ticket() { # <ticket>; 0 launched, finished or refused, 1 this ticket must wait, 2 no ticket can start now
-  local t="$1" blocker base status head="" why="" catch_up="" complete=""
+  local t="$1" blocker base status head="" why="" catch_up=""
   # Every launch, retry and resume comes through here.
   status="$(sget "$t" status)" base="$(sget "$t" base)"
   if [ "$status" = parked ]; then
@@ -527,10 +538,7 @@ start_ticket() { # <ticket>; 0 launched, finished or refused, 1 this ticket must
       return 1
     fi
   fi
-  if [ "$status" = ready_to_push ]; then
-    if [ -n "$head" ] && in_branch "$head" "refs/heads/$(sget "$t" branch)"; then return 1; fi
-    complete=1
-  fi
+  if [ "$status" = ready_to_push ] && [ -n "$head" ] && in_branch "$head" "refs/heads/$(sget "$t" branch)"; then return 1; fi
   claim_slot "$t" || return 2
   # Only a check until the launch, because git can start a daemon, which would inherit the slot and keep it.
   exec 9>&-
@@ -540,8 +548,11 @@ start_ticket() { # <ticket>; 0 launched, finished or refused, 1 this ticket must
   [ ! -e "$STATE/$t.held" ] || return 1
   claim_slot "$t" || return 2
   if [ -n "$head" ]; then
-    in_branch "$head" "refs/heads/$(sget "$t" branch)" || catch_up="refresh $head"
-    why="held on top of $base at $head${why:+, because it $why}${catch_up:+, which is new}"
+    # Finished work needs no session, also if an earlier refresh was interrupted after its merge.
+    if [ -e "$DISPATCH_HOME/push-guard/$t/complete" ] || ! in_branch "$head" "refs/heads/$(sget "$t" branch)"; then
+      catch_up="refresh $head"
+    fi
+    why="stacked on $base at $head${why:+, because it $why}${catch_up:+, to bring it up to date}"
   else why="${catch_up:+released, because $base is merged}"; fi
   log "$t: stream $(stream_of "$(sget "$t" branch)"): ${why:-builds on $BASE_BRANCH}"
   launch "$t"
@@ -1359,8 +1370,8 @@ END
     cat "$STATE/$1.round"
     echo
   fi
-  if [ -n "$(sget "$1" held)" ]; then cat << END
-This ticket is held. Its branch builds on $(sget "$1" base), which is not merged yet, and a git hook refuses every push.
+  if [ -n "$(sget "$1" stacked)" ]; then cat << END
+This ticket is stacked. Its branch builds on $(sget "$1" base), which is not merged yet, and a git hook refuses every push.
 This replaces everything above about pushes, the pull request, its checks and its review:
 - Do all of the work now, and commit it. Do not push, open a pull request or wait for CI.
 - Leave what the branch has from $(sget "$1" base) as it is, except where the ticket needs a change.
@@ -1391,11 +1402,11 @@ new_uuid() {
   perl -e 'printf "%04x%04x-%04x-4%03x-a%03x-%04x%04x%04x",
     map { int rand $_ } 65536, 65536, 65536, 4096, 4096, 65536, 65536, 65536'
 }
-launch() { # <ticket>; uses head, catch_up and complete of start_ticket
+launch() { # <ticket>; uses head and catch_up of start_ticket
   local t="$1" n=1 base session flag=--resume
   while [ -e "$LOGS/$t-$n.prompt.md" ]; do n=$((n + 1)); done
   base="$LOGS/$t-$n"
-  sset "$t" held "$head"
+  sset "$t" stacked "$head"
   write_prompt "$t" > "$base.prompt.md"
   # Without the guard, job.sh does not start the session.
   install_push_guard "$t" 2>> "$DISPATCH_HOME/dispatch.log" || log "$t: could not install the push guard"
@@ -1423,7 +1434,7 @@ launch() { # <ticket>; uses head, catch_up and complete of start_ticket
     DISPATCH_HIGH_RISK_PATHS="${HIGH_RISK_PATHS//$'\n'/ }" \
     DISPATCH_BLOCKING_LABELS="$(printf '%s\n' "$FINDING_LABELS" | sed -e '/^$/d' -e '/^NIT$/d' | paste -s -d , -)" \
     DISPATCH_LOCAL_REVIEW="$LOCAL_REVIEW" DISPATCH_REVIEWS="$STATE/$t.reviews" DISPATCH_GH_REPO="$GH_REPO" \
-    DISPATCH_HELD="${head:+$(sget "$t" base)}" DISPATCH_CATCH_UP="$catch_up" DISPATCH_COMPLETE="$complete" DISPATCH_GATES="$GATES" \
+    DISPATCH_STACKED_ON="${head:+$(sget "$t" base)}" DISPATCH_CATCH_UP="$catch_up" DISPATCH_GATES="$GATES" \
     DISPATCH_PUSH_GUARD="$DISPATCH_HOME/push-guard/$t" nohup "$BASH" "$ENGINE/job.sh" "$t" \
     "$(sget "$t" worktree)" "$base" "$STATE/$t.exit" "$MODEL" "$PERMISSION_MODE" \
     "$flag" "$session" "$MAX_TURNS" "$MODE" "$AUTO_COMPACT_WINDOW" < /dev/null >> "$LOGS/job-wrapper.log" 2>&1 3<&- &
@@ -1435,7 +1446,7 @@ is_ready_to_push() { # <ticket> <head of its base> <reported head>
     [ -s "$DISPATCH_HOME/push-guard/$1/pull-request.md" ]
 }
 finish_job() { # <ticket> [why the engine stopped it]
-  local t="$1" file code result session block why n defects held capped="" detail=""
+  local t="$1" file code result session block why n defects stacked capped="" detail=""
   file="$(sget "$t" log)"
   code="$(cat "$STATE/$t.exit" 2>/dev/null)"
   result="$(jq -rR 'fromjson? | objects | select(.type == "result") | .result // empty' "$file" 2>/dev/null |
@@ -1463,18 +1474,18 @@ finish_job() { # <ticket> [why the engine stopped it]
     block=review-cap
     detail="the local review still finds DEFECTs, see state/$t.reviews: $defects"
   fi
-  held="$(sget "$t" held)"
+  stacked="$(sget "$t" stacked)"
   # It has a pull request of its own now, so from here on only a conflict makes it merge BASE_BRANCH.
-  if [ -z "$held" ] && [[ "$result" = ready\ * ]]; then sset "$t" base ""; fi
-  if [ -z "$block" ] && [ "${code:-0}" = 0 ] && [ -n "$held" ] && [[ "$result" =~ ^ready-to-push\ ([0-9a-f]{40})$ ]] &&
-    is_ready_to_push "$t" "$held" "${BASH_REMATCH[1]}"; then
+  if [ -z "$stacked" ] && [[ "$result" = ready\ * ]]; then sset "$t" base ""; fi
+  if [ -z "$block" ] && [ "${code:-0}" = 0 ] && [ -n "$stacked" ] && [[ "$result" =~ ^ready-to-push\ ([0-9a-f]{40})$ ]] &&
+    is_ready_to_push "$t" "$stacked" "${BASH_REMATCH[1]}" && touch "$DISPATCH_HOME/push-guard/$t/complete"; then
     rm -f "${STATE:?}/${t:?}.round"
     sset "$t" unparked ""
     sset "$t" resumes 0
-    sset "$t" reason "held until $(sget "$t" base) is merged"
+    sset "$t" reason "waits until $(sget "$t" base) is merged"
     set_status "$t" ready_to_push
-    log "$t: stream $(sget "$t" stream): ready to push: $(sget "$t" branch) at ${result#* }, on top of $(sget "$t" base) at $held, and the gate passed${session:+, as the session reports}"
-  elif [ -z "$block$held" ] && [ "${code:-0}" = 0 ] && [[ "$result" =~ ^ready\ ([0-9]+)\ [0-9a-f]{40}$ ]] &&
+    log "$t: stream $(sget "$t" stream): ready to push: $(sget "$t" branch) at ${result#* }, on top of $(sget "$t" base) at $stacked, and the gate passed${session:+, as the session reports}"
+  elif [ -z "$block$stacked" ] && [ "${code:-0}" = 0 ] && [[ "$result" =~ ^ready\ ([0-9]+)\ [0-9a-f]{40}$ ]] &&
     ! refuse_ready "$t" "${BASH_REMATCH[1]}"; then
     rm -f "${STATE:?}/${t:?}.round"
     sset "$t" unparked ""

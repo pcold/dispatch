@@ -85,14 +85,14 @@ ticket with other unmerged work before its first start. The footprint comes from
 
 - An optional line in the ticket such as `Touches: src/api, docs/setup.md`. It lists paths or areas, separated by commas.
   A directory covers everything below it. Patterns such as `*.md` do not work, and the case of the letters matters.
-  `Touches: none` is the same as no line.
+  `Touches: none` is the same as no line. Text in parentheses after a path is ignored.
 - The `Blocked by:` line. The ticket stacks on these tickets.
 - The changed files of each open pull request into `BASE_BRANCH`, whoever opened it. The engine reads the first 100 pull
   requests and the first 100 files of each, and leaves out forks.
 
-Tickets that overlap or stack on each other are one stream. Streams without an overlap run in parallel, up to `MAX_JOBS`.
-Without a `Touches:` line, only `Blocked by:` puts a ticket into the stream of another one. Within a stream, the work goes
-on and only the push waits:
+Tickets that overlap or stack on each other are one stream. The engine calls a ticket stacked while it builds on an
+unmerged branch. Streams without an overlap run in parallel, up to `MAX_JOBS`. Without a `Touches:` line, only
+`Blocked by:` puts a ticket into the stream of another one. Within a stream, the work goes on and only the push waits:
 
 1. The ticket starts on top of the open pull request that it overlaps or stacks on, or of the local branch of a ticket that
    is `ready_to_push`. If the other ticket has neither yet, this one stays queued. It also does if it needs two branches
@@ -103,11 +103,14 @@ on and only the push waits:
 4. Once the pull request below is merged, the engine merges it and `BASE_BRANCH`, runs `GATES`, pushes and opens a draft with
    the title and description that the session wrote. The next ticket of the stream then builds on this pull request.
 
-Steps 3 and 4 use a slot, but no Claude session unless a merge, the gate or the push fails, or the session had not finished.
+Steps 3 and 4 use a slot, but no Claude session unless a step fails, or the session had not finished. After an
+interruption, such as a restart of the machine, the next attempt goes on without a session too, unless a merge was left
+unfinished. Step 4 works for a merge commit, a squash and a rebase. If it cannot tell which commits a rebase added, a
+session does the merge.
 The engine never rebases. After the push, it merges `BASE_BRANCH` only in a [conflict round](#conflict-rounds). This also
 covers the overlaps that a footprint did not show.
 
-- A ticket with an open pull request of its own is not held because of an overlap.
+- A ticket with an open pull request of its own is not stacked because of an overlap.
 - If the pull request below is closed without a merge, the ticket becomes `stuck`. Reopen that pull request and queue the
   ticket again. To start over instead, run `cleanup`, delete the local branch and queue the ticket again.
 - `dispatch.log` has each decision with the stream, which is named after its first ticket or branch, and the reason.
@@ -120,7 +123,7 @@ session it also sets `push.default` to `simple`. A plain `git push` therefore ig
 `push.default` and `remote.pushDefault` of the machine. Do not set `remote.origin.push`, which git uses first.
 
 In a session, a git hook refuses every push to `BASE_BRANCH` or to the default branch of the remote, and prints
-`dispatch: refused to push to <branch>`. It also refuses every push of a [held ticket](#streams) and after the
+`dispatch: refused to push to <branch>`. It also refuses every push of a [stacked ticket](#streams) and after the
 [cap](#caps). This applies to the clone in
 `REPO_DIR` and its other worktrees too, but only in the session. Other repositories, such as test fixtures and
 submodules, are not affected. The project's own git hooks still run. A session without the hook does not start, and its
@@ -599,7 +602,7 @@ key](#linear-api-key) and the [webhook](#webhook), settings come only from this 
 | `DISPATCH_HOME` | required | Directory for the queue, tickets, state and logs. Keep it out of git. |
 | `WORKTREE_ROOT` | required | Directory for the ticket worktrees. |
 | `PROMPT_FILE` | required | Prompt template. |
-| `GATES` | required | Command that must pass before a push. The engine puts it in the prompt. It runs it only for a [held ticket](#streams), in the worktree. |
+| `GATES` | required | Command that must pass before a push. The engine puts it in the prompt. It runs it only for a [stacked ticket](#streams), in the worktree. |
 | `BASE_BRANCH` | `main` | Branch on `origin` that new ticket branches start from. |
 | `BRANCH_PREFIX` | `dispatch` | First part of ticket branch names. |
 | `MAX_JOBS` | `1` | Maximum number of sessions at a time. |
@@ -702,13 +705,13 @@ resumes a session, so it does not try a failed move again then. Without the key,
 ## Files in `DISPATCH_HOME`
 
 - `state/ABC-12.state` has one `key=value` line each for status, reason, attempt, resumes, pid, log, budget, progress,
-  commit, worktree, branch, base, held, stream, session, began, exit_code, result, round, conflict, inputs, checked, unparked
+  commit, worktree, branch, base, stacked, stream, session, began, exit_code, result, round, conflict, inputs, checked, unparked
   and marked.
   `state/ABC-12.exit` is an exit code that the loop has not collected yet. `state/ABC-12.held` marks a held ticket.
   `state/ABC-12.round` has the tasks of a fix round or conflict round that has not ended. `state/ABC-12.reviews` has the
   [local reviews](#local-review).
 - `logs/ABC-12-<attempt>.*` has the prompt, stream-json output and stderr of each session. `.catch-up` has the merges, the
-  gate and the push that the engine ran for a [held ticket](#streams).
+  gate and the push that the engine ran for a [stacked ticket](#streams).
 - `state/merged-prs.json` is the list of recent merges that the last pass used to check blockers, and
   `state/open-prs.json` that of the open pull requests for the [streams](#streams).
 - `findings.jsonl` is the [log of the review findings](#review-findings), and `local-reviews.jsonl` that of the
@@ -719,7 +722,8 @@ resumes a session, so it does not try a failed move again then. Without the key,
   because they prevent a second delivery.
 - `push-guard/ABC-12/` has the git hooks and the git config for the ticket's sessions, which each launch restores. It also
   has `pushes` and `refused` for the [caps](#caps), and `self-reviews` and `self-review.lock` for the
-  [self-reviews](#self-reviews). `pull-request.md` is the title and description that a [held ticket](#streams) gets.
+  [self-reviews](#self-reviews). `pull-request.md` is the title and description that a [stacked ticket](#streams) gets,
+  and `complete` marks its work as finished.
   `cleanup` removes all of it.
 - `dispatch.log` has launches, results and errors. Each start logs the checksum of `dispatch.sh`.
 

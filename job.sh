@@ -53,12 +53,13 @@ Before this session, the engine brought the branch up to date with what it build
 $base.catch-up. Read the end of that file first. The worktree can have an unfinished merge. Resolve it and
 commit it, but never rebase. Then do what is left of the ticket.
 END
-  [ -n "${DISPATCH_HELD:-}" ] || cat >> "$base.prompt.md" << END
-The ticket is not held any more. If "git merge origin/$DISPATCH_BASE_BRANCH" is not among the steps, run it too, before the
+  [ -n "${DISPATCH_STACKED_ON:-}" ] || cat >> "$base.prompt.md" << END
+The ticket is not stacked any more. If "git merge origin/$DISPATCH_BASE_BRANCH" is not among the steps, run it too, before the
 gate and the push. If $DISPATCH_PUSH_GUARD/pull-request.md exists, its first line is the title of
 the pull request, and the rest is the description.
 END
 fi
+rm -f "$guard/complete" # from here on, only a session can say that the ticket is finished
 # Claude runs a slash command only from the first line. In the file, so that the log shows what the session got.
 if [ -n "$mode" ]; then
   if ! { printf '%s\n' "$mode" && cat "$base.prompt.md"; } > "$base.prompt.tmp" ||

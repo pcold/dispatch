@@ -34,7 +34,7 @@ flowchart TD
   queued -->|launch| running
   queued -->|first launch| footprint
   footprint -->|no overlap, a stream of its own next to the others| running
-  footprint -->|overlap or stack, held on top of the open branch| running
+  footprint -->|overlap or stack, stacked on the open branch| running
   footprint -->|nothing to build on yet, or more than one stream| queued
   queued -->|pull request already merged| merged
   queued -->|cannot start| stuck
@@ -52,7 +52,7 @@ flowchart TD
   local_review -->|DEFECT, the push is refused| running
   local_review -->|DEFECT in the second commit in a row| parked
   ready_to_push -->|base changed or merged| running
-  running -->|the job of a held ticket whose base changed or merged| catch_up
+  running -->|the job of a stacked ticket whose base changed or merged| catch_up
   catch_up -->|base changed, gate passed| ready_to_push
   catch_up -->|base merged, gate passed, pushed a draft pull request| done
   catch_up -->|a step failed, start the session| running
@@ -141,14 +141,14 @@ flowchart TD
 - **Footprint and streams.** A blocker with an open pull request or a `ready_to_push` branch does not stop the first
   start. The ticket then builds on that branch, and only its push waits. The same applies if its `Touches:` line overlaps
   other work. [Streams](../README.md#streams) has the rules.
-- **Catch-up.** The job of a held ticket first merges what is new without a session. It starts the session if the merge,
+- **Catch-up.** The job of a stacked ticket first merges what is new without a session. It starts the session if the merge,
   the gate or the push fails, or if the session had not finished the ticket before.
 - **Local gate.** The engine puts `GATES` in the prompt, and the session runs it. The engine does not check it, but it
   runs the command itself in a catch-up.
 - **Self-review.** A session can start `self-review.sh` before a push. It refuses more reviews than
   [the limit](../README.md#self-reviews) allows.
 - **Push.** The session pushes the ticket branch to the branch of the same name on `origin`. A git hook refuses a
-  push to the base branch or the default branch, every push of a held ticket, and every push after `CI_CAP`.
+  push to the base branch or the default branch, every push of a stacked ticket, and every push after `CI_CAP`.
 - **Local review.** If the project sets `LOCAL_REVIEW`, the same hook runs the review of the CI on the pushed commit, and
   refuses the push if it finds a DEFECT. The status stays `running`. After the second reviewed commit in a row with a DEFECT,
   the engine parks the ticket when its session ends. [Local review](../README.md#local-review) has the rules.
