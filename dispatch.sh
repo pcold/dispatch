@@ -219,9 +219,13 @@ find_pids() { # <text> <text>; processes whose command line contains both texts 
   ps -axww -o pid=,command= | FIRST="$1" SECOND="$2" LC_ALL=C awk '
     (i = index($0, ENVIRON["FIRST"])) && index(substr($0, i), ENVIRON["SECOND"]) { print $1 }'
 }
+boot_id() { cat /proc/sys/kernel/random/boot_id 2> /dev/null || sysctl -n kern.bootsessionuuid 2> /dev/null; }
 loop_pid() {
   local pid
   pid="$(cat "$PIDFILE" 2>/dev/null)"
+  # A crash leaves the file behind, and after a reboot its pid can be this process or the loop of another config.
+  [ "$pid" != "$$" ] || return 0
+  [ ! -s "$PIDFILE.boot" ] || [ "$(cat "$PIDFILE.boot")" = "$(boot_id)" ] || return 0
   if process_matches "$pid" dispatch.sh; then echo "$pid"; fi
 }
 
@@ -1201,6 +1205,7 @@ run() { # <run|once>
   pid="$(loop_pid)"
   [ -z "$pid" ] || die "already running as pid $pid"
   rm -f "${PIDFILE:?}"
+  boot_id > "$PIDFILE.boot"
   (set -o noclobber; echo "$$" > "$PIDFILE") 2>/dev/null || die "another dispatcher is starting"
   trap 'rm -f "${PIDFILE:?}"' EXIT
   # Only a flag: exiting inside launch could lose the pid of a new job.
@@ -1231,7 +1236,7 @@ status() {
   echo "loop: ${pid:-not running}"
   find_service
   if service_is_active; then echo "installed: $SERVICE_KIND $SERVICE"
-  elif [ -n "$(service_registered)" ]; then echo "installed: $SERVICE_KIND $SERVICE, but not active; run install again"
+  elif [ -e "$SERVICE_FILE" ]; then echo "installed: $SERVICE_KIND $SERVICE, but not active; run install again"
   else echo "installed: no"; fi
   echo "running: $(running_count) of $MAX_JOBS"
   echo "queued: $(queue_lines | tr '\n' ' ')"
@@ -1288,7 +1293,8 @@ set_hold() { # <hold|release> <ticket>
 }
 
 # ---------- start at boot or login ----------
-find_service() { # sets SERVICE, SERVICE_KIND and SERVICE_FILE, which is empty for cron
+find_service() { # sets SERVICE, SERVICE_KIND and SERVICE_FILE
+  local config="${XDG_CONFIG_HOME:-$HOME/.config}"
   # The checksum keeps two configs apart whose directories have the same name.
   SERVICE="dispatch-$(basename "$(dirname "$CONFIG_FILE")" | LC_ALL=C tr -c 'A-Za-z0-9\n' -)-$(
     printf '%s' "$CONFIG_FILE" | cksum | tr ' ' -)"
@@ -1296,11 +1302,11 @@ find_service() { # sets SERVICE, SERVICE_KIND and SERVICE_FILE, which is empty f
     SERVICE_KIND=launchd SERVICE_FILE="$HOME/Library/LaunchAgents/$SERVICE.plist"
     return
   fi
-  SERVICE_KIND=systemd SERVICE_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$SERVICE.service"
+  SERVICE_KIND=systemd SERVICE_FILE="$config/systemd/user/$SERVICE.service"
   # An earlier registration decides, so that an instance never gets a second one of the other kind.
   if [ ! -e "$SERVICE_FILE" ] &&
-    { [ -n "$(cron_line)" ] || ! systemctl --user show-environment > /dev/null 2>&1; }; then
-    SERVICE_KIND=cron SERVICE_FILE=""
+    { [ -e "$config/dispatch/$SERVICE.sh" ] || ! systemctl --user show-environment > /dev/null 2>&1; }; then
+    SERVICE_KIND=cron SERVICE_FILE="$config/dispatch/$SERVICE.sh"
   fi
 }
 cron_line() { crontab -l 2> /dev/null | LC_ALL=C awk "/# $SERVICE\$/"; }
@@ -1315,8 +1321,8 @@ set_cron_line() { # <line or empty>; replaces the line of this instance and keep
 }
 xml_text() { printf '%s' "$1" | LC_ALL=C sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
 unit_text() { printf '%s' "$1" | LC_ALL=C sed 's/[\\"]/\\&/g; s/%/%%/g'; }
-cron_text() { printf '%s' "$1" | LC_ALL=C sed "s/'/'\\\\''/g; s/%/\\\\%/g"; }
-service_definition() { # prints the plist, the unit or the crontab line
+shell_text() { printf '%s' "$1" | LC_ALL=C sed "s/'/'\\\\''/g"; }
+service_definition() { # prints the plist, the unit or the script for cron
   # A service does not get the PATH of the user's shell. The sessions of the loop must outlive it, and it may need a
   # whole pass to stop.
   case "$SERVICE_KIND" in
@@ -1367,15 +1373,18 @@ TimeoutStopSec=300
 WantedBy=default.target
 END
       ;;
-    cron) # it only starts a command once, so the line itself starts the loop again until uninstall removes the line
-      printf "@reboot while crontab -l | grep -q '# %s\$'; do PATH='%s' '%s' '%s' run >> '%s' 2>&1; sleep 60; done # %s\n" \
-        "$SERVICE" "$(cron_text "$PATH")" "$(cron_text "$ENGINE/dispatch.sh")" "$(cron_text "$CONFIG_FILE")" \
-        "$(cron_text "$DISPATCH_HOME/dispatch.log")" "$SERVICE"
+    cron)
+      # Not in the crontab, where a long PATH does not fit. Cron starts it only once, so it goes on until uninstall
+      # removes it, and starts itself again to use what a later install has changed.
+      cat << END
+#!/bin/sh
+PATH='$(shell_text "$PATH")' '$(shell_text "$ENGINE/dispatch.sh")' '$(shell_text "$CONFIG_FILE")' run \\
+  >> '$(shell_text "$DISPATCH_HOME/dispatch.log")' 2>&1
+sleep 60
+[ ! -e "\$0" ] || exec /bin/sh "\$0"
+END
       ;;
   esac
-}
-service_registered() { # prints the definition that is registered now, or nothing
-  if [ "$SERVICE_KIND" = cron ]; then cron_line; else cat "$SERVICE_FILE" 2> /dev/null; fi
 }
 service_is_active() {
   case "$SERVICE_KIND" in
@@ -1402,10 +1411,18 @@ stop_service() { # also stops its loop, but not the sessions
   esac
 }
 install_service() {
-  local definition pid
+  local definition pid url="$DISPATCH_WEBHOOK_URL" secret="$DISPATCH_WEBHOOK_SECRET" missing=""
   find_service
+  # Load the config again without the variables of this shell, because the installed loop does not get them.
+  unset DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET
+  load_config "$CONFIG_FILE"
+  if [ "${DISPATCH_WEBHOOK_URL:+set}" != "${DISPATCH_WEBHOOK_SECRET:+set}" ]; then
+    die "the installed loop could not start: the config must set both DISPATCH_WEBHOOK_URL and DISPATCH_WEBHOOK_SECRET, or neither"
+  fi
+  [ "$url$secret" = "$DISPATCH_WEBHOOK_URL$DISPATCH_WEBHOOK_SECRET" ] || missing="DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET"
+  [ -z "$LINEAR_API_KEY" ] || missing="LINEAR_API_KEY $missing"
   definition="$(service_definition)"
-  if [ "$definition" = "$(service_registered)" ] && service_is_active; then
+  if [ "$definition" = "$(cat "$SERVICE_FILE" 2> /dev/null)" ] && service_is_active; then
     echo "already installed: $SERVICE_KIND $SERVICE"
     return
   fi
@@ -1414,10 +1431,8 @@ install_service() {
   # Stop it before the file changes. If this command is interrupted, the next install then sees what is left to do.
   stop_service
   pid="$(loop_pid)"
-  if [ -n "$SERVICE_FILE" ]; then
-    { mkdir -p "$(dirname "$SERVICE_FILE")" && printf '%s\n' "$definition" > "$SERVICE_FILE.tmp" &&
-      mv -f "$SERVICE_FILE.tmp" "$SERVICE_FILE"; } || die "could not write $SERVICE_FILE"
-  fi
+  { mkdir -p "$(dirname "$SERVICE_FILE")" && printf '%s\n' "$definition" > "$SERVICE_FILE.tmp" &&
+    mv -f "$SERVICE_FILE.tmp" "$SERVICE_FILE"; } || die "could not write $SERVICE_FILE"
   case "$SERVICE_KIND" in
     launchd)
       launchctl bootstrap "gui/$(id -u)" "$SERVICE_FILE" ||
@@ -1429,24 +1444,26 @@ install_service() {
       [ "$(loginctl show-user "$(id -un)" -p Linger 2> /dev/null)" = Linger=yes ] ||
         loginctl --no-ask-password enable-linger "$(id -un)" ||
         echo "The loop only runs while you are logged in. To change that: sudo loginctl enable-linger $(id -un)" ;;
-    cron) set_cron_line "$definition" ;;
+    # Cron turns an unescaped % into a line break.
+    cron) set_cron_line "@reboot /bin/sh '$(shell_text "$SERVICE_FILE" | sed 's/%/\\%/g')' # $SERVICE" ;;
   esac
   echo "installed: $SERVICE_KIND $SERVICE"
   [ "$SERVICE_KIND" != cron ] || echo "It starts at the next boot. Until then, start the loop yourself."
   if [ -n "$pid" ] && [ "$SERVICE_KIND" != cron ]; then
     echo "Another loop runs as pid $pid. After 'kill $pid', the installed one takes over within a minute."
   fi
-  [ -z "$LINEAR_API_KEY" ] || echo "The installed loop does not get LINEAR_API_KEY from this shell. See the README."
+  [ -z "$missing" ] || echo "The installed loop does not get these variables of this shell: $missing. See the README."
 }
 uninstall_service() {
   local pid
   find_service
-  if [ -z "$(service_registered)" ] && ! service_is_active; then
+  if [ ! -e "$SERVICE_FILE" ] && ! service_is_active; then
     echo "not installed"
     return
   fi
   stop_service
-  if [ "$SERVICE_KIND" = cron ]; then set_cron_line ""; else rm -f "${SERVICE_FILE:?}"; fi
+  [ "$SERVICE_KIND" != cron ] || set_cron_line ""
+  rm -f "${SERVICE_FILE:?}"
   [ "$SERVICE_KIND" != systemd ] || systemctl --user daemon-reload
   log "uninstall: $SERVICE_KIND $SERVICE"
   echo "uninstalled: $SERVICE_KIND $SERVICE"

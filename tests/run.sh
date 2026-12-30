@@ -2687,8 +2687,8 @@ other_config() { # prints a second config in a directory with the same name
   echo "$T/other/${T##*/}/config.sh"
 }
 dispatch_other() { "$BASH" "$ROOT/dispatch.sh" "$(other_config)" "$@"; }
-installs_once() { # <directory or file of the registrations>
-  count() { if [ -d "$1" ]; then find "$1" -type f | wc -l | tr -d ' '; else grep -c dispatch.sh "$1"; fi; }
+installs_once() { # <directory of the registrations>
+  count() { find "$1" -type f | wc -l | tr -d ' '; }
   dispatch status > "$T/out"; has "$T/out" "installed: no"
   dispatch install > "$T/out" || fail "install failed"; has "$T/out" "installed: "
   dispatch install > "$T/out" || fail "the second install failed"; has "$T/out" "already installed: "
@@ -2747,9 +2747,11 @@ test_install_with_systemd() {
   [ ! -e "$STUB/crontab" ] || fail "registered a second time in the crontab"
 }
 test_install_with_cron() {
+  local dir="$HOME/.config/dispatch"
   service_on Linux none
   echo "5 5 * * * other job" > "$STUB/crontab"
-  installs_once "$STUB/crontab"
+  installs_once "$dir"
+  eq "$(grep -c "^@reboot /bin/sh '$dir/dispatch-.*'" "$STUB/crontab")" 1
   dispatch_other uninstall > /dev/null
   eq "$(cat "$STUB/crontab")" "5 5 * * * other job"
   touch "$STUB/crontab-broken"
@@ -2757,15 +2759,19 @@ test_install_with_cron() {
   rm "${STUB:?}/crontab-broken"
   eq "$(cat "$STUB/crontab")" "5 5 * * * other job"
   rm "${STUB:?}/crontab"
-  dispatch install > /dev/null || fail "install without a crontab failed"
-  has "$STUB/crontab" "@reboot while "
-  # Run the line as cron does, with a real loop that dies once.
+  # Cron refuses or cuts a long line.
+  PATH="$PATH:/$(printf '%2000s' '' | tr ' ' x)" dispatch install > /dev/null || fail "install without a crontab failed"
+  [ "$(wc -c < "$STUB/crontab")" -lt 500 ] || fail "the line is too long for cron"
+  # Run the line as cron does, with a real loop that dies once and then uses the PATH of a later install.
+  config "echo \"\$\$ \$PATH\" >> \"$T/paths\""
   mkdir "$T/bin"; printf '#!/bin/sh\nexec /bin/sleep 0.2\n' > "$T/bin/sleep"; chmod +x "$T/bin/sleep"
   PATH="$T/bin:$PATH" /bin/sh -c "$(sed 's/^@reboot //; s/\\%/%/g' "$STUB/crontab")" 2> /dev/null & line="$!"
   eventually grep -q "run: start" "$T/d/dispatch.log"
   loop="$(cat "$T/d/dispatch.pid")"
+  PATH="$PATH:/later" dispatch install > /dev/null
   kill -9 "$loop"
   eventually eval '[ "$(grep -c "run: start" "$T/d/dispatch.log")" = 2 ]'
+  grep -q "^$(cat "$T/d/dispatch.pid") .*:/later$" "$T/paths" || fail "the new loop does not use the later install"
   dispatch uninstall > "$T/out"
   loop="$(cat "$T/d/dispatch.pid")"
   has "$T/out" "A loop still runs as pid $loop"
@@ -2789,11 +2795,42 @@ test_install_next_to_another_loop() {
   eventually test -f "$T/d/dispatch.pid"
   LINEAR_API_KEY=k dispatch install > "$T/out"
   has "$T/out" "Another loop runs as pid $loop"
-  has "$T/out" "does not get LINEAR_API_KEY"
+  has "$T/out" "does not get these variables of this shell: LINEAR_API_KEY"
   # A second copy must exit before it asks claude for its skills, because the service tries again every minute.
   echo other > "$STUB/commands"
   dispatch run > /dev/null 2> "$T/out" && fail "a second loop started"
   has "$T/out" "already running as pid $loop"
+  stop_loop
+}
+test_install_checks_the_webhook_without_the_shell() {
+  service_on Darwin
+  export DISPATCH_WEBHOOK_URL=https://h DISPATCH_WEBHOOK_SECRET=hidden
+  dispatch install > "$T/out" || fail "install failed"
+  has "$T/out" "does not get these variables of this shell: DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET"
+  dispatch uninstall > /dev/null
+  config DISPATCH_WEBHOOK_URL=https://h
+  dispatch install > "$T/out" 2>&1 && fail "installed a loop that cannot start"
+  has "$T/out" "the installed loop could not start"
+  [ -z "$(ls "$HOME/Library/LaunchAgents")" ] || fail "registered it"
+  config DISPATCH_WEBHOOK_SECRET=hidden
+  dispatch install > "$T/out" || fail "install failed with both in the config"
+  ! grep -q "does not get" "$T/out" || fail "warns about variables that the config sets"
+  ! grep -rq hidden "$HOME/Library" "$T/out" "$T/d" || fail "wrote the secret to a file"
+}
+test_stale_pid_file_does_not_stop_the_loop_after_a_reboot() {
+  # The pid now belongs to the loop of another config.
+  "$BASH" "$ROOT/dispatch.sh" "$(other_config)" run & loop="$!"
+  eventually test -f "$T/d2/dispatch.pid"
+  echo "$loop" > "$T/d/dispatch.pid"
+  cp "$T/d2/dispatch.pid.boot" "$T/d/dispatch.pid.boot"
+  dispatch once 2> "$T/out" && fail "ignored a pid file of this boot"
+  has "$T/out" "already running as pid $loop"
+  echo another-boot > "$T/d/dispatch.pid.boot"
+  eq "$(dispatch status | head -n 1)" "loop: not running"
+  dispatch once || fail "a pid file from before the reboot stops the loop"
+  # Or to the new loop itself.
+  "$BASH" -c 'echo "$$" > "$1/dispatch.pid"; exec "$BASH" "$2" "$3" once' - "$T/d" "$ROOT/dispatch.sh" "$T/config.sh" ||
+    fail "the loop takes its own pid for another loop"
   stop_loop
 }
 

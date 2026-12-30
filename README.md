@@ -40,12 +40,13 @@ you log out, or [install](#start-after-a-reboot) it.
 | --- | --- | --- |
 | macOS | launchd agent in `~/Library/LaunchAgents` | now, and when you log in to the desktop |
 | Linux with a systemd user manager | user unit in `~/.config/systemd/user` | now, and at boot |
-| Other Linux | `@reboot` line in the crontab | at boot, so start the loop yourself until then |
+| Other Linux | `@reboot` line in the crontab, for a script in `~/.config/dispatch` | at boot, so start the loop yourself until then |
 
 - The name comes from the path of the config, so each config has its own registration. A second `install` changes nothing,
   or updates the registration if it would differ. Run `uninstall` before you move or delete the config or the engine.
 - The registration contains the `PATH` of the shell that runs `install`, and no other variable. Export what the sessions
-  need, such as `JAVA_HOME`, in the config. `LINEAR_API_KEY` cannot be there, so an installed loop runs without
+  need, such as `JAVA_HOME`, in the config, and set both variables of the [webhook](#webhook) there. `install` refuses a
+  config with only one of them. `LINEAR_API_KEY` cannot be there, so an installed loop runs without
   [Linear](#linear-api-key), unless the service manager itself has the variable, for example from
   `~/.config/environment.d` with systemd.
 - `kill <loop pid>` restarts an installed loop, for example after an update of the engine. To stop it, run `uninstall`.
@@ -555,6 +556,7 @@ finishes a blocker, and the engine files no tickets.
   because they prevent a second delivery.
 - `push-guard/ABC-12/` has the git hooks and the git config for the ticket's sessions. Each launch restores them, and
   `cleanup` removes them.
+- `dispatch.pid` is the process of the loop, and `dispatch.pid.boot` the boot of the machine that it belongs to.
 - `dispatch.log` has launches, results and errors. Each start logs the checksum of `dispatch.sh`.
 
 ## Tests
