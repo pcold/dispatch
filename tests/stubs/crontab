@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Stub crontab: the table is $STUB/crontab. $STUB/crontab-broken makes it unreadable.
+case "$1" in
+  -l)
+    if [ -e "$STUB/crontab-broken" ]; then echo "crontab: cannot read the table" >&2; exit 1; fi
+    cat "$STUB/crontab" 2> /dev/null || { echo "no crontab for user" >&2; exit 1; } ;;
+  -) cat > "$STUB/crontab.new" && mv -f "$STUB/crontab.new" "$STUB/crontab" ;;
+  *) exit 64 ;;
+esac

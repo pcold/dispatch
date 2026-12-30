@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dispatch.sh <config> run|once|status|cleanup|hold|release <ticket>
+# dispatch.sh <config> run|once|status|install|uninstall|cleanup|hold|release <ticket>
 # Runs queued tickets as headless Claude sessions, one git worktree each. See README.md.
 # Must work under macOS bash 3.2 and with BSD tools.
 set -u
@@ -30,6 +30,7 @@ load_config() { # <file>
   # The same goes for these two, which can come from the config or the environment. No message may contain them.
   : "${DISPATCH_WEBHOOK_URL:=}" "${DISPATCH_WEBHOOK_SECRET:=}"
   export -n DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET
+  CONFIG_FILE="$(cd "$CONFIG_DIR" && pwd -P)/$(basename "$1")"
 
   for key in LINEAR_TEAM GH_REPO REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE GATES; do
     [ -n "${!key:-}" ] || die "config: $key is required"
@@ -1193,6 +1194,9 @@ run() { # <run|once>
   fi
   mkdir -p "$TICKETS" "$STATE" "$LOGS" "$EVENTS" "$RULES" "$WORKTREE_ROOT" ${SLOT_DIR:+"$SLOT_DIR"} ||
     die "could not create the state directories"
+  # Twice, because an installed loop tries again every minute, and check_mode starts claude.
+  pid="$(loop_pid)"
+  [ -z "$pid" ] || die "already running as pid $pid"
   check_mode # can take minutes, so it must not come between the search for another dispatcher and the pid file
   pid="$(loop_pid)"
   [ -z "$pid" ] || die "already running as pid $pid"
@@ -1225,6 +1229,10 @@ status() {
   local t pid
   pid="$(loop_pid)"
   echo "loop: ${pid:-not running}"
+  find_service
+  if service_is_active; then echo "installed: $SERVICE_KIND $SERVICE"
+  elif [ -n "$(service_registered)" ]; then echo "installed: $SERVICE_KIND $SERVICE, but not active; run install again"
+  else echo "installed: no"; fi
   echo "running: $(running_count) of $MAX_JOBS"
   echo "queued: $(queue_lines | tr '\n' ' ')"
   echo "held: $(for t in "$STATE"/*.held; do [ ! -e "$t" ] || basename "$t" .held; done | tr '\n' ' ')"
@@ -1279,12 +1287,181 @@ set_hold() { # <hold|release> <ticket>
   log "$t: $1"
 }
 
-usage="usage: dispatch.sh <config> run|once|status|cleanup|hold|release <ticket>"
+# ---------- start at boot or login ----------
+find_service() { # sets SERVICE, SERVICE_KIND and SERVICE_FILE, which is empty for cron
+  # The checksum keeps two configs apart whose directories have the same name.
+  SERVICE="dispatch-$(basename "$(dirname "$CONFIG_FILE")" | LC_ALL=C tr -c 'A-Za-z0-9\n' -)-$(
+    printf '%s' "$CONFIG_FILE" | cksum | tr ' ' -)"
+  if [ "$(uname)" = Darwin ]; then
+    SERVICE_KIND=launchd SERVICE_FILE="$HOME/Library/LaunchAgents/$SERVICE.plist"
+    return
+  fi
+  SERVICE_KIND=systemd SERVICE_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$SERVICE.service"
+  # An earlier registration decides, so that an instance never gets a second one of the other kind.
+  if [ ! -e "$SERVICE_FILE" ] &&
+    { [ -n "$(cron_line)" ] || ! systemctl --user show-environment > /dev/null 2>&1; }; then
+    SERVICE_KIND=cron SERVICE_FILE=""
+  fi
+}
+cron_line() { crontab -l 2> /dev/null | LC_ALL=C awk "/# $SERVICE\$/"; }
+set_cron_line() { # <line or empty>; replaces the line of this instance and keeps all others
+  local table
+  table="$(crontab -l 2> /dev/null)" || [[ "$(LC_ALL=C crontab -l 2>&1)" == *"no crontab"* ]] ||
+    die "could not read the crontab"
+  {
+    [ -z "$table" ] || printf '%s\n' "$table" | LC_ALL=C awk "!/# $SERVICE\$/"
+    [ -z "$1" ] || printf '%s\n' "$1"
+  } | crontab - || die "could not write the crontab"
+}
+xml_text() { printf '%s' "$1" | LC_ALL=C sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
+unit_text() { printf '%s' "$1" | LC_ALL=C sed 's/[\\"]/\\&/g; s/%/%%/g'; }
+cron_text() { printf '%s' "$1" | LC_ALL=C sed "s/'/'\\\\''/g; s/%/\\\\%/g"; }
+service_definition() { # prints the plist, the unit or the crontab line
+  # A service does not get the PATH of the user's shell. The sessions of the loop must outlive it, and it may need a
+  # whole pass to stop.
+  case "$SERVICE_KIND" in
+    launchd)
+      cat << END
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$SERVICE</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$(xml_text "$ENGINE/dispatch.sh")</string>
+    <string>$(xml_text "$CONFIG_FILE")</string>
+    <string>run</string>
+  </array>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>$(xml_text "$PATH")</string></dict>
+  <key>StandardOutPath</key><string>$(xml_text "$DISPATCH_HOME/dispatch.log")</string>
+  <key>StandardErrorPath</key><string>$(xml_text "$DISPATCH_HOME/dispatch.log")</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>60</integer>
+  <key>AbandonProcessGroup</key><true/>
+  <key>ExitTimeOut</key><integer>300</integer>
+  <!-- Otherwise launchd limits the CPU and the disk of the builds in the sessions. -->
+  <key>ProcessType</key><string>Interactive</string>
+</dict>
+</plist>
+END
+      ;;
+    systemd)
+      cat << END
+[Unit]
+Description=$SERVICE
+
+[Service]
+ExecStart=/usr/bin/env bash $(printf '"%s" "%s"' "$(unit_text "$ENGINE/dispatch.sh")" "$(unit_text "$CONFIG_FILE")" |
+        sed 's/\$/$$/g') run
+Environment="PATH=$(unit_text "$PATH")"
+StandardOutput=append:$(printf '%s' "$DISPATCH_HOME/dispatch.log" | sed 's/%/%%/g')
+StandardError=inherit
+Restart=always
+RestartSec=60
+KillMode=process
+TimeoutStopSec=300
+
+[Install]
+WantedBy=default.target
+END
+      ;;
+    cron) # it only starts a command once, so the line itself starts the loop again until uninstall removes the line
+      printf "@reboot while crontab -l | grep -q '# %s\$'; do PATH='%s' '%s' '%s' run >> '%s' 2>&1; sleep 60; done # %s\n" \
+        "$SERVICE" "$(cron_text "$PATH")" "$(cron_text "$ENGINE/dispatch.sh")" "$(cron_text "$CONFIG_FILE")" \
+        "$(cron_text "$DISPATCH_HOME/dispatch.log")" "$SERVICE"
+      ;;
+  esac
+}
+service_registered() { # prints the definition that is registered now, or nothing
+  if [ "$SERVICE_KIND" = cron ]; then cron_line; else cat "$SERVICE_FILE" 2> /dev/null; fi
+}
+service_is_active() {
+  case "$SERVICE_KIND" in
+    launchd) launchctl print "gui/$(id -u)/$SERVICE" > /dev/null 2>&1 ;;
+    systemd)
+      systemctl --user is-enabled -q "$SERVICE.service" 2> /dev/null &&
+        [[ "$(systemctl --user is-active "$SERVICE.service" 2> /dev/null)" =~ ^(active|activating)$ ]] ;;
+    cron) [ -n "$(cron_line)" ] ;;
+  esac
+}
+stop_service() { # also stops its loop, but not the sessions
+  local n=0
+  case "$SERVICE_KIND" in
+    launchd)
+      service_is_active || return 0
+      launchctl bootout "gui/$(id -u)/$SERVICE" > /dev/null 2>&1 # can return before the loop has ended
+      while service_is_active; do
+        n=$((n + 1))
+        [ "$n" -le 310 ] || die "launchd did not stop $SERVICE"
+        sleep 1
+      done ;;
+    systemd)
+      [ ! -e "$SERVICE_FILE" ] || systemctl --user disable --now "$SERVICE.service" || die "systemd did not stop $SERVICE" ;;
+  esac
+}
+install_service() {
+  local definition pid
+  find_service
+  definition="$(service_definition)"
+  if [ "$definition" = "$(service_registered)" ] && service_is_active; then
+    echo "already installed: $SERVICE_KIND $SERVICE"
+    return
+  fi
+  mkdir -p "$DISPATCH_HOME" || die "could not create $DISPATCH_HOME"
+  log "install: $SERVICE_KIND $SERVICE" # also creates the log, so that only the user can read it
+  # Stop it before the file changes. If this command is interrupted, the next install then sees what is left to do.
+  stop_service
+  pid="$(loop_pid)"
+  if [ -n "$SERVICE_FILE" ]; then
+    { mkdir -p "$(dirname "$SERVICE_FILE")" && printf '%s\n' "$definition" > "$SERVICE_FILE.tmp" &&
+      mv -f "$SERVICE_FILE.tmp" "$SERVICE_FILE"; } || die "could not write $SERVICE_FILE"
+  fi
+  case "$SERVICE_KIND" in
+    launchd)
+      launchctl bootstrap "gui/$(id -u)" "$SERVICE_FILE" ||
+        die "launchd did not start $SERVICE. It starts at your next login to the desktop." ;;
+    systemd)
+      { systemctl --user daemon-reload && systemctl --user enable --now "$SERVICE.service"; } ||
+        die "systemd did not start $SERVICE"
+      # Without it, systemd starts the units of a user at login and stops them at logout.
+      [ "$(loginctl show-user "$(id -un)" -p Linger 2> /dev/null)" = Linger=yes ] ||
+        loginctl --no-ask-password enable-linger "$(id -un)" ||
+        echo "The loop only runs while you are logged in. To change that: sudo loginctl enable-linger $(id -un)" ;;
+    cron) set_cron_line "$definition" ;;
+  esac
+  echo "installed: $SERVICE_KIND $SERVICE"
+  [ "$SERVICE_KIND" != cron ] || echo "It starts at the next boot. Until then, start the loop yourself."
+  if [ -n "$pid" ] && [ "$SERVICE_KIND" != cron ]; then
+    echo "Another loop runs as pid $pid. After 'kill $pid', the installed one takes over within a minute."
+  fi
+  [ -z "$LINEAR_API_KEY" ] || echo "The installed loop does not get LINEAR_API_KEY from this shell. See the README."
+}
+uninstall_service() {
+  local pid
+  find_service
+  if [ -z "$(service_registered)" ] && ! service_is_active; then
+    echo "not installed"
+    return
+  fi
+  stop_service
+  if [ "$SERVICE_KIND" = cron ]; then set_cron_line ""; else rm -f "${SERVICE_FILE:?}"; fi
+  [ "$SERVICE_KIND" != systemd ] || systemctl --user daemon-reload
+  log "uninstall: $SERVICE_KIND $SERVICE"
+  echo "uninstalled: $SERVICE_KIND $SERVICE"
+  pid="$(loop_pid)"
+  [ -z "$pid" ] || echo "A loop still runs as pid $pid. Stop it with 'kill $pid'."
+}
+
+usage="usage: dispatch.sh <config> run|once|status|install|uninstall|cleanup|hold|release <ticket>"
 [ "$#" -ge 2 ] || die "$usage"
 load_config "$1"
 case "$2" in
   run | once) run "$2" ;;
   status) status ;;
+  install) install_service ;;
+  uninstall) uninstall_service ;;
   cleanup) cleanup "${3:-}" ;;
   hold | release) set_hold "$2" "${3:-}" ;;
   *) die "$usage" ;;

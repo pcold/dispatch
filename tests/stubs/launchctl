@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Stub launchctl: a loaded agent is a copy of its plist in $STUB/launchd. Like the real one, it refuses to load an agent
+# twice. bootout returns before the loop has ended: the agent is gone only when it has been asked for once more.
+mkdir -p "$STUB/launchd"
+echo "$*" >> "$STUB/service-calls"
+name="${2##*/}"
+case "$1" in
+  print)
+    if [ -e "$STUB/launchd/$name.stopping" ]; then rm -f "${STUB:?}/launchd/$name.stopping" "${STUB:?}/launchd/$name"; exit 0; fi
+    [ -e "$STUB/launchd/$name" ] || exit 113 ;;
+  bootstrap)
+    [ ! -e "$STUB/no-desktop" ] || exit 125
+    name="$(basename "$3" .plist)"
+    [ ! -e "$STUB/launchd/$name" ] || exit 5
+    cp "$3" "$STUB/launchd/$name" ;;
+  bootout) touch "$STUB/launchd/$name.stopping"; exit 36 ;;
+  *) exit 64 ;;
+esac

@@ -19,7 +19,9 @@ The engine contains no project settings. Each project keeps a config file and a 
 ```bash
 ./dispatch.sh /path/to/config.sh run       # loop until stopped
 ./dispatch.sh /path/to/config.sh once      # one pass, then exit
-./dispatch.sh /path/to/config.sh status    # loop, queue and ticket states
+./dispatch.sh /path/to/config.sh status    # loop, registration, queue and ticket states
+./dispatch.sh /path/to/config.sh install   # start the loop now and after each reboot
+./dispatch.sh /path/to/config.sh uninstall # end that
 ./dispatch.sh /path/to/config.sh cleanup ABC-12
 ./dispatch.sh /path/to/config.sh hold ABC-12      # do not start or resume it
 ./dispatch.sh /path/to/config.sh release ABC-12   # end the hold
@@ -28,7 +30,30 @@ The engine contains no project settings. Each project keeps a config file and a 
 Only one dispatcher runs per `DISPATCH_HOME`. Stop it with `kill <loop pid>`, using the pid from `status`. Sessions
 keep running, and the next start collects their results. Restart it after you update the engine. To stop one
 session for good, run `hold ABC-12` and then `pkill -P <ticket pid>`. Use `nohup` to keep the loop running after
-you log out.
+you log out, or [install](#start-after-a-reboot) it.
+
+## Start after a reboot
+
+`install` registers the loop of one config, so that it starts by itself, and starts again within a minute if it ends:
+
+| System | Registration | Starts |
+| --- | --- | --- |
+| macOS | launchd agent in `~/Library/LaunchAgents` | now, and when you log in to the desktop |
+| Linux with a systemd user manager | user unit in `~/.config/systemd/user` | now, and at boot |
+| Other Linux | `@reboot` line in the crontab | at boot, so start the loop yourself until then |
+
+- The name comes from the path of the config, so each config has its own registration. A second `install` changes nothing,
+  or updates the registration if it would differ. Run `uninstall` before you move or delete the config or the engine.
+- The registration contains the `PATH` of the shell that runs `install`, and no other variable. Export what the sessions
+  need, such as `JAVA_HOME`, in the config. `LINEAR_API_KEY` cannot be there, so an installed loop runs without
+  [Linear](#linear-api-key), unless the service manager itself has the variable, for example from
+  `~/.config/environment.d` with systemd.
+- `kill <loop pid>` restarts an installed loop, for example after an update of the engine. To stop it, run `uninstall`.
+  With cron, also run `kill <loop pid>` after that. Sessions keep running in each case.
+- If another loop of the same config runs, the installed one exits, and tries again every minute until it can take over.
+- On Linux with systemd, `install` turns on lingering for your user, because systemd otherwise stops the loop when you log
+  out. `uninstall` leaves it on. If `install` may not do that, it prints the command for it.
+- systemd must be version 240 or later. The output of the loop goes to `dispatch.log`.
 
 ## Queue a ticket
 
@@ -541,7 +566,7 @@ bash tests/run.sh
 
 After a change to `PR_ACTIONS` in `dispatch.sh`, run `./update-docs.sh`. The tests fail if the README differs from it.
 
-The tests replace `claude`, `gh`, `curl` and the clock with stubs. CI runs them under the runner's bash and
+The tests replace `claude`, `gh`, `curl`, the service managers and the clock with stubs. CI runs them under the runner's bash and
 under bash 3.2.
 
 ## Tickets of this repository

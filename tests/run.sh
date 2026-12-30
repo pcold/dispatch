@@ -2676,6 +2676,127 @@ test_lost_answer_of_linear_does_not_file_twice() {
   eq "$(cat "$T/d/queue.txt")" ABC-101
 }
 
+service_on() { # <Darwin|Linux> [none]; none turns systemd off
+  echo "$1" > "$STUB/uname"
+  unset XDG_CONFIG_HOME
+  [ "${2:-}" != none ] || touch "$STUB/no-systemd"
+}
+other_config() { # prints a second config in a directory with the same name
+  mkdir -p "$T/other/${T##*/}"
+  sed "s|^DISPATCH_HOME=.*|DISPATCH_HOME=\"$T/d2\"|; s|\\\$CONFIG_DIR|$T|" "$T/config.sh" > "$T/other/${T##*/}/config.sh"
+  echo "$T/other/${T##*/}/config.sh"
+}
+dispatch_other() { "$BASH" "$ROOT/dispatch.sh" "$(other_config)" "$@"; }
+installs_once() { # <directory or file of the registrations>
+  count() { if [ -d "$1" ]; then find "$1" -type f | wc -l | tr -d ' '; else grep -c dispatch.sh "$1"; fi; }
+  dispatch status > "$T/out"; has "$T/out" "installed: no"
+  dispatch install > "$T/out" || fail "install failed"; has "$T/out" "installed: "
+  dispatch install > "$T/out" || fail "the second install failed"; has "$T/out" "already installed: "
+  eq "$(count "$1")" 1
+  dispatch status > "$T/out"; grep -qE '^installed: (launchd|systemd|cron) dispatch-[A-Za-z0-9-]+$' "$T/out" || fail "status: $(cat "$T/out")"
+  dispatch_other status > "$T/out"; has "$T/out" "installed: no"
+  dispatch_other install > /dev/null || fail "the install of the other config failed"
+  eq "$(count "$1")" 2
+  # Another PATH, as after an update of the tools: the same registration with new content.
+  PATH="$PATH:$T/new" dispatch install > "$T/out"; has "$T/out" "installed: "
+  eq "$(count "$1") $(grep -rlF "$T/new" "$1" | wc -l | tr -d ' ')" "2 1"
+  dispatch uninstall > "$T/out" || fail "uninstall failed"; has "$T/out" "uninstalled: "
+  eq "$(count "$1")" 1
+  dispatch status > "$T/out"; has "$T/out" "installed: no"
+  dispatch uninstall > "$T/out" || fail "the second uninstall failed"; eq "$(cat "$T/out")" "not installed"
+  dispatch_other status > "$T/out"; ! grep -q "installed: no" "$T/out" || fail "uninstall removed the other config"
+}
+test_install_with_launchd() {
+  local dir="$HOME/Library/LaunchAgents" one='s/^ *//'
+  service_on Darwin
+  installs_once "$dir"
+  dispatch_other uninstall > /dev/null
+  eq "$(ls "$STUB/launchd")" ""
+  PATH="$PATH:/a&b" dispatch install > /dev/null
+  sed "$one" "$dir"/*.plist | tr -d '\n' > "$T/plist"
+  has "$T/plist" "<array><string>$ROOT/dispatch.sh</string><string>$T/config.sh</string><string>run</string></array>"
+  has "$T/plist" "<key>StandardOutPath</key><string>$T/d/dispatch.log</string>"
+  has "$T/plist" "<key>StandardErrorPath</key><string>$T/d/dispatch.log</string>"
+  has "$T/plist" "<key>RunAtLoad</key><true/><key>KeepAlive</key><true/>"
+  has "$T/plist" "<key>AbandonProcessGroup</key><true/>" # or the sessions would end with the loop
+  has "$T/plist" ":/a&amp;b</string>"
+  has "$T/plist" "<key>Label</key><string>$(basename "$dir"/*.plist .plist)</string>"
+}
+test_install_with_systemd() {
+  local dir="$HOME/.config/systemd/user"
+  service_on Linux
+  installs_once "$dir"
+  dispatch_other uninstall > /dev/null
+  eq "$(ls "$STUB/systemd")" ""
+  has "$STUB/service-calls" "--no-ask-password enable-linger $(id -un)"
+  touch "$STUB/no-linger"
+  dispatch install > "$T/out"; dispatch uninstall > /dev/null
+  ! grep -q linger "$T/out" || fail "asks for lingering, which is already on"
+  rm "${STUB:?}/linger"
+  PATH="$PATH:/100%" dispatch install > "$T/out"
+  has "$T/out" "sudo loginctl enable-linger"
+  cat "$dir"/*.service > "$T/unit"
+  has "$T/unit" "ExecStart=/usr/bin/env bash \"$ROOT/dispatch.sh\" \"$T/config.sh\" run"
+  has "$T/unit" "StandardOutput=append:$T/d/dispatch.log"
+  has "$T/unit" "Restart=always"
+  has "$T/unit" "KillMode=process" # or the sessions would end with the loop
+  has "$T/unit" ':/100%%"'
+  # It stays the one registration if systemd does not answer later.
+  touch "$STUB/no-systemd"
+  dispatch install > /dev/null 2>&1 && fail "installed without systemd"
+  [ ! -e "$STUB/crontab" ] || fail "registered a second time in the crontab"
+}
+test_install_with_cron() {
+  service_on Linux none
+  echo "5 5 * * * other job" > "$STUB/crontab"
+  installs_once "$STUB/crontab"
+  dispatch_other uninstall > /dev/null
+  eq "$(cat "$STUB/crontab")" "5 5 * * * other job"
+  touch "$STUB/crontab-broken"
+  dispatch install > /dev/null 2>&1 && fail "replaced a crontab that it could not read"
+  rm "${STUB:?}/crontab-broken"
+  eq "$(cat "$STUB/crontab")" "5 5 * * * other job"
+  rm "${STUB:?}/crontab"
+  dispatch install > /dev/null || fail "install without a crontab failed"
+  has "$STUB/crontab" "@reboot while "
+  # Run the line as cron does, with a real loop that dies once.
+  mkdir "$T/bin"; printf '#!/bin/sh\nexec /bin/sleep 0.2\n' > "$T/bin/sleep"; chmod +x "$T/bin/sleep"
+  PATH="$T/bin:$PATH" /bin/sh -c "$(sed 's/^@reboot //; s/\\%/%/g' "$STUB/crontab")" 2> /dev/null & line="$!"
+  eventually grep -q "run: start" "$T/d/dispatch.log"
+  loop="$(cat "$T/d/dispatch.pid")"
+  kill -9 "$loop"
+  eventually eval '[ "$(grep -c "run: start" "$T/d/dispatch.log")" = 2 ]'
+  dispatch uninstall > "$T/out"
+  loop="$(cat "$T/d/dispatch.pid")"
+  has "$T/out" "A loop still runs as pid $loop"
+  kill "$loop"
+  eventually gone "$line"
+  [ ! -e "$T/d/dispatch.pid" ] || fail "the loop started again after uninstall"
+}
+test_install_without_a_desktop_login_can_be_repeated() {
+  service_on Darwin
+  touch "$STUB/no-desktop"
+  dispatch install > /dev/null 2> "$T/out" && fail "did not report the failed start"
+  has "$T/out" "at your next login"
+  dispatch status > "$T/out"; has "$T/out" "but not active; run install again"
+  rm "${STUB:?}/no-desktop"
+  dispatch install > /dev/null || fail "the second install failed"
+  dispatch status > "$T/out"; grep -qE '^installed: launchd [^ ]+$' "$T/out" || fail "status: $(cat "$T/out")"
+}
+test_install_next_to_another_loop() {
+  service_on Darwin
+  start_loop
+  eventually test -f "$T/d/dispatch.pid"
+  LINEAR_API_KEY=k dispatch install > "$T/out"
+  has "$T/out" "Another loop runs as pid $loop"
+  has "$T/out" "does not get LINEAR_API_KEY"
+  # A second copy must exit before it asks claude for its skills, because the service tries again every minute.
+  echo other > "$STUB/commands"
+  dispatch run > /dev/null 2> "$T/out" && fail "a second loop started"
+  has "$T/out" "already running as pid $loop"
+  stop_loop
+}
+
 echo "bash $BASH_VERSION"
 failed=0
 for name in $(declare -F | awk '{ print $3 }' | grep '^test_' | grep -e "${1:-.}"); do

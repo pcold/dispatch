@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Stub loginctl: enable-linger is refused if $STUB/no-linger exists, also when $STUB/linger says that it is already on.
+echo "$*" >> "$STUB/service-calls"
+case "$*" in
+  "show-user "*" -p Linger") if [ -e "$STUB/linger" ]; then echo Linger=yes; else echo Linger=no; fi ;;
+  *) [ ! -e "$STUB/no-linger" ] && touch "$STUB/linger" ;;
+esac
