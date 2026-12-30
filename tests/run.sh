@@ -3182,7 +3182,7 @@ test_lost_answer_of_linear_does_not_file_twice() {
 }
 
 echo "bash $BASH_VERSION"
-# npm writes the second file at the end of an installation.
+# npm writes node_modules/.package-lock.json at the end of an installation.
 [ "$ROOT/tests/node_modules/.package-lock.json" -nt "$ROOT/tests/package-lock.json" ] ||
   (cd "$ROOT/tests" && npm ci --ignore-scripts --no-audit --no-fund) || exit 1
 failed=0
