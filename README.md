@@ -107,9 +107,10 @@ the subscription, also if the CI pays for its own with API credits.
 
 - With a DEFECT, the push is refused, and the session gets all findings. It fixes them and pushes again. Other findings are
   printed too, but do not stop the push.
-- The third reviewed commit in a row with a DEFECT parks the ticket as `review-cap`. The engine does so when the session
-  ends, whatever it reports, and `dispatch.log` has the places of the DEFECTs. A push that passes gives the ticket its 2
-  fix attempts again, and so does a new [input](#parked-tickets) of the parked ticket.
+- The second reviewed commit in a row with a DEFECT parks the ticket as `review-cap`, so there is never a third review
+  before the same push. The engine does so when the session ends, whatever it reports, and `dispatch.log` has the places
+  of the DEFECTs. A push that passes gives the ticket its fix attempt again, and so does a new [input](#parked-tickets)
+  of the parked ticket.
 - If a DEFECT is wrong, the session says so in a commit message. The review reads the commits, and also the title and the
   description of the open pull request.
 - A review that does not finish refuses the push too, but does not use a fix attempt. This happens if GitHub or Claude
@@ -117,10 +118,10 @@ the subscription, also if the CI pays for its own with API credits.
   and plain or quoted text on one line. It reads no expressions such as `${{ vars.MODEL }}`, and no `\` in double quotes.
 - Each commit is reviewed once. If a push fails after its review, for example because an SSH connection was closed
   meanwhile, the next push of the same commit needs no new review.
-- A review can take as long as `timeout-minutes` of the workflow, by default 25 minutes and at most 28, without any output
-  of the session. Keep `STALL_TIMEOUT` above that. It also counts for `PROGRESS_TIMEOUT` and `JOB_BUDGET`, so raise them
-  if a ticket needs more fix attempts. The engine raises the limit for one command of a session to 30 minutes. The whole push
-  must fit into that, with the project's own `pre-push` hook, or it is stopped and its review is lost.
+- A review can take as long as `timeout-minutes` of the workflow, by default 25 minutes and at most 28, without any
+  output of the session. Keep `STALL_TIMEOUT` above that. It also counts for `PROGRESS_TIMEOUT` and `JOB_BUDGET`, so
+  raise them if needed. The engine raises the limit for one command of a session to 30 minutes. The whole push must fit
+  into that, with the project's own `pre-push` hook, or it is stopped and its review is lost.
 - `REPO_DIR` must be a full clone, neither shallow nor partial.
 - `git push --no-verify` skips the review. If the session then reports a head that has not passed, the
   [ready check](#ready-check) keeps the pull request a draft. This applies from the first push of the ticket that starts a

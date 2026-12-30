@@ -1843,7 +1843,7 @@ test_local_review_blocks_every_push_with_a_defect() {
   finds DEFECT NIT
   push_refused "- DEFECT at a.sh:5: DEFECT text"
   has "$T/err" "- NIT at a.sh:5: NIT text"
-  has "$T/err" "This is fix attempt 1 of 2."
+  has "$T/err" "This is fix attempt 1 of 1."
   # The same commit is not reviewed twice.
   finds
   push_refused "the local review found a DEFECT"
@@ -1851,7 +1851,7 @@ test_local_review_blocks_every_push_with_a_defect() {
   work fixed; push_passes
   # A later push is reviewed too, and gets all its fix attempts again.
   finds DEFECT; work later
-  push_refused "This is fix attempt 1 of 2."
+  push_refused "This is fix attempt 1 of 1."
   finds "NEEDS JUSTIFICATION" NIT; work fixed; push_passes
   has "$T/err" "- NEEDS JUSTIFICATION at a.sh:5"
   eq "$(rounds)" "1 BLOCK 1,2 CLEAN 0,1 BLOCK 1,2 CLEAN 0"
@@ -1865,19 +1865,18 @@ test_local_review_blocks_every_push_with_a_defect() {
   work more; push_refused "the project refuses"
   eq "$(reviews)" 4
 }
-test_third_local_review_with_a_defect_parks() {
-  local third
+test_second_local_review_with_a_defect_parks() {
+  local second
   reviewed_session
   finds DEFECT DEFECT
-  push_refused "This is fix attempt 1 of 2."
-  work second; push_refused "This is fix attempt 2 of 2."
-  work third; push_refused "End with DISPATCH_RESULT: parked review-cap"
-  # Even a clean commit does not get out of it, and does not cost a review.
-  third="$(git -C "$T/wt/abc-1" rev-parse HEAD)"
-  finds; work fourth; push_refused "End with DISPATCH_RESULT: parked review-cap"
-  has "$T/err" "local review of $third: BLOCK"
+  push_refused "This is fix attempt 1 of 1."
+  work second; push_refused "End with DISPATCH_RESULT: parked review-cap"
+  # Even a clean commit does not get out of it, and no push gets a third review.
+  second="$(git -C "$T/wt/abc-1" rev-parse HEAD)"
+  finds; work third; push_refused "End with DISPATCH_RESULT: parked review-cap"
+  has "$T/err" "local review of $second: BLOCK"
   grep -qx BASH_MAX_TIMEOUT_MS "$STUB/calls/ABC-1/env" || fail "the session cannot wait for a review"
-  eq "$(rounds) $(reviews)" "1 BLOCK 2,2 BLOCK 2,3 BLOCK 2 3"
+  eq "$(rounds) $(reviews)" "1 BLOCK 2,2 BLOCK 2 2"
   # The engine parks the ticket, whatever the session says.
   finish 1; dispatch once
   eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
@@ -1888,22 +1887,22 @@ test_third_local_review_with_a_defect_parks() {
   eq "$(jq -r '.findings[0].body' "$T/d/state/ABC-1.reviews" | sort -u)" "DEFECT text"
   # The log outlives cleanup, and the rounds do not.
   dispatch cleanup 1 > /dev/null
-  eq "$(jq -r .ticket "$T/d/local-reviews.jsonl" | paste -s -d , -)" "ABC-1,ABC-1,ABC-1"
+  eq "$(jq -r .ticket "$T/d/local-reviews.jsonl" | paste -s -d , -)" "ABC-1,ABC-1"
   echo 1 >> "$T/d/queue.txt"; dispatch once; eventually started 2
   push_passes
 }
 test_unparked_ticket_gets_its_fix_attempts_again() {
   reviewed_session
   finds DEFECT
-  push_refused "This is fix attempt 1 of 2."; work second; push_refused "This is fix attempt 2 of 2."
-  work third; push_refused "End with DISPATCH_RESULT: parked review-cap"
+  push_refused "This is fix attempt 1 of 1."
+  work second; push_refused "End with DISPATCH_RESULT: parked review-cap"
   finish 1; dispatch once
   eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
   echo "$BASE1" > "$STUB/base"
   echo "[{\"headRefOid\": \"$SHA\", \"labels\": {\"nodes\": []}, \"comments\": {\"nodes\": []}, \"reviews\": {\"nodes\": []}}]" > "$STUB/inputs.json"
   dispatch once; eventually started 2
-  work fourth; push_refused "This is fix attempt 1 of 2."
-  finds; work fifth; push_passes
+  work third; push_refused "This is fix attempt 1 of 1."
+  finds; work fourth; push_passes
   finish 1 0 "DISPATCH_RESULT: ready 7 $(git -C "$T/wt/abc-1" rev-parse HEAD)"; dispatch once
   eq "$(state 1 status) $(state 1 unparked)" "done "
 }
