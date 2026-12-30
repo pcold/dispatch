@@ -1598,7 +1598,8 @@ add_version() { # <commit>; copies the engine at this commit from CLONE, if ther
   local dir="$DISPATCH_HOME/engine-versions/$1"
   if [ ! -d "$dir" ]; then
     rm -rf "${dir:?}.tmp"
-    { mkdir -p "$dir.tmp" && git -C "$CLONE" archive -o "$dir.tmp.tar" "$1" && tar -xf "$dir.tmp.tar" -C "$dir.tmp" &&
+    { mkdir -p "$dir.tmp" && git -C "$CLONE" archive -o "$dir.tmp.tar" "$1" . ':(exclude)tests' &&
+      tar -xf "$dir.tmp.tar" -C "$dir.tmp" &&
       rm -f "${dir:?}.tmp.tar" && mv -f "$dir.tmp" "$dir"; } 2>> "$DISPATCH_HOME/dispatch.log" || return 1
   fi
   printf '%s\n' "$CLONE" > "$dir/.clone"
