@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dispatch.sh <config> run|once|status|cleanup|hold|release <ticket>
+# dispatch.sh <config> install|run|once|status|cleanup|hold|release <ticket>
 # Runs queued tickets as headless Claude sessions, one git worktree each. See README.md.
 # Must work under macOS bash 3.2 and with BSD tools.
 set -u
@@ -74,8 +74,6 @@ NEEDS JUSTIFICATION}"
   [[ "$TICKET_TEMPLATE" = *@@TITLE@@* && "$TICKET_TEMPLATE" = *@@DESCRIPTION@@* ]] ||
     die "config: TICKET_TEMPLATE must contain @@TITLE@@ and @@DESCRIPTION@@"
   [ -z "$FINDINGS_GATE" ] || [ -x "$FINDINGS_GATE" ] || die "config: FINDINGS_GATE is not executable"
-  [ -r "$PROMPT_FILE" ] || die "config: cannot read PROMPT_FILE $PROMPT_FILE"
-  git -C "$REPO_DIR" rev-parse --git-dir > /dev/null 2>&1 || die "config: REPO_DIR is not a git repository"
 
   QUEUE="$DISPATCH_HOME/queue.txt"
   TICKETS="$DISPATCH_HOME/tickets"
@@ -84,6 +82,10 @@ NEEDS JUSTIFICATION}"
   EVENTS="$DISPATCH_HOME/events"
   RULES="$DISPATCH_HOME/rules"
   PIDFILE="$DISPATCH_HOME/dispatch.pid"
+}
+check_files() { # not in load_config, because install runs before these exist
+  [ -r "$PROMPT_FILE" ] || die "config: cannot read PROMPT_FILE $PROMPT_FILE"
+  git -C "$REPO_DIR" rev-parse --git-dir > /dev/null 2>&1 || die "config: REPO_DIR is not a git repository"
 }
 
 # Every status change the engine makes, as "from to". docs/workflow.md draws the same ones, and
@@ -1572,6 +1574,10 @@ check_mode() { # stops the engine if claude does not have the skill of MODE; a s
   die "claude has no skill for MODE $MODE in $REPO_DIR. Install it there or for the user, enable its plugin in" \
     ".claude/settings.json there (dispatch.log has the errors of an install), or set MODE in the config"
 }
+create_folders() {
+  mkdir -p "$TICKETS" "$STATE" "$LOGS" "$EVENTS" "$RULES" "$WORKTREE_ROOT" ${SLOT_DIR:+"$SLOT_DIR"} ||
+    die "could not create the state directories"
+}
 run() { # <run|once>
   local tool pid stop="" retry="$1"
   for tool in claude gh git jq perl ${LOCAL_REVIEW:+node} ${LINEAR_API_KEY:+curl} ${DISPATCH_WEBHOOK_URL:+curl}; do
@@ -1587,8 +1593,7 @@ run() { # <run|once>
     perl -MDigest::SHA -e 1 2> /dev/null || die "the webhook needs the perl module Digest::SHA"
   fi
   [ -z "$PULL_LABEL" ] || [ -n "$LINEAR_API_KEY" ] || die "PULL_LABEL needs LINEAR_API_KEY in the environment"
-  mkdir -p "$TICKETS" "$STATE" "$LOGS" "$EVENTS" "$RULES" "$WORKTREE_ROOT" ${SLOT_DIR:+"$SLOT_DIR"} ||
-    die "could not create the state directories"
+  create_folders
   check_mode # can take minutes, so it must not come between the search for another dispatcher and the pid file
   pid="$(loop_pid)"
   [ -z "$pid" ] || die "already running as pid $pid"
@@ -1681,10 +1686,15 @@ set_hold() { # <hold|release> <ticket>
   log "$t: $1"
 }
 
-usage="usage: dispatch.sh <config> run|once|status|cleanup|hold|release <ticket>"
+usage="usage: dispatch.sh <config> install|run|once|status|cleanup|hold|release <ticket>"
 [ "$#" -ge 2 ] || die "$usage"
 load_config "$1"
+[ "$2" = install ] || check_files
 case "$2" in
+  install)
+    create_folders
+    : >> "$QUEUE" || die "could not create $QUEUE"
+    ;;
   run | once) run "$2" ;;
   status) status ;;
   cleanup) cleanup "${3:-}" ;;

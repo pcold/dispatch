@@ -10,5 +10,7 @@ GATES='git ls-files -z "*.sh" "tests/stubs/*" | xargs -0 shellcheck && bash test
 LOCAL_REVIEW=".github/workflows/claude-review.yml"
 
 BRANCH_PREFIX="disp"
-MAX_JOBS=2      # "Blocked by:" lines, not this number, keep tickets that change the same files apart
+MAX_JOBS=3      # "Blocked by:" lines, not this number, keep tickets that change the same files apart
 JOB_BUDGET=7200 # a session here can need more than an hour, most of it for tests and reviews
+SLOT_DIR="$HOME/.dispatch-slots"
+MACHINE_MAX_JOBS=6

@@ -3,7 +3,7 @@
 Shared ticket dispatcher engine. It takes tickets from a queue file and runs each one as a headless
 Claude Code session in its own git worktree, up to a fixed number at a time.
 
-The engine contains no project settings. Each project keeps a config file and a prompt in its own repository.
+The engine contains no project settings. Each project has a config file and a prompt, usually in its own repository.
 
 ## Requirements
 
@@ -17,6 +17,7 @@ The engine contains no project settings. Each project keeps a config file and a 
 ## Usage
 
 ```bash
+./dispatch.sh /path/to/config.sh install   # create the folders and the queue, then exit
 ./dispatch.sh /path/to/config.sh run       # loop until stopped
 ./dispatch.sh /path/to/config.sh once      # one pass, then exit
 ./dispatch.sh /path/to/config.sh status    # loop, queue and ticket states
@@ -24,6 +25,9 @@ The engine contains no project settings. Each project keeps a config file and a 
 ./dispatch.sh /path/to/config.sh hold ABC-12      # do not start or resume it
 ./dispatch.sh /path/to/config.sh release ABC-12   # end the hold
 ```
+
+`install` is optional, because `run` creates the same folders. It needs neither the prompt nor the clone, so use it to
+prepare a new machine. It changes nothing that exists.
 
 Only one dispatcher runs per `DISPATCH_HOME`. Stop it with `kill <loop pid>`, using the pid from `status`. Sessions
 keep running, and the next start collects their results. Restart it after you update the engine. To stop one
@@ -721,7 +725,7 @@ resumes a session, so it does not try a failed move again then. Without the key,
 ## Tests
 
 ```bash
-shellcheck ./*.sh example/*.sh self/*.sh tests/run.sh tests/stubs/*
+shellcheck ./*.sh example/*.sh self/*.sh instances/*/*/*.sh tests/run.sh tests/stubs/*
 bash tests/run.sh
 ```
 
@@ -737,6 +741,9 @@ do. Each result has the time of the test, and the summary of each job lists the 
 A test starts a loop only with `start_loop`, which stops the loop and all its descendants when the test ends, fails or is
 interrupted. The run fails if a process with the temporary directory of the run in its command line is still alive after
 the last test. It lists these processes and stops those in its own process group.
+
+The tests also load every committed `config.sh`. They fail if one sets a key that the engine does not know, or does not
+set `LOCAL_REVIEW`. To turn the local review off, set it to `""`.
 
 ## Tickets of this repository
 
@@ -755,6 +762,19 @@ There is no list of tickets in the repository. A ticket that changes the same fi
 often `dispatch.sh`, gets a `Blocked by:` line that names it. It then starts once the earlier one is merged, and other
 tickets can run at the same time. The loop reads the queue and the ticket files again in every pass, so a new ticket or
 another order needs no restart.
+
+## Tickets of the framework repositories
+
+The configs for [pcold/actions](https://github.com/pcold/actions) and
+[pcold/gradle-conventions](https://github.com/pcold/gradle-conventions) are in [instances/framework](instances/framework).
+The machine keeps only the folders, the clones and the prompts. To set up `actions` on a new machine:
+
+1. Run `./dispatch.sh instances/framework/actions/config.sh install`.
+2. Clone the repository to the `REPO_DIR` of the config.
+3. Write the prompt to `~/framework-dispatch/actions/prompt.md`. It is not in this repository.
+4. Run `./dispatch.sh instances/framework/actions/config.sh run`.
+
+Change a setting only with a pull request. To apply it, stop the loop, pull and start it again.
 
 ## Automated review
 

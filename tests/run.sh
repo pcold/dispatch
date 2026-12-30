@@ -719,6 +719,47 @@ test_config_is_validated() {
   has "$T/err" "LINEAR_API_KEY must come from the environment"
   ! LINEAR_API_KEY=lin_secret dispatch status 2> /dev/null || fail "accepted the key of the environment in the config"
 }
+config_problems() { # <config.sh>; prints each unknown key that it sets, and LOCAL_REVIEW if it does not set that
+  local known keys key
+  # The engine clears the keys that it knows. The webhook keys are not among them, because a committed file must not have them.
+  known=" $(sed -n '/^  unset LINEAR_TEAM /,/[^\\]$/p' "$ROOT/dispatch.sh" | tr -s '\\\n ' ' ') "
+  keys="$(env -i PATH="$PATH" HOME="$HOME" CONFIG_DIR="$(dirname "$1")" "$BASH" -c '
+    :; set -- "$1" "$(compgen -v)"; . "$1"; compgen -v | grep -vxF -e "$2"' config "$1")"
+  for key in $keys; do
+    case "$known" in *" $key "*) ;; *) echo "unknown key: $key" ;; esac
+  done
+  case $'\n'"$keys"$'\n' in *$'\n'LOCAL_REVIEW$'\n'*) ;; *) echo "LOCAL_REVIEW is not set" ;; esac
+}
+test_committed_configs_are_complete() {
+  local file n=0
+  while IFS= read -r file; do
+    n=$((n + 1))
+    eq "$file: $(config_problems "$ROOT/$file")" "$file: "
+    "$BASH" "$ROOT/dispatch.sh" "$ROOT/$file" install || fail "the engine refuses $file"
+  done < <(git -C "$ROOT" ls-files ':(glob)**/config.sh')
+  [ "$n" -ge 4 ] || fail "found only $n configs"
+}
+test_config_check_finds_problems() {
+  eq "$(config_problems "$T/config.sh")" "LOCAL_REVIEW is not set"
+  config LOCAL_REVIEW=
+  eq "$(config_problems "$T/config.sh")" ""
+  config MAX_JOB=2 DISPATCH_WEBHOOK_SECRET=x
+  eq "$(config_problems "$T/config.sh")" "unknown key: DISPATCH_WEBHOOK_SECRET
+unknown key: MAX_JOB"
+}
+test_install_creates_only_the_folders_and_the_queue() {
+  # On a new machine, the clone and the prompt can come later.
+  config "DISPATCH_HOME='$T/new'" "WORKTREE_ROOT='$T/new/worktrees'" "SLOT_DIR='$T/slots'" MACHINE_MAX_JOBS=2 \
+    "PROMPT_FILE='$T/new/prompt.md'" "REPO_DIR='$T/no-clone'"
+  dispatch install
+  eq "$(cd "$T/new" && find . | sort | tr '\n' ' ')" ". ./events ./logs ./queue.txt ./rules ./state ./tickets ./worktrees "
+  [ -d "$T/slots" ] || fail "did not create SLOT_DIR"
+  echo 1 > "$T/new/queue.txt"
+  dispatch install
+  eq "$(cat "$T/new/queue.txt")" 1
+  ! dispatch status 2> "$T/err" || fail "accepted a config without its prompt"
+  has "$T/err" "cannot read PROMPT_FILE"
+}
 test_build_lock() {
   local lock="$ROOT/build-lock.sh" i
   export BUILD_LOCK="$T/build.lock" T

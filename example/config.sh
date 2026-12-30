@@ -7,6 +7,7 @@ DISPATCH_HOME="$HOME/example-dispatch"
 WORKTREE_ROOT="$HOME/example-dispatch/worktrees"
 PROMPT_FILE="$CONFIG_DIR/prompt.md"
 GATES='"$DISPATCH_ENGINE/build-lock.sh" make test'
+LOCAL_REVIEW="" # or ".github/workflows/claude-review.yml", to run the review of the CI before each push
 
 MAX_JOBS=2
 # SLOT_DIR="$HOME/.dispatch-slots" # shares MACHINE_MAX_JOBS slots with the other projects on this machine
@@ -30,4 +31,3 @@ PROGRESS_TIMEOUT=2400 # seconds without a new commit
 # PULL_STATE="Todo"    # and in this state
 # PULL_OWNER="agent"   # and with the line "Owner: agent" in the description
 # TICKET_TEMPLATE=$'@@TITLE@@\n\nTicket: @@TICKET@@\n\n@@DESCRIPTION@@'
-# LOCAL_REVIEW=".github/workflows/claude-review.yml" # run the review of the CI before each push
