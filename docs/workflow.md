@@ -35,6 +35,9 @@ flowchart TD
   queued -->|cannot start| stuck
   queued -->|cleanup| removed
   running -->|DISPATCH_RESULT: ready| done
+  running -->|DISPATCH_RESULT: ready, but the review verdict at the head is BLOCK| fix_round
+  running -->|the same, and there is a merge conflict| conflict_round
+  running -->|the same at a head that has had its rounds| parked
   running -->|no result, or the watchdog stopped it, and resumes are left| waiting
   running -->|DISPATCH_RESULT: stuck, or MAX_RESUMES used| stuck
   running -->|DISPATCH_RESULT: parked, or stuck with the name of a rule| parked
@@ -67,13 +70,14 @@ flowchart TD
   done -->|merged under an older engine| merged
   in_review -->|ready check with the findings gate passed, not a draft| ready_to_merge
   in_review -->|fix round queued| waiting
+  in_review -->|review verdict BLOCK at a head that has had its rounds| parked
   in_review -->|merge detected| merged
   in_review -->|cleanup| removed
   ready_to_merge -->|ready check no longer passes| in_review
   ready_to_merge -->|cleanup| removed
   in_review -->|read the review findings in every pass| findings_gate
   findings_gate -->|findings that block, first time at this head, becomes a draft| fix_round
-  findings_gate -->|still open after the round at this head, stays a draft| in_review
+  findings_gate -->|still open after the round at this head and the verdict is not BLOCK, stays a draft| in_review
   findings_gate -->|none that blocks, CI green| ready_to_merge
   findings_gate -->|a category recurs in enough pull requests| rule_ticket
   rule_ticket -->|first line of the queue| queued
@@ -97,7 +101,8 @@ flowchart TD
   not reported a result, the ticket then resumes, up to `MAX_RESUMES` times, and after that it is `stuck`.
 - **Park.** A `parked` ticket has one of these reasons: `review-cap`, `size-limit`, `nit-hold`, `awaiting-human` or
   `blocked-by:<ticket>`. The engine reads it from the session's result before it considers a resume, except that the
-  limit of the local review counts whatever the result says. It then reports the reason once and records the ticket's
+  limit of the local review counts whatever the result says. The review verdict `BLOCK` at a head that has had its
+  rounds also parks the ticket, as `review-cap`. The engine then reports the reason once and records the ticket's
   inputs: the base of its pull request, the last change of a label and the last comment by a person, and whether the
   blocker is finished. It compares them later, for one parked ticket in each pass, and the ticket becomes `waiting` when
   one is new. [Parked tickets](../README.md#parked-tickets) says what counts. The queue and a restart of `run` leave the
@@ -108,6 +113,9 @@ flowchart TD
 - **Findings gate.** This part of the ready check holds back a pull request while a finding of the AI review that blocks
   is not addressed. [Review findings](../README.md#review-findings) says when it is. A NIT blocks only if the project
   wants that.
+- **Verdict.** Before the engine accepts `ready`, it reads the verdict of the AI review at the head. With `BLOCK` and no
+  running check, the ticket gets a round or is parked, and does not become `done`. The ready check does the same with a
+  verdict that arrives later. [Review findings](../README.md#review-findings) has the order and the exceptions.
 - **Fix round.** The ticket goes through `waiting` and `running` like a resume. [Fix rounds](../README.md#fix-rounds) has
   the rules.
 - **Ticket for a rule.** It is a new ticket, and the one with the finding goes on as before.

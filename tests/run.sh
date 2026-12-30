@@ -2153,6 +2153,11 @@ test_every_pull_request_action_is_exercised() {
   row '.isDraft = true' "PR #7 is marked ready, not confirmed yet" "7 draft=false"
   row '.mergeStateStatus = "BLOCKED"' "the merge state of PR #7 is BLOCKED" ""
   row . "PR #7 is ready to merge at $SHA" "" ready_to_merge
+  row "$FINDINGS | .comments = [verdicts(\"BLOCK at 0123456\")]" review-cap "7 draft=true" parked
+  # As before its fix round.
+  sed -e 's/^status=.*/status=in_review/' -e '/^round=/d' "$T/d/state/ABC-1.state" > "$T/state"; cp "$T/state" "$T/d/state/ABC-1.state"
+  row "$FINDINGS | .comments = [verdicts(\"BLOCK at 0123456\")]" "" "7 draft=true" running
+  pr .; finish 1; dispatch once
   row '.state = "MERGED"' "PR #7 is merged" "" merged
   # The rows for a search by the branch.
   rm "${STUB:?}/order"; queue 2 3 4; dispatch once; eventually started 3
@@ -2204,6 +2209,7 @@ FINDINGS="def by(\$who; \$body): {author: {login: \$who}, viewerDidAuthor: (\$wh
   def comment(\$id; \$c): \$c + {url: \"https://github.com/o/r/pull/7#issuecomment-\(\$id)\"};
   def outside: comment(12; review(\"\`b c.sh:9\` **NIT** [docs] It is unclear.\"));
   def counts(\$n): comment(1; review(\"<!-- claude-review -->\\n**Verdict: CLEAN** at \`0123456\`\\r\\n\\r\\n- DEFECT: \(\$n)\\r\\n- NIT: 1\\r\\n\"));
+  def verdicts(\$text): comment(1; review(\"<!-- claude-review -->\\n\" + ([\$text | splits(\", \") | \"**Verdict: \" + sub(\" at \"; \"** at \`\") + \"\`\\r\\n\"] | join(\"\"))));
   .commits = [{oid: \"$FIX\", committedDate: \"2026-01-03T00:00:00Z\", parents: {totalCount: 1}},
     {oid: \"$EARLY\", committedDate: \"2026-01-01T00:00:00Z\", parents: {totalCount: 1}},
     {oid: \"$MERGE\", committedDate: \"2026-01-03T00:00:00Z\", parents: {totalCount: 2}}]"
@@ -2213,7 +2219,8 @@ NEEDS JUSTIFICATION
 NIT'"
 FIXED="🤖 dispatch: Fixed in ${FIX:0:7}: it is right now."
 test_findings_block_until_they_are_addressed() {
-  local link="https://github.com/o/r/pull/7#issuecomment-12"
+  local link="https://github.com/o/r/pull/7#issuecomment-12" defect='(outside | .body |= sub("NIT"; "DEFECT"))'
+  local reason="🤖 dispatch: No change: the caller checks it." defer="🤖 dispatch: Deferred to ABC-9: it needs a design."
   config "$ALL_LABELS"
   reported; round_done
   open() { checked "$FINDINGS | $1" in_review "$LEFT $2" ""; }
@@ -2228,6 +2235,13 @@ test_findings_block_until_they_are_addressed() {
   open '.threads = [found("DEFECT") | .isResolved = true] + [found("NIT"), found("NEEDS JUSTIFICATION")]' \
     "NIT at a.sh:5, NEEDS JUSTIFICATION at a.sh:5"
 
+  # A DEFECT also needs a commit after it. A merge of the base branch is none.
+  open '.commits |= .[1:] | .threads = [found("DEFECT") | .isResolved = true]' "DEFECT at a.sh:5"
+  open ".commits |= .[1:] | .threads = [answered(\"$reason\") | .isResolved = true]" "DEFECT at a.sh:5"
+  open ".commits |= .[1:] | .comments = [$defect + {minimizedReason: \"resolved\"}]" "DEFECT at b c.sh:9"
+  addressed ".comments = [$defect + {minimizedReason: \"resolved\"}]"
+  addressed '.commits |= .[1:] | .threads = [found("NEEDS JUSTIFICATION") | .isResolved = true]'
+
   # Only the reply of a worker that names a later commit of the pull request replaces the resolution.
   addressed ".threads = [answered(\"$FIXED\")]"
   addressed ".threads = [answered(\"🤖 dispatch: Fixed in $FIX.\"), answered(\"$FIXED\")]"
@@ -2239,11 +2253,13 @@ test_findings_block_until_they_are_addressed() {
   open ".threads = [answered(\"Fixed in $FIX.\")]" "DEFECT at a.sh:5"
   open ".threads = [answered(\"$FIXED\") | .last.nodes[0].viewerDidAuthor = false]" "DEFECT at a.sh:5"
 
-  # So does a reason, but not a promise. Only a project that allows it can defer a NIT, and nobody can defer more.
-  local reason="🤖 dispatch: No change: the caller checks it." defer="🤖 dispatch: Deferred to ABC-9: it needs a design."
-  addressed ".threads = [answered(\"$reason\")]"
-  open ".threads = [answered(\"$reason\") | .last.nodes[0].viewerDidAuthor = false]" "DEFECT at a.sh:5"
-  open '.threads = [answered("🤖 dispatch: No change: ")]' "DEFECT at a.sh:5"
+  # So does a reason, but not a promise, and not for a DEFECT. Only a project that allows it can defer a NIT, and nobody
+  # can defer more.
+  local justify='.first.nodes[0].body = "**NEEDS JUSTIFICATION** Why?"'
+  addressed ".threads = [answered(\"$reason\") | $justify]"
+  open ".threads = [answered(\"$reason\")]" "DEFECT at a.sh:5"
+  open ".threads = [answered(\"$reason\") | $justify | .last.nodes[0].viewerDidAuthor = false]" "NEEDS JUSTIFICATION at a.sh:5"
+  open ".threads = [answered(\"🤖 dispatch: No change: \") | $justify]" "NEEDS JUSTIFICATION at a.sh:5"
   addressed ".comments = [outside, comment(13; by(\"owner\"; \"$reason See $link.\"))]"
   open ".comments = [outside, comment(13; by(\"owner\"; \"$defer See $link.\"))]" "NIT at b c.sh:9"
   config DEFER_NITS=1
@@ -2293,9 +2309,9 @@ test_findings_start_one_fix_round_for_all_of_them() {
 }
 test_round_with_answers_only_stays_at_its_head() {
   reported
-  checked "$FINDINGS | .isDraft = false | .threads = [found(\"DEFECT\")]" running "" "7 draft=true"
+  checked "$FINDINGS | .isDraft = false | .threads = [found(\"NEEDS JUSTIFICATION\")]" running "" "7 draft=true"
   eventually started 2
-  pr "$FINDINGS | .threads = [answered(\"🤖 dispatch: No change: the caller checks it.\")]"
+  pr "$FINDINGS | .threads = [found(\"NEEDS JUSTIFICATION\") | .last.nodes[0] = by(\"owner\"; \"🤖 dispatch: No change: the caller checks it.\")]"
   finish 1; dispatch once; dispatch once; dispatch once
   eq "$(state 1 status) $(cat "$STUB/flips")" "ready_to_merge 7 draft=true
 7 draft=false"
@@ -2305,6 +2321,114 @@ pr list
 pr ready"
   eq "$(origin_ref "$(state 1 branch)")" ""
   started 2 || fail "started another session"
+}
+DISPUTED='.commits |= .[1:] | .threads = [answered("🤖 dispatch: No change: it passed on my machine.") | .isResolved = true] | .comments = [verdicts("CLEAN at 0123456, BLOCK at 0123456")]'
+test_ready_is_refused_while_the_verdict_is_block() {
+  local prompt="$STUB/calls/ABC-1/stdin" log="$T/d/dispatch.log" left="unaddressed review findings: DEFECT at a.sh:5, verdict BLOCK at 0123456"
+  queue 1; dispatch once; eventually started 1
+  has "$prompt" "Only a commit settles a DEFECT"
+  dispatch hold 1
+  echo "unparked=This ticket was parked." >> "$T/d/state/ABC-1.state"
+  pr "$FINDINGS | $DISPUTED | .isDraft = false"
+  finish 1; dispatch once
+  eq "$(state 1 status) $(state 1 reason) $(cat "$STUB/flips")" "waiting fix round 1: $left 7 draft=true"
+  eq "$(state 1 unparked)" ""
+  dispatch release 1; dispatch once; eventually started 2
+  has "$prompt" "- DEFECT at a.sh:5: https://r/0"
+  has "$prompt" "- verdict BLOCK at 0123456, which only a new commit or a new review can change: https://github.com/o/r/pull/7#issuecomment-1"
+  # The round changed nothing, so another one would not either.
+  finish 1; dispatch once; dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
+  has "$log" "ABC-1: the review verdict is BLOCK after a fix round at this head: ${left#*: }"
+  eventually grep -qxF "parked ABC-1 review-cap" "$T/notified"
+  started 2 || fail "started a second round at the same head"
+  [ ! -e "$T/d/state/ABC-1.round" ] || fail "kept the tasks of a round that has ended"
+  ! grep -qF "ABC-1: done" "$log" || fail "accepted the result"
+  eq "$(jq -r .at "$T/d/findings.jsonl")" "a.sh:5"
+}
+test_only_a_final_verdict_at_the_head_refuses_ready() {
+  local head="${SHA%7}8" n=1
+  queue 1; dispatch once; eventually started 1
+  accepted() { # <jq filter>
+    pr "$FINDINGS | $1"; finish 1; dispatch once
+    eq "$1: $(state 1 status)" "$1: done"
+    sed 's/^status=.*/status=waiting/' "$T/d/state/ABC-1.state" > "$T/state"; cp "$T/state" "$T/d/state/ABC-1.state"
+    dispatch once; n=$((n + 1)); eventually started "$n"
+  }
+  accepted '.comments = [verdicts("BLOCK at 0123456, CLEAN at 0123456")]'
+  accepted '.comments = [verdicts("BLOCK at 89abcde")]'
+  accepted '.comments = [verdicts("BLOCK at 0123456") | .author.login = "person"]'
+  accepted '.comments = [verdicts("BLOCK at 0123456")] | .headRefName = "other"'
+  accepted '.comments = [verdicts("BLOCK at 0123456")] | .isCrossRepository = true'
+  accepted '.comments = [verdicts("BLOCK at 0123456")] | .state = "MERGED"'
+  # A running check can be another review of the same head. The ready check judges the verdict after it.
+  pr "$FINDINGS | $DISPUTED | .checks[0].status = \"QUEUED\""
+  finish 1; dispatch once
+  eq "$(state 1 status)" "done"
+  checked "$FINDINGS | $DISPUTED | .checks[0].status = \"QUEUED\"" in_review "checks are still running" ""
+  dispatch hold 1
+  checked "$FINDINGS | .comments = [verdicts(\"BLOCK at 0123456\")]" waiting "fix round 1: unaddressed review findings: verdict BLOCK at 0123456" ""
+  # The verdict at the head counts, also if the session reports an older commit.
+  dispatch release 1; dispatch once; eventually started $((n + 1)); dispatch hold 1
+  pr "$FINDINGS | .headRefOid = \"89abcdef$SHA\" | .oid = .headRefOid | .comments = [verdicts(\"BLOCK at 89abcde\")]"
+  finish 1; dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "waiting fix round 2: unaddressed review findings: verdict BLOCK at 89abcde"
+}
+test_verdict_counts_at_a_head_without_checks() {
+  queue 1; dispatch once; eventually started 1; dispatch hold 1
+  pr "$FINDINGS | $DISPUTED | .checks = []"
+  finish 1; dispatch once
+  eq "$(state 1 status) $(state 1 round)" "waiting 1 $SHA"
+}
+test_ready_is_not_parked_before_the_pull_request_is_a_draft() {
+  queue 1; dispatch once; eventually started 1; round_done
+  pr "$FINDINGS | $DISPUTED | .isDraft = false"
+  touch "$STUB/flip-down"; finish 1; dispatch once
+  eq "$(state 1 status)" "done"
+  rm "${STUB:?}/flip-down"; dispatch once
+  eq "$(state 1 status) $(cat "$STUB/flips")" "parked 7 draft=true"
+}
+test_verdict_counts_at_a_head_without_a_local_review() {
+  workflow; config LOCAL_REVIEW=review.yml
+  reported; dispatch hold 1
+  echo '{"head":"other","defects":0}' > "$T/d/state/ABC-1.reviews"
+  checked "$FINDINGS | .comments = [verdicts(\"BLOCK at 0123456\")]" waiting \
+    "fix round 1: unaddressed review findings: verdict BLOCK at 0123456" ""
+}
+test_late_verdict_after_the_round_parks() {
+  queue 1; dispatch once; eventually started 1; round_done
+  pr "$FINDINGS | $DISPUTED | .isDraft = false | .checks[0].status = \"QUEUED\""
+  finish 1; dispatch once
+  eq "$(state 1 status)" "done"
+  # The pull request must be a draft first, because nothing tries that again for a parked ticket.
+  touch "$STUB/flip-down"
+  checked "$FINDINGS | $DISPUTED | .isDraft = false" in_review \
+    "the review verdict is BLOCK after a fix round at this head: DEFECT at a.sh:5, verdict BLOCK at 0123456" ""
+  rm "${STUB:?}/flip-down"
+  dispatch once; dispatch once
+  eq "$(state 1 status) $(state 1 reason) $(cat "$STUB/flips")" "parked review-cap 7 draft=true"
+  eventually grep -qxF "parked ABC-1 review-cap" "$T/notified"
+  started 1 || fail "started a second round at the same head"
+}
+test_refused_ready_with_a_conflict_gets_a_conflict_round() {
+  queue 1; dispatch once; eventually started 1
+  pr "$FINDINGS | $DISPUTED | $CONFLICT"
+  finish 1; dispatch once; eventually started 2
+  has "$T/d/dispatch.log" "ABC-1: conflict round 1: PR #7 has merge conflicts"
+  has "$STUB/calls/ABC-1/stdin" "- DEFECT at a.sh:5: https://r/0"
+  # Its own round for the findings is still left.
+  finish 1; dispatch once; eventually started 3
+  has "$T/d/dispatch.log" "ABC-1: fix round 1: unaddressed review findings: DEFECT at a.sh:5"
+  finish 1; dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
+}
+test_round_that_cannot_be_saved_is_tried_again() {
+  queue 1; dispatch once; eventually started 1; dispatch hold 1
+  pr "$FINDINGS | $DISPUTED"
+  mkdir "$T/d/state/ABC-1.round"; finish 1; dispatch once 2> /dev/null
+  eq "$(state 1 status) $(state 1 resumes)" "done "
+  rmdir "$T/d/state/ABC-1.round"; dispatch once
+  eq "$(state 1 status) $(state 1 round)" "waiting 1 $SHA"
 }
 test_each_head_gets_only_one_fix_round() {
   local head="${SHA%7}8" defect="$FINDINGS | .threads = [found(\"DEFECT\")]"
