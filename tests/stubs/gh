@@ -10,7 +10,8 @@
 # without --paginate and a cursor. A thread is an object, or true or false for an ordinary one that is resolved or not.
 # It fails without that file. A mutation is recorded in $STUB/answers and in the thread, and fails while $STUB/answer-down
 # exists. $STUB/marked.json has the events that marked a pull request ready, by default none, and $STUB/pushed the time of
-# the last push. $STUB/gh-calls has the command of every call.
+# the last push. $STUB/gh-calls has the command of every call, and
+# $STUB/requests/github.* the document of each GraphQL request.
 # shellcheck disable=SC2016
 echo "$1 $2" >> "$STUB/gh-calls"
 [ ! -f "$STUB/gh-down" ] || exit 1
@@ -29,6 +30,10 @@ case "$1 $2" in
     done
     exit ;;
   "api graphql")
+    mkdir -p "$STUB/requests"
+    request="$(mktemp "$STUB/requests/.github.XXXXXX")"
+    for arg in "$@"; do case "$arg" in query=*) printf '%s' "${arg#*=}" > "$request" ;; esac; done
+    mv -f "$request" "${request/.github/github}"
     # The question for the inputs of a parked ticket: $STUB/inputs.json has the pull requests of its branch.
     case "$*" in *'headRefName: $branch'*)
       [ -f "$STUB/inputs.json" ] || { echo '{"data":{"repository":{"pullRequests":{"nodes":[]}}}}'; exit; }

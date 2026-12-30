@@ -18,11 +18,13 @@ load_config() { # <file>
     BASE_BRANCH BRANCH_PREFIX MAX_JOBS MODEL MODE PERMISSION_MODE BUILD_LOCK LOOP_SLEEP \
     STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT MAX_TURNS MAX_RESUMES NOTIFY_CMD LINEAR_API_KEY \
     REVIEW_CHECKS FINDINGS_GATE FINDING_LABELS DEFER_NITS LOCAL_REVIEW RULE_AFTER_DEFECTS RULE_AFTER_NITS \
-    SLOT_DIR MACHINE_MAX_JOBS REVIEW_CAP CI_CAP REVIEW_CONTRACT HIGH_RISK_PATHS
+    SLOT_DIR MACHINE_MAX_JOBS REVIEW_CAP CI_CAP REVIEW_CONTRACT HIGH_RISK_PATHS AUTO_COMPACT_WINDOW
   [ -f "$1" ] || die "config file not found: $1"
   CONFIG_DIR="$(cd "$(dirname "$1")" && pwd)"
   # shellcheck source=/dev/null
   . "$CONFIG_DIR/$(basename "$1")" || die "could not load config: $1"
+  # Without this, bash 3.2 expands the braces of a quoted "$(jq '{q: "f {a, b}"}')", and passes on several broken arguments.
+  set +B
   [ -z "${LINEAR_API_KEY+x}" ] || die "config: LINEAR_API_KEY must come from the environment"
   # Only the engine uses this key. Its sessions and the other commands that it starts must not inherit it.
   LINEAR_API_KEY="$linear_key"
@@ -47,6 +49,9 @@ NEEDS JUSTIFICATION}"
 **/security/** **/*.tf .github/actions/** .github/workflows/**}"
   : "${RULE_AFTER_DEFECTS:=2}" "${RULE_AFTER_NITS:=3}"
   : "${MODE=/poteto-mode}" # without a colon, because an empty value turns it off
+  : "${AUTO_COMPACT_WINDOW=200000}" # the same, but an empty value is an error
+  [[ "$AUTO_COMPACT_WINDOW" =~ ^([1-9][0-9]{5}|1000000)$ ]] ||
+    die "config: AUTO_COMPACT_WINDOW must be a number of tokens from 100000 to 1000000"
   [[ "$MODE" =~ ^(/[^[:space:]]+)?$ ]] || die "config: MODE must be one slash command without arguments, or empty"
   for key in REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE BUILD_LOCK NOTIFY_CMD FINDINGS_GATE SLOT_DIR; do
     case "${!key}" in /* | '') ;; *) die "config: $key must be an absolute path" ;; esac
@@ -1275,9 +1280,9 @@ launch() { # <ticket>
     DISPATCH_LOCAL_REVIEW="$LOCAL_REVIEW" DISPATCH_REVIEWS="$STATE/$t.reviews" DISPATCH_GH_REPO="$GH_REPO" \
     DISPATCH_PUSH_GUARD="$DISPATCH_HOME/push-guard/$t" nohup "$BASH" "$ENGINE/job.sh" "$t" \
     "$(sget "$t" worktree)" "$base" "$STATE/$t.exit" "$MODEL" "$PERMISSION_MODE" \
-    "$flag" "$session" "$MAX_TURNS" "$MODE" < /dev/null >> "$LOGS/job-wrapper.log" 2>&1 3<&- &
+    "$flag" "$session" "$MAX_TURNS" "$MODE" "$AUTO_COMPACT_WINDOW" < /dev/null >> "$LOGS/job-wrapper.log" 2>&1 3<&- &
   sset "$t" pid "$!"
-  log "$t: launched attempt $n, pid $!, $flag $session"
+  log "$t: launched attempt $n, pid $!, $flag $session, auto-compact window $AUTO_COMPACT_WINDOW"
 }
 finish_job() { # <ticket> [why the engine stopped it]
   local t="$1" file code result session block why n defects capped="" detail=""

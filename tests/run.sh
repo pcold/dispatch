@@ -326,7 +326,6 @@ test_leftover_session_uses_only_one_slot() {
   dispatch2 once; eventually started 5
 }
 test_resume_in_another_slot_leaves_the_old_one_free() {
-  config 'MODE=""' # so the session id is the last argument of job.sh that is not empty, and ps on Linux ends with it
   two_instances 2 3
   resume_in_another_slot
   dispatch2 once; eventually started 4
@@ -824,6 +823,33 @@ test_max_turns() {
   queue 2
   dispatch once; eventually started 2
   eq "$(grep -A 1 -xF -e --max-turns "$STUB/calls/ABC-2/args" | tr '\n' ' ')" "--max-turns 42 "
+}
+test_auto_compact_window() {
+  local value
+  # Values of the machine, in the environment and in the settings of the user. None of them may count.
+  export AUTO_COMPACT_WINDOW=300000 CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000 CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=50 DISABLE_AUTO_COMPACT=1
+  mkdir -p "$HOME/.claude"
+  echo '{"autoCompactEnabled": false, "env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "250000",
+    "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "60", "DISABLE_AUTO_COMPACT": "1"}}' > "$HOME/.claude/settings.json"
+  queue 1
+  dispatch once; eventually started 1
+  eq "$(cat "$STUB/calls/ABC-1/auto-compact")" "window=200000 percent= disabled= enabled=true"
+  has "$T/d/dispatch.log" "$(state 1 session), auto-compact window 200000"
+  finish 1
+  for value in "''" 200k 0200000 -200000 99999 1000001 99999999999999999999; do
+    config "AUTO_COMPACT_WINDOW=$value"
+    ! dispatch status 2> "$T/err" || fail "accepted AUTO_COMPACT_WINDOW=$value"
+    has "$T/err" "config: AUTO_COMPACT_WINDOW must be a number of tokens from 100000 to 1000000"
+  done
+  for value in "unset AUTO_COMPACT_WINDOW" AUTO_COMPACT_WINDOW=100000 AUTO_COMPACT_WINDOW=1000000; do
+    config "$value"
+    dispatch status > /dev/null || fail "refused $value"
+  done
+  config AUTO_COMPACT_WINDOW=150000
+  queue 2
+  dispatch once; eventually started 2
+  eq "$(cat "$STUB/calls/ABC-2/auto-compact")" "window=150000 percent= disabled= enabled=true"
+  has "$T/d/dispatch.log" "$(state 2 session), auto-compact window 150000"
 }
 second_dispatcher() { # starts its own ABC-1 and prints the pid of that job
   sed -e "s|$T/d\"|$T/d2\"|" -e "s|$T/wt|$T/wt2|" "$T/config.sh" > "$T/config2.sh"
@@ -1811,10 +1837,10 @@ test_loop_of_an_older_engine_does_not_start_a_session() {
   ! "$BASH" "$ROOT/job.sh" ABC-1 "$T/repo" "$T/log" "$T/exit" opus x --session-id x || fail "job.sh succeeded"
   eq "$(cat "$T/exit")" 98
   has "$T/log.stderr" "Restart the dispatcher"
-  # This one has the push guard, but does not pass a mode.
+  # This one has the push guard, but does not pass an auto-compact window.
   rm "$T/exit"
-  ! DISPATCH_PUSH_GUARD="$T" "$BASH" "$ROOT/job.sh" ABC-1 "$T/repo" "$T/log" "$T/exit" opus x --session-id x "" ||
-    fail "job.sh succeeded without a mode"
+  ! DISPATCH_PUSH_GUARD="$T" "$BASH" "$ROOT/job.sh" ABC-1 "$T/repo" "$T/log" "$T/exit" opus x --session-id x "" "" ||
+    fail "job.sh succeeded without an auto-compact window"
   eq "$(cat "$T/exit")" 98
   has "$T/log.stderr" "Restart the dispatcher"
 }
@@ -3406,6 +3432,18 @@ formatter, test or harness rule"
   eq "$(jq -r .description "$STUB/created")" "$(tail -n +3 "$ticket")"
   ! grep -rqF lin_secret "$T/d" "$STUB/curl-args" || fail "the key was logged or passed as an argument"
 }
+test_linear_gets_every_request_with_its_variables() {
+  # One pass sends each request of the engine once: the state of a blocker, the move of an issue, and a rule ticket.
+  linear_on
+  blocked_ticket; echo completed > "$STUB/linear/ABC-12"; echo unstarted > "$STUB/linear/ABC-1"
+  found DEFECT naming 5 6
+  filed naming; eventually started 1
+  eq "$(cat "$STUB/requests"/linear.* | jq -c '.variables | if .input then .input |= (.title |= length > 0 | .description |= length > 0) else . end' | LC_ALL=C sort)" \
+    "$(sed 's/ .*//' "$STUB/issues" | jq -cR '{id: "ABC-1", state: "progress-uuid"}, {id: "ABC-1"}, {id: ., team: "ABC"},
+      {input: {id: ., teamId: "team-uuid", priority: 1, title: true, description: true}}, null' | LC_ALL=C sort)"
+  # A new request must be added here, so that a parser reads it.
+  eq "$(grep -cE '\(linear ' "$ROOT/dispatch.sh")" "$(find "$STUB/requests" -name 'linear.*' | wc -l | tr -d ' ')"
+}
 test_rule_ticket_links_the_latest_findings() {
   linear_on
   # shellcheck disable=SC2046 # one word for each pull request
@@ -3509,13 +3547,19 @@ test_lost_answer_of_linear_does_not_file_twice() {
 }
 
 echo "bash $BASH_VERSION"
-failed=0
+# npm writes node_modules/.package-lock.json at the end of an installation.
+[ "$ROOT/tests/node_modules/.package-lock.json" -nt "$ROOT/tests/package-lock.json" ] ||
+  (cd "$ROOT/tests" && npm ci --ignore-scripts --no-audit --no-fund) || exit 1
+failed=0 requests="$(mktemp -d)"
 for name in $(declare -F | awk '{ print $3 }' | grep '^test_' | grep -e "${1:-.}"); do
   T="$(cd "$(mktemp -d)" && pwd -P)"
   if (setup && "$name" && only_declared_transitions); then echo "ok   $name"; else echo "FAIL $name"; failed=1; fi
   # Let every remaining stub session exit before its directory is removed.
   for n in 1 2 3 4 5; do printf '0\n\n' > "$T/stub/release/ABC-$n"; done
   sleep 0.5
+  [ ! -d "$T/stub/requests" ] || mv "$T/stub/requests" "$requests/$name"
   rm -rf "${T:?}"
 done
+node "$ROOT/tests/graphql.mjs" "$requests" || failed=1 # only once, because each start of node takes time
+rm -rf "${requests:?}"
 exit "$failed"

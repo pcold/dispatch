@@ -53,6 +53,14 @@ printf '%s\n' "$@" > "$STUB/calls/$ticket/args"
 env | cut -d= -f1 > "$STUB/calls/$ticket/env"
 env | grep -E '^(GIT_CONFIG_(COUNT|KEY_|VALUE_)|DISPATCH_)' > "$STUB/calls/$ticket/git-env"
 pwd > "$STUB/calls/$ticket/cwd"
+# What counts for the auto-compact threshold. As in claude, an env block in the settings of the user replaces the inherited
+# variables, and --settings comes after both.
+settings=""
+for arg in "$@"; do [ "${previous:-}" != --settings ] || settings="$arg"; previous="$arg"; done
+{ cat "$HOME/.claude/settings.json" 2> /dev/null; printf '%s\n' "$settings"; } | jq -sr '
+  ([env] + map(.env // {}) | add) as $env | (map(.autoCompactEnabled | values) | last) as $enabled |
+  "window=\($env.CLAUDE_CODE_AUTO_COMPACT_WINDOW) percent=\($env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE // "")" +
+  " disabled=\($env.DISABLE_AUTO_COMPACT // "") enabled=\($enabled)"' > "$STUB/calls/$ticket/auto-compact"
 cat > "$STUB/calls/$ticket/stdin"
 echo "$ticket" >> "$STUB/order"
 [ ! -f "$STUB/no-session" ] || { cat "$STUB/no-session" >&2; echo '{"type":"result","subtype":"error_during_execution","session_id":"x"}'; exit 1; }

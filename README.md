@@ -575,6 +575,7 @@ key](#linear-api-key) and the [webhook](#webhook), settings come only from this 
 | `PROGRESS_TIMEOUT` | `2400` | Seconds without a new commit on the ticket's branch before the session is stopped and resumed. |
 | `JOB_BUDGET` | `3600` | Seconds that one session attempt may run before it is stopped and resumed. |
 | `MAX_TURNS` | unset | Passed to `claude` as `--max-turns`. A session that reaches it ends without a result, so it is resumed. |
+| `AUTO_COMPACT_WINDOW` | `200000` | Size of the context in tokens near which Claude compacts it, from `100000` to `1000000`. An empty value is an error. It overrides the auto-compact settings of the machine, except managed settings and `DISABLE_COMPACT`. Claude lowers it to the context window of the model if that is smaller. `dispatch.log` has the value of each launch. |
 | `MAX_RESUMES` | `2` | How often a ticket is resumed on its own before it is `stuck`. `0` turns this off, but not the retries by a restart or the queue, or the resume of a [parked ticket](#parked-tickets). |
 | `REVIEW_CAP` | `3` | How many fix rounds a ticket gets before it is parked. See [Caps](#caps). |
 | `CI_CAP` | `10` | How many pushes a ticket gets before it is parked. See [Caps](#caps). |
@@ -688,8 +689,9 @@ bash tests/run.sh
 
 After a change to `PR_ACTIONS` in `dispatch.sh`, run `./update-docs.sh`. The tests fail if the README differs from it.
 
-The tests replace `claude`, `gh`, `curl` and the clock with stubs. CI runs them under the runner's bash and
-under bash 3.2.
+The tests replace `claude`, `gh`, `curl` and the clock with stubs. At the end, a real GraphQL parser reads every
+request that the stubs got, and checks those to Linear against [tests/linear.graphql](tests/linear.graphql). The first
+run installs the parser from npm into `tests/node_modules`. CI runs the tests under the runner's bash and under bash 3.2.
 
 ## Tickets of this repository
 

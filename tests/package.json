@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "description": "The GraphQL parser for tests/graphql.mjs. tests/run.sh installs it.",
+  "dependencies": {
+    "graphql": "17.2.0"
+  }
+}
