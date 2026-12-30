@@ -250,6 +250,9 @@ norm_ticket() { # "ABC-12", "abc-12" or "12" -> ABC-12; prints nothing if invali
   if [[ "$t" =~ ^[1-9][0-9]*$ ]]; then echo "$LINEAR_TEAM-$t"; fi
 }
 queue_lines() { [ ! -f "$QUEUE" ] || LC_ALL=C awk '!/^[[:space:]]*(#|$)/' "$QUEUE"; }
+queued_tickets() { # prints them on one line
+  queue_lines | while IFS= read -r line; do norm_ticket "$line"; done | tr '\n' ' '
+}
 drop_line() { # removes the first line equal to <line>
   LINE="$1" LC_ALL=C awk '!done && $0 == ENVIRON["LINE"] { done = 1; next } { print }' "$QUEUE" > "$QUEUE.tmp" &&
     mv -f "$QUEUE.tmp" "$QUEUE"
@@ -1018,7 +1021,7 @@ ready_issues() { # prints each issue that is ready as a line of JSON, the most u
     map(select($owner == "" or (.description // "" | owner) == ($owner | name))) |
     sort_by((if .priority == 0 then 5 else .priority end), .createdAt)[]'
 }
-write_ticket() { # <ticket> <issue>; writes its file from TICKET_TEMPLATE and the issues that block it in Linear
+write_ticket() { # <ticket> <issue>; writes its text for place_tickets, from TICKET_TEMPLATE and the issues that block it in Linear
   local answer why
   # shellcheck disable=SC2016
   answer="$(linear "$(jq -cn --arg id "$1" '{variables: {id: $id}, query: "query($id: String!) { issue(id: $id) {
@@ -1033,22 +1036,23 @@ write_ticket() { # <ticket> <issue>; writes its file from TICKET_TEMPLATE and th
     [$template | split("@@TITLE@@")[] | [split("@@DESCRIPTION@@")[] | split("@@TICKET@@") | join($ticket)] |
       join($issue.description // "")] | join($issue.title | gsub("[[:cntrl:]]"; " ")) |
     if $blockers == [] then . else . + "\n\nBlocked by: " + ($blockers | join(", ")) end' \
-    > "$TICKETS/$1.tmp" 2>/dev/null && mv -f "$TICKETS/$1.tmp" "$TICKETS/$1.md" && return 0
+    > "$TICKETS/$1.pulled" 2>/dev/null && return 0
   why="$(linear_error "$answer")"
   log "$1: could not write its file or ask Linear what blocks it${why:+: $why}"
   return 1
 }
 pull_tickets() { # queues each ready issue, unless the queue, a status or an open pull request already has it; without every answer, none
-  local issues issue line t known=" " prs="" new=""
+  local issues issue t known prs="" new=""
   [ -n "$PULL_LABEL" ] || return 0
   issues="$(ready_issues)" || return 0
-  while IFS= read -r line; do known="$known$(norm_ticket "$line") "; done <<< "$(queue_lines)"
+  known=" $(queued_tickets) "
   while IFS= read -r issue <&3; do
     t="$(norm_ticket "$(printf '%s' "$issue" | jq -r .identifier)")"
     if [ -z "$t" ] || [[ "$known" = *" $t "* ]] || [ -n "$(sget "$t" status)" ]; then continue; fi
-    [ -n "$prs" ] || prs="$(gh pr list -R "$GH_REPO" --state open --limit 1000 --json title,headRefName \
+    [ -n "$prs" ] || prs="$(gh pr list -R "$GH_REPO" --state open --limit 1000 --json title,headRefName,isCrossRepository \
       < /dev/null 2>> "$DISPATCH_HOME/dispatch.log")" || return 0
-    if printf '%s' "$prs" | has_pr_of "$t"; then continue; fi
+    # Anybody can open one from a fork, with any title.
+    if printf '%s' "$prs" | jq 'map(select(.isCrossRepository | not))' | has_pr_of "$t"; then continue; fi
     # A person can have written the file already.
     [ -s "$TICKETS/$t.md" ] || write_ticket "$t" "$issue" || return 0
     known="$known$t " new="$new $t"
@@ -1058,6 +1062,16 @@ pull_tickets() { # queues each ready issue, unless the queue, a status or an ope
   for t in $new; do
     echo "$t" >> "$QUEUE" || return 0
     log "$t: queued, because its Linear issue is ready"
+  done
+}
+place_tickets() { # moves the files that write_ticket wrote into place, or removes them if their pass did not queue the ticket
+  # A pass can end or be killed at any point. The line in the queue decides, so that an old text is never used later.
+  local file t queued=""
+  for file in "$TICKETS"/*.pulled; do
+    [ -f "$file" ] || continue
+    t="$(basename "$file" .pulled)" queued="${queued:- $(queued_tickets) }"
+    # A person can have written the file in the meantime.
+    if [[ "$queued" = *" $t "* ]] && [ ! -s "$TICKETS/$t.md" ]; then mv -f "$file" "$TICKETS/$t.md"; else rm -f "$file"; fi
   done
 }
 
@@ -1529,6 +1543,7 @@ run() { # <run|once>
       reap
       file_rules
       pull_tickets
+      place_tickets
       fill_slots
       send_events
     fi

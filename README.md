@@ -97,7 +97,8 @@ one in Linear and are not closed. It then adds the ticket to the end of the queu
 issue first.
 
 - It skips an issue that is in the queue, has a status, or has an open pull request whose title or branch names it.
-- It keeps a ticket file that already exists, and adds no blockers to it. To get the current text and blockers of the
+  A pull request from a fork does not count.
+- It keeps a ticket file that already exists, also one that it wrote for an earlier run, and adds no blockers to it. To get the current text and blockers of the
   issue, delete the file and the line in the queue.
 - To stop a queued ticket, remove the label and then the line in the queue, or use `hold`. If you only remove the line,
   the next pass adds it again.
@@ -618,7 +619,7 @@ ticket branch that is older than the file does not have it either.
 To let the engine ask Linear about blockers, [pull ready issues](#pull-ready-issues-from-linear), move issues to In
 Progress and file [tickets for rules](#rules-against-recurring-findings), set `LINEAR_API_KEY` in the environment of the
 dispatcher to a personal API key. For blockers, a read-only key is enough. If you use one, set `RULE_AFTER_DEFECTS` and
-`RULE_AFTER_NITS` to `0`. This setting comes only from the environment, and a config file that sets it is refused. The
+`RULE_AFTER_NITS` to `0`, and do not set `PULL_LABEL`. This setting comes only from the environment, and a config file that sets it is refused. The
 engine then also needs `curl`. It does not log the key or pass it on to the sessions, `gh`, `NOTIFY_CMD` or
 `FINDINGS_GATE`. Without the key, or if Linear does not answer, only a merged pull request finishes a blocker, and the
 engine files no tickets. With `PULL_LABEL`, `run` and `once` do not start without the key.

@@ -3191,7 +3191,8 @@ test_ready_issue_is_not_queued_twice() {
   # In the queue in each form, the last one without a newline.
   printf '# ABC-7\n1\n abc-2 \nABC-3' > "$T/d/queue.txt"
   # In flight without a line in the queue.
-  echo '[{"number":8,"title":"ABC-4: x","headRefName":"b"},{"number":9,"title":"x","headRefName":"me/abc-5-x"}]' > "$STUB/prs.json"
+  echo '[{"number":8,"title":"ABC-4: x","headRefName":"b"},{"number":9,"title":"x","headRefName":"me/abc-5-x"},
+    {"number":10,"title":"ABC-7: x","headRefName":"b","isCrossRepository":true}]' > "$STUB/prs.json"
   for status in running waiting "done" in_review ready_to_merge merged stuck parked; do
     printf 'status=%s\n' "$status" > "$T/d/state/ABC-6.state"
     cp "$T/d/queue.txt" "$T/queue"
@@ -3218,13 +3219,28 @@ test_nothing_is_queued_without_every_answer() {
   board '{n: 1}, {n: 2}, {n: 3}'
   for down in linear-down linear-error second-page-down gh-down; do
     touch "$STUB/$down"; pulls; rm "$STUB/$down"
-    [ -z "$(find "$T/d/tickets" -name '*.md')" ] || fail "$down: wrote a ticket"
+    eq "$down: $(ls "$T/d/tickets")" "$down: "
   done
   has "$T/d/dispatch.log" "could not ask Linear which issues are ready: Internal error"
   # Only one of the issues has no answer. The others wait for it, so that the order stays the same.
   echo ABC-2 > "$STUB/relations-down"; pulls; rm "$STUB/relations-down"
   has "$T/d/dispatch.log" "ABC-2: could not write its file or ask Linear what blocks it: No relations"
+  eq "$(ls "$T/d/tickets")" ""
+  board '{n: 1, description: "New text"}, {n: 2}, {n: 3}'
   pulls ABC-1 ABC-2 ABC-3
+  eq "$(tail -n 1 "$T/d/tickets/ABC-1.md")" "New text"
+}
+test_killed_pull_leaves_no_wrong_ticket_file() {
+  local n
+  pull_on
+  # ABC-1 was killed before its line was in the queue, and ABC-2 and ABC-3 after it. A person has written ABC-3 since then.
+  for n in 1 2 3; do echo "Pulled $n" > "$T/d/tickets/ABC-$n.pulled"; done
+  printf 'ABC-2\nABC-3\n' > "$T/d/queue.txt"
+  echo "My own text" > "$T/d/tickets/ABC-3.md"
+  touch "$STUB/linear-down"
+  pulls ABC-2 ABC-3
+  eq "$(cd "$T/d/tickets" && grep . ./*)" "./ABC-2.md:Pulled 2
+./ABC-3.md:My own text"
 }
 test_pull_is_off_by_default_and_needs_the_key() {
   board '{n: 1}'
