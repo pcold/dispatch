@@ -2262,6 +2262,36 @@ First line.
   has "$STUB/review-stdin" "paths: "
   ! grep -qF '*.tf' "$STUB/review-stdin" || fail "used the default of an empty input"
 }
+test_local_review_uses_the_checked_out_review() {
+  local tree="$T/wt/abc-1" reference
+  reviewed_session
+  finds
+  # Another reference never skips the review.
+  for reference in ./.github/workflows/claude-review.yml@main ./.github/workflows/claude-review.yml.bak \
+    ./.github/workflows/other.yml .github/workflows/claude-review.yml other/actions/.github/workflows/claude-review.yml@main \
+    pcold/actions/.github/workflows/claude-review.yml; do
+    review_from "$reference"; push_refused "review.yml does not use the review of pcold/actions"
+  done
+  # Neither does a local workflow without the code of the review.
+  review_from ./.github/workflows/claude-review.yml; push_refused "claude-review/src/review.ts"
+  has "$T/err" "the local review did not finish"
+  eq "$(reviews)" 0
+  # The review is the one in the pushed commit, not the published one or that of uncommitted files.
+  mv "$T/actions/claude-review" "$tree/"; rm -rf "$T/actions"
+  sed 's/contract: /own review: /' "$tree/claude-review/src/review.ts" > "$T/review.ts"
+  cp -f "$T/review.ts" "$tree/claude-review/src/review.ts"
+  git -C "$tree" add claude-review; review_from "./.github/workflows/claude-review.yml # local"
+  echo 'throw 1;' >> "$tree/claude-review/src/review.ts"
+  finds DEFECT; push_refused "- DEFECT at a.sh:5: DEFECT text"
+  has "$STUB/review-stdin" "own review: docs/c#.md"
+  has "$STUB/review-args" "the project's"
+  finds; work fixed; push_passes
+  eq "$(rounds) $(reviews)" "1 BLOCK 1,2 CLEAN 0 2"
+}
+review_from() { # <reference>; ABC-1 commits a workflow that uses this review
+  REFERENCE="$1" perl -pe 's/uses: .*claude-review.*/uses: $ENV{REFERENCE}/' "$T/repo/review.yml" > "$T/wt/abc-1/review.yml"
+  git -C "$T/wt/abc-1" add review.yml; work "$1"
+}
 skipping_the_review() { # ABC-1 pushes the refused commit with --no-verify and reports it
   local head
   session_git push -q --no-verify

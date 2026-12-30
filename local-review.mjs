@@ -58,7 +58,7 @@ const defaults = Object.entries(inputs).map(([name, value]) => {
   const inline = /^\{(?:.*?\bdefault: *('(?:[^']|'')*'|[^,}]*))?.*\}$/.exec(value[0]);
   return [name, scalar(inline ? [inline[1]?.trim() ?? '', ...value.slice(1)] : (below(value).default ?? ['']))];
 });
-const uses = /^ *uses: *pcold\/actions\/\.github\/workflows\/claude-review\.yml@/;
+const uses = /^ *uses: *(pcold\/actions|\.)\/\.github\/workflows\/claude-review\.yml(@|\s|$)/;
 const job = Object.values(below(fileMapping(workflow).jobs)).find((lines) => lines.some((line) => uses.test(line)));
 const given = Object.entries(below(below(job).with)).map(([name, value]) => [name, scalar(value)]);
 const environment = {
