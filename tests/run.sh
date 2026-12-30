@@ -3213,32 +3213,30 @@ test_lost_answer_of_linear_does_not_file_twice() {
   eq "$(cat "$T/d/queue.txt")" ABC-101
 }
 suite_with() { # <tests>; prints the path of a copy of this suite with these tests, for a filter that selects only them
-  local dir="$T/copy/tests"
-  mkdir -p "$dir"
-  ln -s "$ROOT"/*.sh "$T/copy"
-  ln -s "$ROOT"/tests/* "$dir"
-  rm "${dir:?}/run.sh"
-  { sed '/^echo "bash /,$d' "$ROOT/tests/run.sh"; echo "$1"; sed -n '/^echo "bash /,$p' "$ROOT/tests/run.sh"; } > "$dir/run.sh"
-  echo "$dir/run.sh"
+  # The copy uses the scripts of this repository, so it can still stop its loops when the directory of this run is gone.
+  {
+    sed '/^echo "bash /,$d' "$ROOT/tests/run.sh"
+    printf 'ROOT=%q\n%s\n' "$ROOT" "$1"
+    sed -n '/^echo "bash /,$p' "$ROOT/tests/run.sh"
+  } > "$T/copy.sh"
+  echo "$T/copy.sh"
 }
 test_suite_fails_if_a_loop_outlives_it() {
-  local suite reader alive=yes
+  local suite
   suite="$(suite_with 'test_copy() {
     # Like a person who reads a file of the test in another terminal.
-    perl -e "setpgrp; exec @ARGV" sh -c "sleep 30; :" "$T/reader" & echo "$!" > "$LOOP_PID.reader"
+    perl -e "setpgrp; exec @ARGV" sh -c "sleep 60; :" "$T/reader" & echo "$!" > "$LOOP_PID.reader"
     "$BASH" "$ROOT/dispatch.sh" "$T/config.sh" run &
     eventually test -s "$T/d/dispatch.pid"; cp "$T/d/dispatch.pid" "$LOOP_PID"
   }')"
+  trap '[ ! -s "$T/pid.reader" ] || kill -- "-$(cat "$T/pid.reader")"' EXIT
   ! LOOP_PID="$T/pid" TMPDIR="$T" "$BASH" "$suite" '^test_copy$' > "$T/out" 2>&1 || fail "the suite passed"
-  reader="$(cat "$T/pid.reader")"
-  ! gone "$reader" || alive=no
-  "$ROOT/kill-tree.sh" "$reader"
   has "$T/out" "ok   test_copy"
   has "$T/out" "FAIL processes outlived the tests:"
   grep "^ *$(cat "$T/pid") .*/test_copy/config.sh run$" "$T/out" > /dev/null || fail "the loop is not reported"
   gone "$(cat "$T/pid")" || fail "the loop still runs"
-  grep "^ *$reader .*/test_copy/reader$" "$T/out" > /dev/null || fail "the process in another group is not reported"
-  eq "$alive" yes
+  grep "^ *$(cat "$T/pid.reader") .*/test_copy/reader$" "$T/out" > /dev/null || fail "the process in another group is not reported"
+  ! gone "$(cat "$T/pid.reader")" || fail "the process in another group was stopped"
 }
 test_loop_of_a_failed_test_is_stopped() {
   local suite
@@ -3259,7 +3257,6 @@ test_unset_variable_fails_the_suite() { # the EXIT traps must not hide it
   suite="$(suite_with 'test_copy() { local loop; start_loop; true; echo "$not_set"; }')"
   ! TMPDIR="$T" "$BASH" "$suite" '^test_copy$' > "$T/out" 2>&1 || fail "the suite passed"
   has "$T/out" "FAIL test_copy"
-  rm -r "${T:?}/copy"
   # In the shell that runs the tests, instead of the check of the requests.
   suite="$(suite_with 'test_copy() { :; }; node() { echo "$not_set"; }')"
   ! TMPDIR="$T" "$BASH" "$suite" '^test_copy$' > "$T/out" 2>&1 || fail "the suite passed after an error of its own"
@@ -3276,9 +3273,13 @@ test_loop_of_an_interrupted_suite_is_stopped() {
   # The signal goes to the whole process group, as from Ctrl-C, or only to the process that runs the tests.
   for signal in "INT -" "TERM -" "TERM "; do
     STARTED="$T/started" TMPDIR="$T" perl -e 'setpgrp; $SIG{INT} = "DEFAULT"; exec @ARGV' "$BASH" "$suite" '^test_copy' > "$T/out" 2>&1 & pid="$!"
+    # A signal to this run does not reach that group.
+    # shellcheck disable=SC2064
+    trap "kill -- -$pid; wait $pid" EXIT
     eventually test -e "$T/started"
     kill "-${signal% *}" -- "${signal#* }$pid"
     ! wait "$pid" || fail "the suite passed after $signal"
+    trap - EXIT
     eq "$signal: $(ps -axww -o pgid=,stat=,command= | awk -v group="$pid" '$1 == group && $2 !~ /^Z/')" "$signal: "
     [ ! -e "$T/started.next" ] || fail "the suite went on after $signal"
     eq "$(find "$T" -maxdepth 1 -name 'dispatch-tests.*')" ""
