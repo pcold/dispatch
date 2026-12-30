@@ -43,7 +43,11 @@ END
 }
 config() { printf '%s\n' "$@" >> "$T/config.sh"; }
 dispatch() { "$BASH" "$ROOT/dispatch.sh" "$T/config.sh" "$@"; }
-start_loop() { "$BASH" "$ROOT/dispatch.sh" "$T/config.sh" run & loop="$!"; }
+start_loop() { # [config]; the only way for a test to start a loop, because the trap stops it however the test ends
+  "$BASH" "$ROOT/dispatch.sh" "${1:-$T/config.sh}" run & loop="$!"
+  # shellcheck disable=SC2064
+  trap "'$ROOT/kill-tree.sh' $loop" EXIT
+}
 clock() { echo "$1" > "$STUB/clock"; }
 branches() { git -C "$T/repo" for-each-ref --format='%(refname:short)' "refs/heads/dispatch/*"; }
 worktrees() { git -C "$T/repo" worktree list | tail -n +2 | wc -l | tr -d ' '; }
@@ -54,7 +58,12 @@ gone() { # <pid>
   case "$(ps -o stat= -p "$1")" in '' | Z*) return 0 ;; esac
   return 1
 }
-stop_loop() { kill "$loop"; wait "$loop"; }
+stop_loop() {
+  local code
+  kill "$loop"; wait "$loop"; code="$?"
+  trap - EXIT # another process can get this pid now
+  return "$code"
+}
 queue() { # <number...>
   local n
   for n in "$@"; do echo "Fix: the Thing #$n" > "$T/d/tickets/ABC-$n.md"; echo "$n" >> "$T/d/queue.txt"; done
@@ -1402,7 +1411,7 @@ test_own_config_starts_a_ticket_once_its_blocker_is_merged() {
   printf 'Fix: one\n' > "$home/tickets/SCA-1.md"
   printf 'Fix: two\n\nBlocked by: SCA-1\n' > "$home/tickets/SCA-2.md"
   printf '%s\n' SCA-2 SCA-1 > "$home/queue.txt"
-  "$BASH" "$ROOT/dispatch.sh" "$T/repo/self/config.sh" run & loop="$!"
+  start_loop "$T/repo/self/config.sh"
   eventually started 1
   eventually test -f "$STUB/calls/SCA-1/stdin"
   has "$STUB/calls/SCA-1/stdin" "on branch disp/sca-1-fix-one,"
@@ -3203,21 +3212,116 @@ test_lost_answer_of_linear_does_not_file_twice() {
   filed naming docs
   eq "$(cat "$T/d/queue.txt")" ABC-101
 }
+suite_with() { # <tests>; prints the path of a copy of this suite with these tests, for a filter that selects only them
+  # The copy uses the scripts of this repository, so it can still stop its loops when the directory of this run is gone.
+  {
+    sed '/^echo "bash /,$d' "$ROOT/tests/run.sh"
+    printf 'ROOT=%q\n%s\n' "$ROOT" "$1"
+    sed -n '/^echo "bash /,$p' "$ROOT/tests/run.sh"
+  } > "$T/copy.sh"
+  echo "$T/copy.sh"
+}
+test_suite_fails_if_a_loop_outlives_it() {
+  local suite
+  suite="$(suite_with 'test_copy() {
+    # Like a person who reads a file of the test in another terminal.
+    perl -e "setpgrp; exec @ARGV" sh -c "sleep 60; :" "$T/reader" & echo "$!" > "$LOOP_PID.reader"
+    "$BASH" "$ROOT/dispatch.sh" "$T/config.sh" run &
+    eventually test -s "$T/d/dispatch.pid"; cp "$T/d/dispatch.pid" "$LOOP_PID"
+  }')"
+  trap '[ ! -s "$T/pid.reader" ] || kill -- "-$(cat "$T/pid.reader")"' EXIT
+  ! LOOP_PID="$T/pid" TMPDIR="$T" "$BASH" "$suite" '^test_copy$' > "$T/out" 2>&1 || fail "the suite passed"
+  has "$T/out" "ok   test_copy"
+  has "$T/out" "FAIL processes outlived the tests:"
+  grep "^ *$(cat "$T/pid") .*/test_copy/config.sh run$" "$T/out" > /dev/null || fail "the loop is not reported"
+  gone "$(cat "$T/pid")" || fail "the loop still runs"
+  grep "^ *$(cat "$T/pid.reader") .*/test_copy/reader$" "$T/out" > /dev/null || fail "the process in another group is not reported"
+  ! gone "$(cat "$T/pid.reader")" || fail "the process in another group was stopped"
+}
+test_loop_of_a_failed_test_is_stopped() {
+  local suite
+  suite="$(suite_with 'test_copy() {
+    local loop
+    queue 1; start_loop; eventually started 1
+    echo "$loop $(state 1 pid)" > "$LOOP_PID"
+    fail "on purpose"
+  }')"
+  ! LOOP_PID="$T/pid" TMPDIR="$T" "$BASH" "$suite" '^test_copy$' > "$T/out" 2>&1 || fail "the suite passed"
+  has "$T/out" "FAIL test_copy"
+  ! grep -F outlived "$T/out" || fail "the test left its loop to the check at the end"
+  gone "$(cut -d ' ' -f 1 "$T/pid")" || fail "the loop still runs"
+  gone "$(cut -d ' ' -f 2 "$T/pid")" || fail "the job of the loop still runs"
+}
+test_unset_variable_fails_the_suite() { # the EXIT traps must not hide it
+  local suite
+  suite="$(suite_with 'test_copy() { local loop; start_loop; true; echo "$not_set"; }')"
+  ! TMPDIR="$T" "$BASH" "$suite" '^test_copy$' > "$T/out" 2>&1 || fail "the suite passed"
+  has "$T/out" "FAIL test_copy"
+  # In the shell that runs the tests, instead of the check of the requests.
+  suite="$(suite_with 'test_copy() { :; }; node() { echo "$not_set"; }')"
+  ! TMPDIR="$T" "$BASH" "$suite" '^test_copy$' > "$T/out" 2>&1 || fail "the suite passed after an error of its own"
+  has "$T/out" "ok   test_copy"
+}
+test_loop_of_an_interrupted_suite_is_stopped() {
+  local suite signal pid
+  suite="$(suite_with 'test_copy() {
+    local loop
+    start_loop; eventually test -s "$T/d/dispatch.pid"; touch "$STARTED"
+    sleep 2
+  }
+  test_copy_2() { touch "$STARTED.next"; }')"
+  # The signal goes to the whole process group, as from Ctrl-C, or only to the process that runs the tests.
+  for signal in "INT -" "TERM -" "TERM "; do
+    STARTED="$T/started" TMPDIR="$T" perl -e 'setpgrp; $SIG{INT} = "DEFAULT"; exec @ARGV' "$BASH" "$suite" '^test_copy' > "$T/out" 2>&1 & pid="$!"
+    # A signal to this run does not reach that group.
+    # shellcheck disable=SC2064
+    trap "kill -- -$pid; wait $pid" EXIT
+    eventually test -e "$T/started"
+    kill "-${signal% *}" -- "${signal#* }$pid"
+    ! wait "$pid" || fail "the suite passed after $signal"
+    trap - EXIT
+    eq "$signal: $(ps -axww -o pgid=,stat=,command= | awk -v group="$pid" '$1 == group && $2 !~ /^Z/')" "$signal: "
+    [ ! -e "$T/started.next" ] || fail "the suite went on after $signal"
+    eq "$(find "$T" -maxdepth 1 -name 'dispatch-tests.*')" ""
+    rm "${T:?}/started"
+  done
+}
 
 echo "bash $BASH_VERSION"
 # npm writes node_modules/.package-lock.json at the end of an installation.
 [ "$ROOT/tests/node_modules/.package-lock.json" -nt "$ROOT/tests/package-lock.json" ] ||
   (cd "$ROOT/tests" && npm ci --ignore-scripts --no-audit --no-fund) || exit 1
-failed=0 requests="$(mktemp -d)"
+# Every path of a test is below SUITE, so a command line with SUITE in it belongs to this run.
+SUITE="$(mktemp -d "${TMPDIR:-/tmp}/dispatch-tests.XXXXXX")" && SUITE="$(cd "$SUITE" && pwd -P)" || exit 1
+survivors() { # <pid, process group and command line> of each process of this run that is still alive
+  ps -axww -o pid=,pgid=,command= | suite="$SUITE/" awk 'index($0, ENVIRON["suite"])'
+}
+clean_up() {
+  local pids
+  trap '' HUP INT TERM # a second Ctrl-C must not cut this short
+  # Only in the process group of this run. In another one it can be a person who reads a file of a test.
+  pids="$(survivors | awk -v group="$(ps -o pgid= -p "$$" | tr -d ' ')" '$2 == group { print $1 }')"
+  # shellcheck disable=SC2086
+  [ -z "$pids" ] || "$ROOT/kill-tree.sh" $pids
+  rm -rf "${SUITE:?}"
+}
+trap clean_up EXIT
+trap 'exit 1' HUP INT TERM
+failed=0 requests="$SUITE/requests"
+mkdir "$requests"
 for name in $(declare -F | awk '{ print $3 }' | grep '^test_' | grep -e "${1:-.}"); do
-  T="$(cd "$(mktemp -d)" && pwd -P)"
+  T="$SUITE/$name"
+  mkdir "$T"
   if (setup && "$name" && only_declared_transitions); then echo "ok   $name"; else echo "FAIL $name"; failed=1; fi
   # Let every remaining stub session exit before its directory is removed.
   for n in 1 2 3 4 5; do printf '0\n\n' > "$T/stub/release/ABC-$n"; done
-  sleep 0.5
+  for n in 1 2 3 4 5; do [ -n "$(survivors)" ] || break; sleep 0.1; done
   [ ! -d "$T/stub/requests" ] || mv "$T/stub/requests" "$requests/$name"
   rm -rf "${T:?}"
 done
+# A job can need a moment to end after its session.
+for n in 1 2 3 4 5 6 7 8 9 10; do [ -n "$(survivors)" ] || break; sleep 0.5; done
+left="$(survivors)"
+[ -z "$left" ] || { printf 'FAIL processes outlived the tests:\n%s\n' "$left"; failed=1; }
 node "$ROOT/tests/graphql.mjs" "$requests" || failed=1 # only once, because each start of node takes time
-rm -rf "${requests:?}"
 exit "$failed"
