@@ -6,6 +6,5 @@
   not a ticket status is marked as a step instead. The `test` check compares the two.
 - Set a ticket's status only with `set_status`.
 - Shell code must run under bash 3.2 and with both macOS and Linux tools.
-- This repository is public. Keep code, docs and commits generic, without project names, settings or secrets. The
-  exception is the configs in `self/` and `instances/` and the docs about them. They may name only public projects.
+- This repository is public. Keep code, docs and commits generic, without project names, settings or secrets.
 - Before you push, run the commands under [Tests](README.md#tests).

@@ -1,11 +1,8 @@
 # shellcheck shell=bash disable=SC2016,SC2034
-# Runs the tickets of this repository. The clone that contains this file is the engine and the source of the worktrees.
+# Runs the tickets of this repository. The clone in REPO_DIR is also the engine.
 LINEAR_TEAM="SCA"
 GH_REPO="pcold/dispatch"
-REPO_DIR="$(dirname "$CONFIG_DIR")"
-DISPATCH_HOME="$HOME/dispatch-self"
-WORKTREE_ROOT="$DISPATCH_HOME/worktrees"
-PROMPT_FILE="$CONFIG_DIR/prompt.md"
+PROMPT_FILE="$REPO_DIR/.dispatch/prompt.md"
 GATES='git ls-files -z "*.sh" "tests/stubs/*" | xargs -0 shellcheck && bash tests/run.sh'
 LOCAL_REVIEW=".github/workflows/claude-review.yml"
 

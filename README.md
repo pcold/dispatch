@@ -3,7 +3,8 @@
 Shared ticket dispatcher engine. It takes tickets from a queue file and runs each one as a headless
 Claude Code session in its own git worktree, up to a fixed number at a time.
 
-The engine contains no project settings. Each project has a config file and a prompt, usually in its own repository.
+The engine contains no project settings. Each project keeps its [config](#config) in its own repository, in
+`.dispatch/config.sh` on the default branch.
 
 ## Requirements
 
@@ -17,17 +18,22 @@ The engine contains no project settings. Each project has a config file and a pr
 ## Usage
 
 ```bash
-./dispatch.sh /path/to/config.sh install   # create the folders and the queue, then exit
-./dispatch.sh /path/to/config.sh run       # loop until stopped
-./dispatch.sh /path/to/config.sh once      # one pass, then exit
-./dispatch.sh /path/to/config.sh status    # loop, queue and ticket states
-./dispatch.sh /path/to/config.sh cleanup ABC-12
-./dispatch.sh /path/to/config.sh hold ABC-12      # do not start or resume it
-./dispatch.sh /path/to/config.sh release ABC-12   # end the hold
+./dispatch.sh /path/to/machine.sh install   # create the folders and the queue, then exit
+./dispatch.sh /path/to/machine.sh run       # loop until stopped
+./dispatch.sh /path/to/machine.sh once      # one pass, then exit
+./dispatch.sh /path/to/machine.sh status    # loop, queue and ticket states
+./dispatch.sh /path/to/machine.sh cleanup ABC-12
+./dispatch.sh /path/to/machine.sh hold ABC-12      # do not start or resume it
+./dispatch.sh /path/to/machine.sh release ABC-12   # end the hold
 ```
 
-`install` is optional, because `run` creates the same folders. It needs neither the prompt nor the clone, so use it to
-prepare a new machine. It changes nothing that exists.
+To set up a project on a machine:
+
+1. Commit `.dispatch/config.sh` to the default branch of the project. Start from [example/config.sh](example/config.sh).
+2. Clone the project.
+3. Write the [machine file](#machine-file) outside the repository. Start from [example/machine.sh](example/machine.sh).
+4. Run `install`. It creates the folders and an empty queue, and changes nothing that exists.
+5. If `PROMPT_FILE` is not in the repository, write the prompt.
 
 Only one dispatcher runs per `DISPATCH_HOME`. Stop it with `kill <loop pid>`, using the pid from `status`. Sessions
 keep running, and the next start collects their results. Restart it after you update the engine. To stop one
@@ -468,10 +474,10 @@ tracked files stop a review before it starts. The script cannot stop a session t
 
 ## Webhook
 
-Set `DISPATCH_WEBHOOK_URL` and `DISPATCH_WEBHOOK_SECRET`, in the config or in the environment of the dispatcher, to
-send events to a routine. The config has priority. The URL must start with `https://`. This needs `curl` and the perl
-module `Digest::SHA`. The engine never logs the two values or passes them on to sessions, `gh`, `NOTIFY_CMD` or
-`FINDINGS_GATE`.
+Set `DISPATCH_WEBHOOK_URL` and `DISPATCH_WEBHOOK_SECRET`, in the [machine file](#machine-file) or in the environment of
+the dispatcher, to send events to a routine. The machine file has priority. The URL must start with `https://`. This needs
+`curl` and the perl module `Digest::SHA`. The engine never logs the two values or passes them on to sessions, `gh`,
+`NOTIFY_CMD` or `FINDINGS_GATE`.
 
 | Event | When |
 | --- | --- |
@@ -584,19 +590,22 @@ the session say which one it was: `base`, `labels`, `comments`, `ready`, `approv
 
 ## Config
 
-The config is a bash file that the engine sources, so only use one you trust. Except for the [Linear API
-key](#linear-api-key) and the [webhook](#webhook), settings come only from this file, not from the environment.
-`$CONFIG_DIR` is the directory that contains it. Paths must be absolute. Start from
-[example/config.sh](example/config.sh).
+The config of a project is `.dispatch/config.sh` on the default branch of its repository. The engine reads it from
+`origin`, not from the files that are checked out in `REPO_DIR`. A change therefore needs a pull request in the project,
+and applies after the loop is stopped and started again. If `origin` does not answer at the start, the engine says so and
+uses the config of its last fetch. `status`, `cleanup`, `hold` and `release` always do that.
+
+The engine runs the file as bash code, so only use a project whose default branch you trust. Never put a secret into it.
+Settings do not come from the environment, except for the [Linear API key](#linear-api-key) and the [webhook](#webhook).
+
+The engine refuses to start if the config sets a variable that is not in this table, such as a misspelled key. Paths must
+be absolute, and can use `$HOME`, `$REPO_DIR` and `$DISPATCH_HOME`.
 
 | Key | Required or default | Meaning |
 | --- | --- | --- |
 | `LINEAR_TEAM` | required | Linear team key, the part of a ticket ID before the dash. |
 | `GH_REPO` | required | GitHub repository, as `owner/name`. |
-| `REPO_DIR` | required | Local clone that the worktrees are created from. |
-| `DISPATCH_HOME` | required | Directory for the queue, tickets, state and logs. Keep it out of git. |
-| `WORKTREE_ROOT` | required | Directory for the ticket worktrees. |
-| `PROMPT_FILE` | required | Prompt template. |
+| `PROMPT_FILE` | required | Prompt template on the machine. Unlike the config, a prompt in the repository is read from the files that are checked out in `REPO_DIR`, so pull there after it changes. |
 | `GATES` | required | Command that must pass before a push. The engine puts it in the prompt and does not run it. |
 | `BASE_BRANCH` | `main` | Branch on `origin` that new ticket branches start from. |
 | `BRANCH_PREFIX` | `dispatch` | First part of ticket branch names. |
@@ -628,8 +637,7 @@ key](#linear-api-key) and the [webhook](#webhook), settings come only from this 
 | `PULL_OWNER` | unset | Name that the `Owner:` line of these issues must have. |
 | `TICKET_TEMPLATE` | title, blank line, description | Text of the ticket file for such an issue. It must contain `@@TITLE@@` and `@@DESCRIPTION@@`, and can use `@@TICKET@@`. Start it with the title, because the first line names the branch. |
 | `FINDINGS_GATE` | unset | Executable with more rules for review findings. See [Ready check](#ready-check). |
-| `LOCAL_REVIEW` | unset | Path of the project's review workflow in the repository, to run its review before each push. See [Local review](#local-review). |
-| `DISPATCH_WEBHOOK_URL`, `DISPATCH_WEBHOOK_SECRET` | unset | Where to send events, and the key that signs them. See [Webhook](#webhook). |
+| `LOCAL_REVIEW` | required | Path of the project's review workflow in the repository, to run its review before each push. `""` turns it off. See [Local review](#local-review). |
 | `NOTIFY_CMD` | unset | Executable to run when a ticket becomes `stuck` or `parked`. |
 
 The prompt template can use `@@TICKET@@`, `@@BRANCH@@`, `@@WORKTREE@@`, `@@GH_REPO@@`, `@@BASE_BRANCH@@`
@@ -639,6 +647,18 @@ and `@@GATES@@`. The engine adds the ticket text and the `DISPATCH_RESULT` instr
 Sessions run builds under the lock with `"$DISPATCH_ENGINE/build-lock.sh" <command>`. Without `BUILD_LOCK`
 the command runs directly. The lock is `flock(2)`, so it also works with `flock <file>` on Linux. When the
 session's job ends for any reason, `build-lock.sh` stops the command and releases the lock.
+
+### Machine file
+
+The file that you pass to `dispatch.sh` has only what differs between machines. The engine refuses it if it sets any
+other key, so it cannot override the config of the project. The project cannot set these keys either.
+
+| Key | Required or default | Meaning |
+| --- | --- | --- |
+| `REPO_DIR` | required | Local clone that the worktrees are created from. |
+| `DISPATCH_HOME` | required | Directory for the queue, tickets, state and logs. Keep it out of git. |
+| `WORKTREE_ROOT` | required | Directory for the ticket worktrees. |
+| `DISPATCH_WEBHOOK_URL`, `DISPATCH_WEBHOOK_SECRET` | unset | Where to send events, and the key that signs them. See [Webhook](#webhook). |
 
 ### Shared job limit
 
@@ -692,8 +712,8 @@ To let the engine ask Linear about blockers, [pull ready issues](#pull-ready-iss
 Progress and file [tickets for rules](#rules-against-recurring-findings), set `LINEAR_API_KEY` in the environment of the
 dispatcher to a personal API key. For blockers, a read-only key is enough. If you use one, set `RULE_AFTER_DEFECTS` and
 `RULE_AFTER_NITS` to `0`, and do not set `PULL_LABEL`. `LINEAR_API_KEY` comes only from the environment, and a config
-file that sets it is refused. The engine then also needs `curl`. It does not log the key or pass it on to the sessions,
-`gh`, `NOTIFY_CMD` or `FINDINGS_GATE`. Without the key, or if Linear does not answer, only a merged pull request finishes
+or machine file that sets it is refused. The engine then also needs `curl`. It does not log the key or pass it on to the
+sessions, `gh`, `NOTIFY_CMD` or `FINDINGS_GATE`. Without the key, or if Linear does not answer, only a merged pull request finishes
 a blocker, and the engine files no tickets. With `PULL_LABEL`, `run` and `once` do not start without the key.
 
 When the engine starts a new session for a ticket, it moves the Linear issue to the first state of the type "started" in
@@ -725,7 +745,7 @@ resumes a session, so it does not try a failed move again then. Without the key,
 ## Tests
 
 ```bash
-shellcheck ./*.sh example/*.sh self/*.sh instances/*/*/*.sh tests/run.sh tests/stubs/*
+shellcheck ./*.sh example/*.sh .dispatch/*.sh tests/run.sh tests/stubs/*
 bash tests/run.sh
 ```
 
@@ -742,39 +762,26 @@ A test starts a loop only with `start_loop`, which stops the loop and all its de
 interrupted. The run fails if a process with the temporary directory of the run in its command line is still alive after
 the last test. It lists these processes and stops those in its own process group.
 
-The tests also load every committed `config.sh`. They fail if one sets a key that the engine does not know, or does not
-set `LOCAL_REVIEW`. To turn the local review off, set it to `""`.
+The tests load `.dispatch/config.sh` and the examples with the engine, which refuses unknown keys and a config without
+`LOCAL_REVIEW`.
 
 ## Tickets of this repository
 
-The engine also runs the tickets of its own repository, with [self/config.sh](self/config.sh) and
-[self/prompt.md](self/prompt.md):
+The engine also runs the tickets of its own repository, with [.dispatch/config.sh](.dispatch/config.sh) and
+[.dispatch/prompt.md](.dispatch/prompt.md). Run it from a clone that is only used for this, which is both the engine and
+`REPO_DIR` in the machine file:
 
 ```bash
-./dispatch.sh self/config.sh run
+./dispatch.sh /path/to/machine.sh run
 ```
 
-Run it from a clone that is only used for this. That clone is both the engine and `REPO_DIR`, and the queue is in
-`~/dispatch-self`. The gate needs `shellcheck`, the [local review](#local-review) needs Node.js, and the engine installs
-the skill of the default [mode](#mode) if it is missing. To update the engine, stop the loop, pull and start it again.
+The gate needs `shellcheck`, the [local review](#local-review) needs Node.js, and the engine installs the skill of the
+default [mode](#mode) if it is missing. To update the engine, stop the loop, pull and start it again.
 
 There is no list of tickets in the repository. A ticket that changes the same files as an earlier one, which is most
 often `dispatch.sh`, gets a `Blocked by:` line that names it. It then starts once the earlier one is merged, and other
 tickets can run at the same time. The loop reads the queue and the ticket files again in every pass, so a new ticket or
 another order needs no restart.
-
-## Tickets of the framework repositories
-
-The configs for [pcold/actions](https://github.com/pcold/actions) and
-[pcold/gradle-conventions](https://github.com/pcold/gradle-conventions) are in [instances/framework](instances/framework).
-The machine keeps only the folders, the clones and the prompts. To set up `actions` on a new machine:
-
-1. Run `./dispatch.sh instances/framework/actions/config.sh install`.
-2. Clone the repository to the `REPO_DIR` of the config.
-3. Write the prompt to `~/framework-dispatch/actions/prompt.md`. It is not in this repository.
-4. Run `./dispatch.sh instances/framework/actions/config.sh run`.
-
-Change a setting only with a pull request. To apply it, stop the loop, pull and start it again.
 
 ## Automated review
 

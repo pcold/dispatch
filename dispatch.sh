@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dispatch.sh <config> install|run|once|status|cleanup|hold|release <ticket>
+# dispatch.sh <machine file> install|run|once|status|cleanup|hold|release <ticket>
 # Runs queued tickets as headless Claude sessions, one git worktree each. See README.md.
 # Must work under macOS bash 3.2 and with BSD tools.
 set -u
@@ -11,38 +11,67 @@ ENGINE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 die() { echo "dispatch: $*" >&2; exit 1; }
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$DISPATCH_HOME/dispatch.log"; }
 
-load_config() { # <file>
-  local key linear_key="${LINEAR_API_KEY:-}"
-  # Clear the keys first so that only the config file can set them.
-  unset LINEAR_TEAM GH_REPO REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE GATES \
-    BASE_BRANCH BRANCH_PREFIX MAX_JOBS MODEL MODE PERMISSION_MODE BUILD_LOCK LOOP_SLEEP \
-    STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT MAX_TURNS MAX_RESUMES NOTIFY_CMD LINEAR_API_KEY \
-    REVIEW_CHECKS FINDINGS_GATE FINDING_LABELS DEFER_NITS LOCAL_REVIEW RULE_AFTER_DEFECTS RULE_AFTER_NITS \
-    SLOT_DIR MACHINE_MAX_JOBS REVIEW_CAP CI_CAP REVIEW_CONTRACT HIGH_RISK_PATHS AUTO_COMPACT_WINDOW \
-    PULL_LABEL PULL_STATE PULL_OWNER TICKET_TEMPLATE
-  [ -f "$1" ] || die "config file not found: $1"
-  CONFIG_DIR="$(cd "$(dirname "$1")" && pwd)"
-  # shellcheck source=/dev/null
-  . "$CONFIG_DIR/$(basename "$1")" || die "could not load config: $1"
+# A project sets these in .dispatch/config.sh on its default branch, and the machine file sets the others. No key is in
+# both lists, so a machine file cannot override what a project sets.
+PROJECT_KEYS="LINEAR_TEAM GH_REPO PROMPT_FILE GATES LOCAL_REVIEW BASE_BRANCH BRANCH_PREFIX MAX_JOBS MODEL MODE
+  PERMISSION_MODE BUILD_LOCK LOOP_SLEEP STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT MAX_TURNS MAX_RESUMES NOTIFY_CMD
+  REVIEW_CHECKS FINDINGS_GATE FINDING_LABELS DEFER_NITS RULE_AFTER_DEFECTS RULE_AFTER_NITS SLOT_DIR MACHINE_MAX_JOBS
+  REVIEW_CAP CI_CAP REVIEW_CONTRACT HIGH_RISK_PATHS AUTO_COMPACT_WINDOW PULL_LABEL PULL_STATE PULL_OWNER TICKET_TEMPLATE"
+MACHINE_KEYS="REPO_DIR DISPATCH_HOME WORKTREE_ROOT DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET"
+
+machine_values() { local key; for key in $MACHINE_KEYS; do printf '%s=%q\n' "$key" "${!key-}"; done; }
+load_keys() { # <file name for messages> <its text> <keys that it can set>
+  local key before=""
+  : # bash sets PIPESTATUS only after a first command
+  before="$(compgen -v)"
+  eval "$2" || die "could not load config: $1"
+  [ -z "${LINEAR_API_KEY+x}" ] || die "config: LINEAR_API_KEY must come from the environment"
+  for key in $(compgen -v | grep -vxF -e "$before"); do
+    case " ${3//[[:space:]]/ } " in *" $key "*) ;; *) die "config: $1 cannot set $key" ;; esac
+  done
+}
+load_config() { # <machine file> <command>
+  local key text values linear_key="${LINEAR_API_KEY:-}" file=.dispatch/config.sh
+  # Clear the keys first so that only the two files can set them.
+  # shellcheck disable=SC2086
+  unset $PROJECT_KEYS REPO_DIR DISPATCH_HOME WORKTREE_ROOT LINEAR_API_KEY
+  [ -f "$1" ] || die "machine file not found: $1"
+  load_keys "$1" "$(cat "$1")" "$MACHINE_KEYS"
+  # These two can come from this file or the environment. No other command, such as a git hook, may inherit them, and no
+  # message may contain them.
+  : "${DISPATCH_WEBHOOK_URL:=}" "${DISPATCH_WEBHOOK_SECRET:=}"
+  export -n DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET
+  for key in REPO_DIR DISPATCH_HOME WORKTREE_ROOT; do
+    [ -n "${!key:-}" ] || die "config: $key is required in $1"
+    [[ "${!key}" = /* ]] || die "config: $key must be an absolute path"
+  done
+  git -C "$REPO_DIR" rev-parse --git-dir > /dev/null 2>&1 || die "config: REPO_DIR is not a git repository"
+  case "$2" in install | run | once)
+    { git -C "$REPO_DIR" fetch -q origin && git -C "$REPO_DIR" remote set-head origin --auto > /dev/null; } ||
+      echo "dispatch: could not update $REPO_DIR, so this uses $file as of its last fetch" >&2 ;;
+  esac
+  text="$(git -C "$REPO_DIR" show "refs/remotes/origin/HEAD:$file" 2> /dev/null)" ||
+    die "config: no $file on the default branch of origin in $REPO_DIR. If it is there now, run install"
+  values="$(machine_values)"
+  load_keys "$file" "$text" "$PROJECT_KEYS"
+  [ "$(machine_values)" = "$values" ] || die "config: $file cannot set a key of the machine file: $MACHINE_KEYS"
   # Without this, bash 3.2 expands the braces of a quoted "$(jq '{q: "f {a, b}"}')", and passes on several broken arguments.
   set +B
-  [ -z "${LINEAR_API_KEY+x}" ] || die "config: LINEAR_API_KEY must come from the environment"
   # Only the engine uses this key. Its sessions and the other commands that it starts must not inherit it.
   LINEAR_API_KEY="$linear_key"
   export -n LINEAR_API_KEY
-  # The same goes for these two, which can come from the config or the environment. No message may contain them.
-  : "${DISPATCH_WEBHOOK_URL:=}" "${DISPATCH_WEBHOOK_SECRET:=}"
-  export -n DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET
 
-  for key in LINEAR_TEAM GH_REPO REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE GATES; do
+  for key in LINEAR_TEAM GH_REPO PROMPT_FILE GATES; do
     [ -n "${!key:-}" ] || die "config: $key is required"
   done
+  # An unset key once meant that nobody saw that a project had no local review.
+  [ -n "${LOCAL_REVIEW+x}" ] || die 'config: LOCAL_REVIEW is required. Set it to "" to turn the local review off'
   : "${BASE_BRANCH:=main}" "${BRANCH_PREFIX:=dispatch}" "${MAX_JOBS:=1}" "${MODEL:=opus}"
   : "${PERMISSION_MODE:=bypassPermissions}" "${BUILD_LOCK:=}" "${LOOP_SLEEP:=30}"
   : "${STALL_TIMEOUT:=1800}" "${MAX_RESUMES:=2}" "${NOTIFY_CMD:=}"
   : "${JOB_BUDGET:=3600}" "${PROGRESS_TIMEOUT:=2400}" "${MAX_TURNS:=}"
   : "${SLOT_DIR:=}"
-  : "${REVIEW_CHECKS:=}" "${FINDINGS_GATE:=}" "${DEFER_NITS:=}" "${LOCAL_REVIEW:=}" "${FINDING_LABELS:=DEFECT
+  : "${REVIEW_CHECKS:=}" "${FINDINGS_GATE:=}" "${DEFER_NITS:=}" "${FINDING_LABELS:=DEFECT
 NEEDS JUSTIFICATION}"
   : "${REVIEW_CAP:=3}" "${CI_CAP:=10}" "${REVIEW_CONTRACT:=.github/review-contract.md}"
   # The default of the shared review in pcold/actions. Without a colon, because an empty value means that no diff is high-risk.
@@ -57,7 +86,7 @@ NEEDS JUSTIFICATION}"
   [[ "$AUTO_COMPACT_WINDOW" =~ ^([1-9][0-9]{5}|1000000)$ ]] ||
     die "config: AUTO_COMPACT_WINDOW must be a number of tokens from 100000 to 1000000"
   [[ "$MODE" =~ ^(/[^[:space:]]+)?$ ]] || die "config: MODE must be one slash command without arguments, or empty"
-  for key in REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE BUILD_LOCK NOTIFY_CMD FINDINGS_GATE SLOT_DIR; do
+  for key in PROMPT_FILE BUILD_LOCK NOTIFY_CMD FINDINGS_GATE SLOT_DIR; do
     case "${!key}" in /* | '') ;; *) die "config: $key must be an absolute path" ;; esac
   done
   for key in MAX_JOBS LOOP_SLEEP STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT REVIEW_CAP CI_CAP ${MAX_TURNS:+MAX_TURNS} \
@@ -74,6 +103,8 @@ NEEDS JUSTIFICATION}"
   [[ "$TICKET_TEMPLATE" = *@@TITLE@@* && "$TICKET_TEMPLATE" = *@@DESCRIPTION@@* ]] ||
     die "config: TICKET_TEMPLATE must contain @@TITLE@@ and @@DESCRIPTION@@"
   [ -z "$FINDINGS_GATE" ] || [ -x "$FINDINGS_GATE" ] || die "config: FINDINGS_GATE is not executable"
+  # A prompt in DISPATCH_HOME can only be written after install.
+  [ "$2" = install ] || [ -r "$PROMPT_FILE" ] || die "config: cannot read PROMPT_FILE $PROMPT_FILE"
 
   QUEUE="$DISPATCH_HOME/queue.txt"
   TICKETS="$DISPATCH_HOME/tickets"
@@ -82,10 +113,6 @@ NEEDS JUSTIFICATION}"
   EVENTS="$DISPATCH_HOME/events"
   RULES="$DISPATCH_HOME/rules"
   PIDFILE="$DISPATCH_HOME/dispatch.pid"
-}
-check_files() { # not in load_config, because install runs before these exist
-  [ -r "$PROMPT_FILE" ] || die "config: cannot read PROMPT_FILE $PROMPT_FILE"
-  git -C "$REPO_DIR" rev-parse --git-dir > /dev/null 2>&1 || die "config: REPO_DIR is not a git repository"
 }
 
 # Every status change the engine makes, as "from to". docs/workflow.md draws the same ones, and
@@ -1686,10 +1713,9 @@ set_hold() { # <hold|release> <ticket>
   log "$t: $1"
 }
 
-usage="usage: dispatch.sh <config> install|run|once|status|cleanup|hold|release <ticket>"
+usage="usage: dispatch.sh <machine file> install|run|once|status|cleanup|hold|release <ticket>"
 [ "$#" -ge 2 ] || die "$usage"
-load_config "$1"
-[ "$2" = install ] || check_files
+load_config "$1" "$2"
 case "$2" in
   install)
     create_folders

@@ -27,27 +27,51 @@ setup() {
   printf '#!/bin/sh\necho "$@" >> "%s/notified"\n' "$T" > "$T/notify"
   chmod +x "$T/notify"
   git init -q --bare "$T/origin.git"
+  git -C "$T/origin.git" symbolic-ref HEAD refs/heads/main
   git clone -q "$T/origin.git" "$T/repo" 2>/dev/null
   git -C "$T/repo" checkout -q -b main
-  git -C "$T/repo" commit -q --allow-empty -m base
-  git -C "$T/repo" push -q origin main
   echo 'Do @@TICKET@@ on @@BRANCH@@. Gate: @@GATES@@' > "$T/prompt.md"
   cat > "$T/config.sh" << END
 LINEAR_TEAM=ABC
 GH_REPO=example-owner/example-repo
-REPO_DIR="$T/repo"
-DISPATCH_HOME="$T/d"
-WORKTREE_ROOT="$T/wt"
-PROMPT_FILE="\$CONFIG_DIR/prompt.md"
+PROMPT_FILE="$T/prompt.md"
+LOCAL_REVIEW=
 GATES='make a && make "b|c" \\1'
 LOOP_SLEEP=1
 NOTIFY_CMD="$T/notify"
 END
+  cat > "$T/machine.sh" << END
+REPO_DIR="$T/repo"
+DISPATCH_HOME="$T/d"
+WORKTREE_ROOT="$T/wt"
+END
+  mkdir "$T/repo/.dispatch"
+  cp "$T/config.sh" "$T/repo/.dispatch/config.sh"; cp "$T/config.sh" "$T/published.sh"
+  git -C "$T/repo" add .dispatch; git -C "$T/repo" commit -q -m base
+  git -C "$T/repo" push -q origin main
+  git -C "$T/repo" remote set-head origin main # as in a clone of a repository that has commits
 }
-config() { printf '%s\n' "$@" >> "$T/config.sh"; }
-dispatch() { "$BASH" "$ROOT/dispatch.sh" "$T/config.sh" "$@"; }
-start_loop() { # [config]; the only way for a test to start a loop, because the trap stops it however the test ends
-  "$BASH" "$ROOT/dispatch.sh" "${1:-$T/config.sh}" run & loop="$!"
+config() { # <line...>; adds each one to the file that can set its key
+  local line
+  for line in "$@"; do
+    case "$line" in
+      REPO_DIR=* | DISPATCH_HOME=* | WORKTREE_ROOT=* | DISPATCH_WEBHOOK_*) printf '%s\n' "$line" >> "$T/machine.sh" ;;
+      *) printf '%s\n' "$line" >> "$T/config.sh" ;;
+    esac
+  done
+}
+publish_config() { # commits config.sh to main of the origin as .dispatch/config.sh, if it has changed
+  ! cmp -s "$T/config.sh" "$T/published.sh" || return 0
+  {
+    printf 'commit refs/heads/main\ncommitter t <t@example.com> now\ndata 6\nconfig\nfrom refs/heads/main^0\n'
+    printf 'M 100644 inline .dispatch/config.sh\ndata %s\n' "$(wc -c < "$T/config.sh" | tr -d ' ')"
+    cat "$T/config.sh"
+  } | git -C "$T/origin.git" fast-import --quiet --date-format=now && cp -f "$T/config.sh" "$T/published.sh"
+}
+dispatch() { publish_config; "$BASH" "$ROOT/dispatch.sh" "$T/machine.sh" "$@"; }
+start_loop() { # the only way for a test to start a loop, because the trap stops it however the test ends
+  publish_config
+  "$BASH" "$ROOT/dispatch.sh" "$T/machine.sh" run & loop="$!"
   # shellcheck disable=SC2064
   trap "'$ROOT/kill-tree.sh' $loop" EXIT
 }
@@ -194,7 +218,7 @@ test_undeclared_transition_is_logged() {
   cp "$ROOT"/*.sh "$T/engine/"
   sed '/^queued stuck$/d' "$ROOT/dispatch.sh" > "$T/engine/dispatch.sh"
   echo 1 >> "$T/d/queue.txt"
-  "$BASH" "$T/engine/dispatch.sh" "$T/config.sh" once
+  "$BASH" "$T/engine/dispatch.sh" "$T/machine.sh" once
   eq "$(state 1 status)" stuck
   has "$T/d/dispatch.log" "ABC-1: undeclared transition: queued stuck"
   rm "$T/d/dispatch.log" # the runner fails a test that leaves this message
@@ -260,11 +284,11 @@ test_max_jobs() {
   finish 1; dispatch once; eventually started 3
   eq "$(state 1 status) $(state 2 status) $(state 3 status)" "done running running"
 }
-dispatch2() { "$BASH" "$ROOT/dispatch.sh" "$T/config2.sh" "$@"; }
+dispatch2() { "$BASH" "$ROOT/dispatch.sh" "$T/machine2.sh" "$@"; }
 two_instances() { # <slots> <number...>; "dispatch" and "dispatch2" share the slots, and the second one gets these tickets
   local n
   config MAX_JOBS=3 "SLOT_DIR='$T/slots'" "MACHINE_MAX_JOBS=$1"
-  sed -e "s|$T/d\"|$T/d2\"|" -e "s|$T/wt|$T/wt2|" "$T/config.sh" > "$T/config2.sh"
+  sed -e "s|$T/d\"|$T/d2\"|" -e "s|$T/wt|$T/wt2|" "$T/machine.sh" > "$T/machine2.sh"
   mkdir -p "$T/d2/tickets"
   for n in "${@:2}"; do echo "Fix: the Thing #$n" > "$T/d2/tickets/ABC-$n.md"; echo "$n" >> "$T/d2/queue.txt"; done
 }
@@ -348,6 +372,8 @@ test_max_jobs_applies_below_the_slots() {
   queue 1 2
   dispatch once; dispatch once; eventually started 1
   eq "$(cat "$T/d/queue.txt")" 2
+  # The limit of the project is lower only for the first instance.
+  config MAX_JOBS=3; publish_config
   dispatch2 once; eventually started 3
 }
 test_daemon_does_not_keep_the_slot() {
@@ -492,7 +518,7 @@ test_missing_mode_stops_the_engine() {
   printf '%s\n' usage poteto-mode-2 my-poteto-mode poteto-mode:other > "$STUB/commands"
   for command in run once; do
     # With a time limit, because a loop that starts would never end.
-    ! perl -e 'alarm 10; exec @ARGV' "$BASH" "$ROOT/dispatch.sh" "$T/config.sh" "$command" 2> "$T/err" ||
+    ! perl -e 'alarm 10; exec @ARGV' "$BASH" "$ROOT/dispatch.sh" "$T/machine.sh" "$command" 2> "$T/err" ||
       fail "$command started without the skill"
     has "$T/err" "claude has no skill for MODE /poteto-mode in $T/repo"
   done
@@ -674,83 +700,125 @@ test_jobs_survive_a_loop_restart() {
   eq "$(state 1 status)" "done"
   stop_loop
 }
-test_config_is_validated() {
+test_config_is_validated() { # with install, because status does not fetch a changed config
   local key value
-  for key in LINEAR_TEAM GH_REPO REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE GATES; do
-    grep -v "^$key=" "$T/config.sh" > "$T/partial.sh"
-    ! env "$key=/ambient" "$BASH" "$ROOT/dispatch.sh" "$T/partial.sh" status 2> "$T/err" || fail "$key not required"
+  cp "$T/config.sh" "$T/whole.sh"; cp "$T/machine.sh" "$T/whole-machine.sh"
+  for key in LINEAR_TEAM GH_REPO REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE GATES LOCAL_REVIEW; do
+    grep -v "^$key=" "$T/whole.sh" > "$T/config.sh"; grep -v "^$key=" "$T/whole-machine.sh" > "$T/machine.sh"
+    ! (export "$key=/ambient"; dispatch once) 2> "$T/err" || fail "$key not required"
     has "$T/err" "$key is required"
   done
+  cp -f "$T/whole.sh" "$T/config.sh"; cp -f "$T/whole-machine.sh" "$T/machine.sh"
+  dispatch once || fail "refused the whole config"
   config MAX_JOBS=0
-  ! dispatch status 2> "$T/err" || fail "accepted MAX_JOBS=0"
+  ! dispatch install 2> "$T/err" || fail "accepted MAX_JOBS=0"
   config MAX_JOBS=1
   for key in JOB_BUDGET PROGRESS_TIMEOUT MAX_TURNS REVIEW_CAP CI_CAP; do
     for value in 0 1h; do
       config "$key=$value"
-      ! dispatch status 2> "$T/err" || fail "accepted $key=$value"
+      ! dispatch install 2> "$T/err" || fail "accepted $key=$value"
       has "$T/err" "$key must be a positive integer"
     done
     config "$key=5"
-    dispatch status > /dev/null || fail "refused $key=5"
+    dispatch install > /dev/null || fail "refused $key=5"
   done
   config SLOT_DIR=slots
-  ! dispatch status 2> "$T/err" || fail "accepted a relative SLOT_DIR"
+  ! dispatch install 2> "$T/err" || fail "accepted a relative SLOT_DIR"
   has "$T/err" "SLOT_DIR must be an absolute path"
   config "SLOT_DIR='$T/slots'"
-  ! MACHINE_MAX_JOBS=3 dispatch status 2> "$T/err" || fail "accepted SLOT_DIR without MACHINE_MAX_JOBS"
+  ! MACHINE_MAX_JOBS=3 dispatch install 2> "$T/err" || fail "accepted SLOT_DIR without MACHINE_MAX_JOBS"
   has "$T/err" "MACHINE_MAX_JOBS must be a positive integer"
   config MACHINE_MAX_JOBS=3
-  dispatch status > /dev/null || fail "refused MACHINE_MAX_JOBS=3"
+  dispatch install > /dev/null || fail "refused MACHINE_MAX_JOBS=3"
   for value in my-mode "'/my-mode now'" "\$'/my-mode\\nmore'" /; do
     config "MODE=$value"
-    ! dispatch status 2> "$T/err" || fail "accepted MODE=$value"
+    ! dispatch install 2> "$T/err" || fail "accepted MODE=$value"
     has "$T/err" "MODE must be one slash command"
   done
   config MODE=/my-plugin:my-mode
-  LINEAR_API_KEY=lin_secret dispatch status > /dev/null || fail "refused a key from the environment"
+  LINEAR_API_KEY=lin_secret dispatch install > /dev/null || fail "refused a key from the environment"
   for value in @@TITLE@@ @@DESCRIPTION@@; do
     config "TICKET_TEMPLATE='$value'"
-    ! dispatch status 2> "$T/err" || fail "accepted TICKET_TEMPLATE=$value"
+    ! dispatch install 2> "$T/err" || fail "accepted TICKET_TEMPLATE=$value"
     has "$T/err" "TICKET_TEMPLATE must contain @@TITLE@@ and @@DESCRIPTION@@"
   done
   config TICKET_TEMPLATE=
   config LINEAR_API_KEY=lin_secret
-  ! dispatch status 2> "$T/err" || fail "accepted LINEAR_API_KEY in the config"
+  ! dispatch install 2> "$T/err" || fail "accepted LINEAR_API_KEY in the config"
   has "$T/err" "LINEAR_API_KEY must come from the environment"
-  ! LINEAR_API_KEY=lin_secret dispatch status 2> /dev/null || fail "accepted the key of the environment in the config"
+  ! LINEAR_API_KEY=lin_secret dispatch install 2> /dev/null || fail "accepted the key of the environment in the config"
 }
-config_problems() { # <config.sh>; prints each unknown key that it sets, and LOCAL_REVIEW if it does not set that
-  local known keys key
-  # The engine clears the keys that it knows. The webhook keys are not among them, because a committed file must not have them.
-  known=" $(sed -n '/^  unset LINEAR_TEAM /,/[^\\]$/p' "$ROOT/dispatch.sh" | tr -s '\\\n ' ' ') "
-  keys="$(env -i PATH="$PATH" HOME="$HOME" CONFIG_DIR="$(dirname "$1")" "$BASH" -c '
-    :; set -- "$1" "$(compgen -v)"; . "$1"; compgen -v | grep -vxF -e "$2"' config "$1")"
-  for key in $keys; do
-    case "$known" in *" $key "*) ;; *) echo "unknown key: $key" ;; esac
+test_config_comes_from_the_default_branch() {
+  # Neither the branch that is checked out nor its files count.
+  echo MAX_JOBS=7 > "$T/repo/.dispatch/config.sh"
+  config MAX_JOBS=2; dispatch once
+  has <(dispatch status) "running: 0 of 2"
+  git -C "$T/origin.git" branch -q trunk main
+  config MAX_JOBS=3; publish_config
+  dispatch once
+  has <(dispatch status) "running: 0 of 3"
+  git -C "$T/origin.git" symbolic-ref HEAD refs/heads/trunk
+  dispatch once
+  has <(dispatch status) "running: 0 of 2"
+  # The last one that is known serves while origin does not answer.
+  mv "$T/origin.git" "$T/away"
+  dispatch once 2> "$T/err" || fail "did not start without origin"
+  has "$T/err" "as of its last fetch"
+  has <(dispatch status) "running: 0 of 2"
+}
+test_update_of_the_clone_does_not_get_the_webhook() {
+  printf '#!/bin/sh\nenv | cut -d= -f1 >> "%s/hook-env"\n' "$T" > "$T/repo/.git/hooks/reference-transaction"
+  chmod +x "$T/repo/.git/hooks/reference-transaction"
+  config MAX_JOBS=2; publish_config # so that the fetch has something to update
+  DISPATCH_WEBHOOK_URL=https://hooks.example DISPATCH_WEBHOOK_SECRET=x LINEAR_API_KEY=x dispatch install
+  has "$T/hook-env" PATH
+  ! grep -e DISPATCH_WEBHOOK -e LINEAR_API_KEY "$T/hook-env" || fail "passed on a secret"
+}
+test_project_without_a_config_is_refused() {
+  git -C "$T/repo" rm -rq .dispatch
+  git -C "$T/repo" commit -q -m "no config"; git -C "$T/repo" push -q origin main
+  ! dispatch once 2> "$T/err" || fail "started without a config"
+  has "$T/err" "no .dispatch/config.sh on the default branch"
+}
+test_each_key_has_only_one_file() {
+  local line
+  cp "$T/config.sh" "$T/whole.sh"; cp "$T/machine.sh" "$T/whole-machine.sh"
+  # What the project sets, a key that it does not set, and a key that does not exist.
+  for line in MAX_JOBS=2 LOCAL_REVIEW=review.yml "GATES='make test'" MAX_JOB=2; do
+    cp -f "$T/whole-machine.sh" "$T/machine.sh"; echo "$line" >> "$T/machine.sh"
+    ! dispatch once 2> "$T/err" || fail "accepted $line in the machine file"
+    has "$T/err" "machine.sh cannot set ${line%%=*}"
   done
-  case $'\n'"$keys"$'\n' in *$'\n'LOCAL_REVIEW$'\n'*) ;; *) echo "LOCAL_REVIEW is not set" ;; esac
+  cp -f "$T/whole-machine.sh" "$T/machine.sh"
+  for line in MAX_JOB=2 "export MAX_JOB=2"; do
+    cp -f "$T/whole.sh" "$T/config.sh"; echo "$line" >> "$T/config.sh"
+    ! dispatch once 2> "$T/err" || fail "accepted $line in the project"
+    line="${line#export }"
+    has "$T/err" ".dispatch/config.sh cannot set ${line%%=*}"
+  done
+  for line in "DISPATCH_HOME='$T/d3'" "REPO_DIR='$T/other'" DISPATCH_WEBHOOK_SECRET=private; do
+    cp -f "$T/whole.sh" "$T/config.sh"; echo "$line" >> "$T/config.sh"
+    ! dispatch once 2> "$T/err" || fail "accepted $line in the project"
+    ! DISPATCH_WEBHOOK_SECRET=ambient dispatch once 2>> "$T/err" || fail "accepted $line over the environment"
+    has "$T/err" ".dispatch/config.sh cannot set a key of the machine file"
+    ! grep -qF -e private -e ambient "$T/err" || fail "printed a private value"
+  done
 }
-test_committed_configs_are_complete() {
-  local file n=0
-  while IFS= read -r file; do
-    n=$((n + 1))
-    eq "$file: $(config_problems "$ROOT/$file")" "$file: "
-    "$BASH" "$ROOT/dispatch.sh" "$ROOT/$file" install || fail "the engine refuses $file"
-  done < <(git -C "$ROOT" ls-files ':(glob)**/config.sh')
-  [ "$n" -ge 4 ] || fail "found only $n configs"
-}
-test_config_check_finds_problems() {
-  eq "$(config_problems "$T/config.sh")" "LOCAL_REVIEW is not set"
-  config LOCAL_REVIEW=
-  eq "$(config_problems "$T/config.sh")" ""
-  config MAX_JOB=2 DISPATCH_WEBHOOK_SECRET=x
-  eq "$(config_problems "$T/config.sh")" "unknown key: DISPATCH_WEBHOOK_SECRET
-unknown key: MAX_JOB"
+test_committed_configs_are_accepted() {
+  local file
+  for file in .dispatch/config.sh example/config.sh; do
+    cp -f "$ROOT/$file" "$T/config.sh"
+    dispatch install || fail "the engine refuses $file"
+  done
+  cp -f "$ROOT/example/machine.sh" "$T/machine.sh"
+  git clone -q "$T/origin.git" "$HOME/code/example-repo"
+  dispatch install || fail "the engine refuses example/machine.sh"
+  [ -d "$HOME/example-dispatch/state" ] || fail "did not use the folders of example/machine.sh"
 }
 test_install_creates_only_the_folders_and_the_queue() {
-  # On a new machine, the clone and the prompt can come later.
+  # The prompt can come later.
   config "DISPATCH_HOME='$T/new'" "WORKTREE_ROOT='$T/new/worktrees'" "SLOT_DIR='$T/slots'" MACHINE_MAX_JOBS=2 \
-    "PROMPT_FILE='$T/new/prompt.md'" "REPO_DIR='$T/no-clone'"
+    'PROMPT_FILE="$DISPATCH_HOME/prompt.md"'
   dispatch install
   eq "$(cd "$T/new" && find . | sort | tr '\n' ' ')" ". ./events ./logs ./queue.txt ./rules ./state ./tickets ./worktrees "
   [ -d "$T/slots" ] || fail "did not create SLOT_DIR"
@@ -896,12 +964,12 @@ test_auto_compact_window() {
   finish 1
   for value in "''" 200k 0200000 -200000 99999 1000001 99999999999999999999; do
     config "AUTO_COMPACT_WINDOW=$value"
-    ! dispatch status 2> "$T/err" || fail "accepted AUTO_COMPACT_WINDOW=$value"
+    ! dispatch install 2> "$T/err" || fail "accepted AUTO_COMPACT_WINDOW=$value"
     has "$T/err" "config: AUTO_COMPACT_WINDOW must be a number of tokens from 100000 to 1000000"
   done
   for value in "unset AUTO_COMPACT_WINDOW" AUTO_COMPACT_WINDOW=100000 AUTO_COMPACT_WINDOW=1000000; do
     config "$value"
-    dispatch status > /dev/null || fail "refused $value"
+    dispatch install > /dev/null || fail "refused $value"
   done
   config AUTO_COMPACT_WINDOW=150000
   queue 2
@@ -910,10 +978,11 @@ test_auto_compact_window() {
   has "$T/d/dispatch.log" "$(state 2 session), auto-compact window 150000"
 }
 second_dispatcher() { # starts its own ABC-1 and prints the pid of that job
-  sed -e "s|$T/d\"|$T/d2\"|" -e "s|$T/wt|$T/wt2|" "$T/config.sh" > "$T/config2.sh"
-  echo BRANCH_PREFIX=other >> "$T/config2.sh"
+  sed -e "s|$T/d\"|$T/d2\"|" -e "s|$T/wt|$T/wt2|" "$T/machine.sh" > "$T/machine2.sh"
+  cp "$T/config.sh" "$T/first.sh"; config BRANCH_PREFIX=other; publish_config
   mkdir "$T/d2"; cp -R "$T/d/tickets" "$T/d2/tickets"; echo 1 > "$T/d2/queue.txt"
-  "$BASH" "$ROOT/dispatch.sh" "$T/config2.sh" once
+  "$BASH" "$ROOT/dispatch.sh" "$T/machine2.sh" once
+  mv -f "$T/first.sh" "$T/config.sh"
   sed -n 's/^pid=//p' "$T/d2/state/ABC-1.state"
 }
 test_stopping_a_session_leaves_others_alone() {
@@ -1454,14 +1523,14 @@ test_new_job_without_a_key_does_not_ask_linear() {
 }
 test_own_config_starts_a_ticket_once_its_blocker_is_merged() {
   local loop home="$HOME/dispatch-self"
-  # In a clone of its own, because the config uses the clone that contains it.
-  cp -R "$ROOT/self" "$T/repo/self"
-  echo LOOP_SLEEP=1 >> "$T/repo/self/config.sh"
+  cp -R "$ROOT/.dispatch" "$T/repo/"
+  cp -f "$ROOT/.dispatch/config.sh" "$T/config.sh"
+  config LOOP_SLEEP=1 "DISPATCH_HOME='$home'"
   mkdir -p "$home/tickets"
   printf 'Fix: one\n' > "$home/tickets/SCA-1.md"
   printf 'Fix: two\n\nBlocked by: SCA-1\n' > "$home/tickets/SCA-2.md"
   printf '%s\n' SCA-2 SCA-1 > "$home/queue.txt"
-  start_loop "$T/repo/self/config.sh"
+  start_loop
   eventually started 1
   eventually test -f "$STUB/calls/SCA-1/stdin"
   has "$STUB/calls/SCA-1/stdin" "on branch disp/sca-1-fix-one,"
@@ -1774,8 +1843,8 @@ test_push_is_refused_if_the_default_branch_is_unknown() {
 }
 test_push_to_base_and_default_branch_is_refused() {
   host_tracks_main
-  git -C "$T/repo" push -q origin main:develop
-  config BASE_BRANCH=develop
+  config BASE_BRANCH=develop; publish_config
+  git -C "$T/origin.git" branch -q develop main
   queue 1
   dispatch once; eventually started 1
   git -C "$T/wt/abc-1" commit -q --allow-empty -m work
@@ -1982,6 +2051,7 @@ jobs:
     with:
       contract: of-another-job
 END
+  git -C "$T/repo" pull -q --ff-only origin main
   mkdir "$T/repo/docs"; touch "$T/repo/docs/c#.md"
   git -C "$T/repo" add review.yml docs && git -C "$T/repo" commit -q -m workflow && git -C "$T/repo" push -q origin main
 }
@@ -2177,7 +2247,7 @@ test_local_review_needs_a_node_that_runs_typescript() {
   ! PATH="$T/bin:$PATH" dispatch once 2> "$T/err" || fail "started with an old Node.js"
   has "$T/err" "LOCAL_REVIEW needs Node.js 22.18 or later"
 }
-test_local_review_is_off_by_default() {
+test_empty_local_review_turns_it_off() {
   queue 1
   dispatch once; eventually started 1
   work first; push_passes
@@ -3435,9 +3505,9 @@ test_no_webhook_without_a_setting() {
 }
 test_config_of_checks_and_webhook_is_validated() {
   local url
-  cp "$T/config.sh" "$T/plain.sh"
+  cp "$T/config.sh" "$T/plain.sh"; cp "$T/machine.sh" "$T/plain-machine.sh"
   refuses() { # <message> <line...>
-    cp -f "$T/plain.sh" "$T/config.sh"; config "${@:2}"
+    cp -f "$T/plain.sh" "$T/config.sh"; cp -f "$T/plain-machine.sh" "$T/machine.sh"; config "${@:2}"
     ! dispatch once 2> "$T/err" || fail "accepted ${*:2}"
     has "$T/err" "$1"
     ! grep -qF private "$T/err" || fail "printed a private value"
@@ -3794,14 +3864,14 @@ test_suite_fails_if_a_loop_outlives_it() {
   suite="$(suite_with 'test_copy() {
     # Like a person who reads a file of the test in another terminal.
     perl -e "setpgrp; exec @ARGV" sh -c "sleep 60; :" "$T/reader" & echo "$!" > "$LOOP_PID.reader"
-    "$BASH" "$ROOT/dispatch.sh" "$T/config.sh" run &
+    "$BASH" "$ROOT/dispatch.sh" "$T/machine.sh" run &
     eventually test -s "$T/d/dispatch.pid"; cp "$T/d/dispatch.pid" "$LOOP_PID"
   }')"
   trap '[ ! -s "$T/pid.reader" ] || kill -- "-$(cat "$T/pid.reader")"' EXIT
   ! LOOP_PID="$T/pid" TMPDIR="$T" "$BASH" "$suite" '^test_copy$' > "$T/out" 2>&1 || fail "the suite passed"
   has "$T/out" "ok   test_copy"
   has "$T/out" "FAIL processes outlived the tests:"
-  grep "^ *$(cat "$T/pid") .*/test_copy/config.sh run$" "$T/out" > /dev/null || fail "the loop is not reported"
+  grep "^ *$(cat "$T/pid") .*/test_copy/machine.sh run$" "$T/out" > /dev/null || fail "the loop is not reported"
   gone "$(cat "$T/pid")" || fail "the loop still runs"
   grep "^ *$(cat "$T/pid.reader") .*/test_copy/reader$" "$T/out" > /dev/null || fail "the process in another group is not reported"
   ! gone "$(cat "$T/pid.reader")" || fail "the process in another group was stopped"
