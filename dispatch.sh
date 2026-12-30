@@ -98,6 +98,7 @@ done merged
 done removed
 in_review ready_to_merge
 in_review waiting
+in_review parked
 in_review merged
 in_review removed
 ready_to_merge in_review
@@ -125,6 +126,8 @@ done,in_review,ready_to_merge draft,ready unlisted * wait GitHub does not list t
 done,in_review,ready_to_merge draft,ready too-many * wait more than 100 checks at the head, which the engine cannot read
 done,in_review,ready_to_merge draft,ready running * wait checks are still running
 done,in_review,ready_to_merge draft,ready * */CONFLICTING conflict PR #<pr> has merge conflicts
+done,in_review,ready_to_merge draft,ready blocked * round unaddressed review findings: <detail>
+done,in_review,ready_to_merge draft,ready still-blocked * park the review verdict is BLOCK after a fix round at this head: <detail>
 done,in_review,ready_to_merge draft,ready * */CONFLICTING/again draft PR #<pr> still has merge conflicts after a conflict round at this head
 done,in_review,ready_to_merge draft,ready no-checks * draft no check has run at the head
 done,in_review,ready_to_merge draft,ready unaddressed * round unaddressed review findings: <detail>
@@ -573,7 +576,7 @@ start_round() { # <ticket> <round|conflict> <sha> <pr info> <reason>; queues one
   read -r n _ <<< "$(sget "$1" "$2")"
   n="$((${n:-0} + 1))"
   { [ "$2" = round ] || merge_task; printf '%s' "$4" | jq -r '.round[]'; } > "$STATE/$1.round" ||
-    { log "$1: could not save the findings; will retry"; return; }
+    { log "$1: could not save the findings; will retry"; return 1; }
   sset "$1" resumes 0
   because "$1" "$name $n: $5"
   set_status "$1" waiting
@@ -598,6 +601,7 @@ ready_check() { # <pr info> <sha>; prints a value of the check column of PR_ACTI
     elif any($runs[]; .result == "PENDING" or .result == "EXPECTED") then "running"
     elif $last == [] then "no-checks"
     # Only now, so that a round knows the result of the checks, but before the failures, which it fixes too.
+    elif .blocked then "blocked \(.findings | join(", "))"
     elif .findings != [] then "unaddressed \(.findings | join(", "))"
     elif $failed != [] then "failed \($failed | unique | join(", "))"
     elif $missing != [] then "review-missing \($missing | join(", "))"
@@ -606,26 +610,28 @@ ready_check() { # <pr info> <sha>; prints a value of the check column of PR_ACTI
     elif .lost then "lost-findings"
     else "pass" end | gsub("[[:cntrl:]]"; " ")' 2>> "$DISPATCH_HOME/dispatch.log"
 }
-refuse_ready() { # <ticket> <pr>; true if the verdict at the head is BLOCK. Queues a round, or sets block if the head had it
-  local kind=round info head draft merge branch check reason
+had_round() { # <ticket> <sha>; changes check and merge of the caller if the head has had its round
+  case "$check" in unaddressed | blocked) [[ "$(sget "$1" round)" != *" $2" ]] || check="still-$check" ;; esac
+  if [[ "$merge" = */CONFLICTING && "$(sget "$1" conflict)" = *" $2" ]]; then merge="$merge/again"; fi
+}
+refuse_ready() { # <ticket> <pr>; true if the verdict at the head is BLOCK. Queues a round, or sets block to park the ticket
+  local info head draft merge branch check detail action reason
   # If GitHub does not answer here or below, the ticket becomes done, and check_pr reads the same verdict in a later pass.
   info="$(pr_info "$2")" || return 1
-  read -r head draft merge branch <<< "$(printf '%s' "$info" | jq -r 'select(.blocked and .state == "OPEN" and
-    .isCrossRepository != true) | "\(.headRefOid) \(.isDraft) \(.mergeable) \(.headRefName)"')"
+  read -r head draft merge branch <<< "$(printf '%s' "$info" | jq -r 'select(.state == "OPEN" and .isCrossRepository != true) |
+    "\(.headRefOid) \(.isDraft) \(.mergeStateStatus)/\(.mergeable) \(.headRefName)"')"
   [ -n "$head" ] && [ "$branch" = "$(sget "$1" branch)" ] || return 1
-  # A running check can be a new review of this head. check_pr waits for its end.
-  check="$(ready_check "$info" "$head")"
-  [ "${check%% *}" = unaddressed ] || return 1
+  # Not "blocked" while a check runs, because that can be a new review of this head. check_pr waits for its end.
+  read -r check detail <<< "$(ready_check "$info" "$head")"
+  [ "$check" = blocked ] || return 1
   log_findings "$1" "$2" "$info"
-  reason="unaddressed review findings: ${check#* }"
+  had_round "$1" "$head"
+  pr_action "$1" "done" draft "$check" "$merge" "$2" "$head" "$detail"
   [ "$draft" = true ] || set_draft "$1" draft "$2" "$head" "$reason" || return 1
-  if [ "$merge" = CONFLICTING ] && [[ "$(sget "$1" conflict)" != *" $head" ]]; then
-    kind=conflict reason="PR #$2 has merge conflicts"
-  fi
-  if [[ "$(sget "$1" "$kind")" = *" $head" ]]; then
+  if [ "$action" = park ]; then
     block=review-cap
-    log "$1: still open after a round at $head: $reason"
-  else start_round "$1" "$kind" "$head" "$info" "$reason"; fi
+    log "$1: $reason"
+  else start_round "$1" "$action" "$head" "$info" "$reason"; fi
 }
 is_unreviewed() { # <ticket> <sha>; true if a local review of the ticket has started, but none passed this head
   # Before the first one, the head can be older than the setting.
@@ -653,10 +659,9 @@ check_pr() { # <ticket>; its session reported a ready pull request
       read -r check <<< "$(ready_check "$info" "$sha")"
       detail="${check#* }" check="${check%% *}"
       # A push with --no-verify skips the hook that runs the local review.
-      if [ "$check" != other-head ] && is_unreviewed "$t" "$sha"; then check=unreviewed; fi
+      if [ "$check" != other-head ] && [ "$check" != blocked ] && is_unreviewed "$t" "$sha"; then check=unreviewed; fi
       # One round for each head. Another one would find the same, and only a push gives the review something new.
-      if [ "$check" = unaddressed ] && [[ "$(sget "$t" round)" = *" $sha" ]]; then check=still-unaddressed; fi
-      if [[ "$merge" = */CONFLICTING && "$(sget "$t" conflict)" = *" $sha" ]]; then merge="$merge/again"; fi
+      had_round "$t" "$sha"
       ;;
   esac
   if [ "$check" = pass ] && [ -n "$FINDINGS_GATE" ]; then
@@ -690,6 +695,7 @@ check_pr() { # <ticket>; its session reported a ready pull request
       return 0
       ;;
     draft | round | conflict) [ "$found" = draft ] || set_draft "$t" draft "$pr" "$head" "$reason" ;; # if this fails, the next pass tries again
+    park) [ "$found" = draft ] || set_draft "$t" draft "$pr" "$head" "$reason" || action=draft ;; # the next pass parks it
     ready)
       # The next pass reads the pull request again, so a push during the change cannot count as ready.
       # A draft can stay BLOCKED until it is marked ready, so its merge state cannot be a condition in the table.
@@ -702,6 +708,10 @@ check_pr() { # <ticket>; its session reported a ready pull request
   withdraw_ready "$t"
   case "$action" in
     round | conflict) start_round "$t" "$action" "$sha" "$info" "$reason" ;;
+    park)
+      log "$t: $reason"
+      park "$t" review-cap
+      ;;
     *) because "$t" "$reason" ;;
   esac
 }
@@ -747,6 +757,13 @@ park_inputs() { # <ticket> <reason>; fails if GitHub does not answer
     case "$?" in 0) closed=1 ;; 2) closed=- ;; esac
   fi
   echo "$base $label $comment $merged $closed"
+}
+park() { # <ticket> <rule>; another attempt would fail the same way, so this uses no resume
+  sset "$1" unparked ""
+  sset "$1" inputs "$(park_inputs "$1" "$2")" # if GitHub does not answer, the next pass records them
+  sset "$1" reason "$2"
+  set_status "$1" parked
+  escalate parked "$1" "$2"
 }
 check_inputs() { # <ticket>; lets a parked ticket run again if one of its inputs is new
   local now base label comment merged closed old_base old_label old_comment old_merged old_closed changed="" reviews="$STATE/$1.reviews"
@@ -1032,7 +1049,8 @@ Every push starts CI and can start a review, and both cost money. So handle what
 
 - Before you fix any of it, wait until the checks and the review at the head have ended. Then collect every open finding
   and every failed check, and put all fixes into one push. Never push only some of them.
-- These findings block: ${labels//,/, }. Fix each one, or answer it with a concrete reason why it needs no change.
+- These findings block: ${labels//,/, }. Fix each one. Except for a DEFECT, you can instead answer it with a concrete
+  reason why it needs no change.
 - Only a commit settles a DEFECT: a fix, or, if you dispute it, a committed test that pins the disputed behavior. An answer
   or a resolved thread without a later commit leaves it open.
 - A NIT that does not block never justifies a push or a new review. If you push for another reason, fix the NITs that are
@@ -1151,13 +1169,8 @@ finish_job() { # <ticket> [why the engine stopped it]
     set_status "$t" "done"
     log "$t: done: $result"
   elif [ -n "$block" ]; then
-    # Another attempt would fail the same way, so this uses no resume.
     log "$t: the session reported: $result"
-    sset "$t" unparked ""
-    sset "$t" inputs "$(park_inputs "$t" "$block")" # if GitHub does not answer, the next pass records them
-    sset "$t" reason "$block"
-    set_status "$t" parked
-    escalate parked "$t" "$block"
+    park "$t" "$block"
   elif [ "$(sget "$t" status)" = waiting ]; then # refuse_ready has queued a round
     sset "$t" unparked ""
   elif [ "${result#stuck }" != "$result" ]; then

@@ -2153,6 +2153,11 @@ test_every_pull_request_action_is_exercised() {
   row '.isDraft = true' "PR #7 is marked ready, not confirmed yet" "7 draft=false"
   row '.mergeStateStatus = "BLOCKED"' "the merge state of PR #7 is BLOCKED" ""
   row . "PR #7 is ready to merge at $SHA" "" ready_to_merge
+  row "$FINDINGS | .comments = [verdicts(\"BLOCK at 0123456\")]" review-cap "7 draft=true" parked
+  # As before its fix round.
+  sed -e 's/^status=.*/status=in_review/' -e '/^round=/d' "$T/d/state/ABC-1.state" > "$T/state"; cp "$T/state" "$T/d/state/ABC-1.state"
+  row "$FINDINGS | .comments = [verdicts(\"BLOCK at 0123456\")]" "" "7 draft=true" running
+  pr .; finish 1; dispatch once
   row '.state = "MERGED"' "PR #7 is merged" "" merged
   # The rows for a search by the branch.
   rm "${STUB:?}/order"; queue 2 3 4; dispatch once; eventually started 3
@@ -2332,7 +2337,7 @@ test_ready_is_refused_while_the_verdict_is_block() {
   # The round changed nothing, so another one would not either.
   finish 1; dispatch once; dispatch once
   eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
-  has "$log" "ABC-1: still open after a round at $SHA: $left"
+  has "$log" "ABC-1: the review verdict is BLOCK after a fix round at this head: ${left#*: }"
   eventually grep -qxF "parked ABC-1 review-cap" "$T/notified"
   started 2 || fail "started a second round at the same head"
   ! grep -qF "ABC-1: done" "$log" || fail "accepted the result"
@@ -2364,6 +2369,21 @@ test_only_a_final_verdict_at_the_head_refuses_ready() {
   finish 1; dispatch once
   eq "$(state 1 status) $(state 1 reason)" "waiting fix round 2: unaddressed review findings: verdict BLOCK at 89abcde"
 }
+test_late_verdict_after_the_round_parks() {
+  queue 1; dispatch once; eventually started 1; round_done
+  pr "$FINDINGS | $DISPUTED | .isDraft = false | .checks[0].status = \"QUEUED\""
+  finish 1; dispatch once
+  eq "$(state 1 status)" "done"
+  # The pull request must be a draft first, because nothing tries that again for a parked ticket.
+  touch "$STUB/flip-down"
+  checked "$FINDINGS | $DISPUTED | .isDraft = false" in_review \
+    "the review verdict is BLOCK after a fix round at this head: DEFECT at a.sh:5, verdict BLOCK at 0123456" ""
+  rm "${STUB:?}/flip-down"
+  dispatch once; dispatch once
+  eq "$(state 1 status) $(state 1 reason) $(cat "$STUB/flips")" "parked review-cap 7 draft=true"
+  eventually grep -qxF "parked ABC-1 review-cap" "$T/notified"
+  started 1 || fail "started a second round at the same head"
+}
 test_refused_ready_with_a_conflict_gets_a_conflict_round() {
   queue 1; dispatch once; eventually started 1
   pr "$FINDINGS | $DISPUTED | $CONFLICT"
@@ -2373,6 +2393,16 @@ test_refused_ready_with_a_conflict_gets_a_conflict_round() {
   # Its own round for the findings is still left.
   finish 1; dispatch once; eventually started 3
   has "$T/d/dispatch.log" "ABC-1: fix round 1: unaddressed review findings: DEFECT at a.sh:5"
+  finish 1; dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
+}
+test_round_that_cannot_be_saved_is_tried_again() {
+  queue 1; dispatch once; eventually started 1; dispatch hold 1
+  pr "$FINDINGS | $DISPUTED"
+  mkdir "$T/d/state/ABC-1.round"; finish 1; dispatch once 2> /dev/null
+  eq "$(state 1 status) $(state 1 resumes)" "done "
+  rmdir "$T/d/state/ABC-1.round"; dispatch once
+  eq "$(state 1 status) $(state 1 round)" "waiting 1 $SHA"
 }
 test_each_head_gets_only_one_fix_round() {
   local head="${SHA%7}8" defect="$FINDINGS | .threads = [found(\"DEFECT\")]"

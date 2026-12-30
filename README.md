@@ -178,6 +178,7 @@ pull request and each failed one, with the reason and the SHA. A failed change i
 | `draft` | Make the pull request a draft, unless it is one already. If it is the reported one, the ticket becomes `in_review`. |
 | `round` | Like `draft`, and then queue a [fix round](#fix-rounds). The ticket becomes `waiting`. |
 | `conflict` | Like `draft`, and then queue a [conflict round](#conflict-rounds). The ticket becomes `waiting`. |
+| `park` | Like `draft`, and then [park](#parked-tickets) the ticket as `review-cap`. |
 | `wait` | Leave the pull request as it is. The ticket becomes `in_review`. |
 | `confirm` | Leave the pull request as it is. The ticket becomes `ready_to_merge`. |
 | `merge` | The pull request is merged already. The ticket becomes `merged`. |
@@ -197,6 +198,8 @@ pull request and each failed one, with the reason and the SHA. A failed change i
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `too-many` | any | `wait` | `more than 100 checks at the head, which the engine cannot read` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `running` | any | `wait` | `checks are still running` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | any | `*/CONFLICTING` | `conflict` | `PR #<pr> has merge conflicts` |
+| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `blocked` | any | `round` | `unaddressed review findings: <detail>` |
+| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `still-blocked` | any | `park` | `the review verdict is BLOCK after a fix round at this head: <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | any | `*/CONFLICTING/again` | `draft` | `PR #<pr> still has merge conflicts after a conflict round at this head` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `no-checks` | any | `draft` | `no check has run at the head` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `unaddressed` | any | `round` | `unaddressed review findings: <detail>` |
@@ -275,10 +278,14 @@ check stays red until a person asks for a new review.
 
 **Verdict.** The summary of the review ends with a verdict and its commit, such as `**Verdict: BLOCK** at 1a2b3c4`. While
 the verdict at the head is `BLOCK`, it counts as an open finding of its own, and the engine does not accept the result
-`ready`. Once no check is running at the head, the ticket gets a [fix round](#fix-rounds) instead of the status `done`, or a
-[conflict round](#conflict-rounds) if there is a conflict. If the head has had that round, the ticket becomes `parked` as
-`review-cap`. If GitHub does not answer or a check is still running, the ticket becomes `done`, and the ready check judges
-the verdict in a later pass.
+`ready`. Once no check is running at the head, the first of these that applies happens instead of the status `done`:
+
+1. If there is a merge conflict and the head has had no [conflict round](#conflict-rounds), the ticket gets one.
+2. If the head has had no [fix round](#fix-rounds), the ticket gets one.
+3. The ticket becomes `parked` as `review-cap`.
+
+If GitHub does not answer or a check is still running when the session ends, the ticket becomes `done`. The ready check
+then does the same in a later pass, if the session reported the head.
 
 A thread of the review with another label must be resolved, as any other thread. If the summary of the review counts
 findings that block, but the engine recognizes none of them, the action is `wait`.
@@ -320,7 +327,7 @@ review only after that push. If answers are enough, the session pushes nothing a
 pass checks that head again.
 
 - Each head gets one round. If findings are still open after it, the pull request stays a draft and `status` shows them.
-  If the session then reports `ready` with the [verdict](#review-findings) `BLOCK` at that head, the engine parks the ticket.
+  If the [verdict](#review-findings) at that head is `BLOCK`, the engine also parks the ticket.
 - The engine does not limit the rounds of a ticket. Put a limit into your prompt, and let the session end with
   `parked review-cap`. `round` in the state file has the number of rounds and the head of the last one.
 - A round waits for a slot, a hold and blockers as any other resume, and has its full number of resumes.
