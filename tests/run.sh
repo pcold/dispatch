@@ -2369,6 +2369,9 @@ test_every_pull_request_action_is_exercised() {
   row '.headRefOid = "x" | .oid = "x"' "" "7 draft=true" running
   finish 1; dispatch once
   row '.headRefOid = "x" | .oid = "x"' review-cap "7 draft=true" parked; back
+  echo '{"head":"other","defects":0}' > "$T/d/state/ABC-1.reviews"
+  row . review-cap "7 draft=true" parked; back
+  rm "$T/d/state/ABC-1.reviews"
   config CI_CAP=1; echo x > "$T/d/push-guard/ABC-1/pushes"
   sed -E "s/^(round|conflict)=.*/other=1/" "$T/d/state/ABC-1.state" > "$T/state"; cp "$T/state" "$T/d/state/ABC-1.state"
   row '.mergeable = "CONFLICTING"' review-cap "7 draft=true" parked; back
@@ -2593,6 +2596,7 @@ test_only_a_final_verdict_at_the_head_refuses_ready() {
   pr "$FINDINGS | .headRefOid = \"89abcdef$SHA\" | .oid = .headRefOid | .comments = [verdicts(\"BLOCK at 89abcde\")]"
   finish 1; dispatch once
   eq "$(state 1 status) $(state 1 reason)" "waiting fix round 2: unaddressed review findings: verdict BLOCK at 89abcde"
+  has "$T/d/state/ABC-1.round" "- The head of the pull request is 89abcdef$SHA, not $SHA, which the last session reported."
 }
 test_refused_ready_over_a_cap_parks_without_a_round() {
   webhook
@@ -2770,6 +2774,16 @@ test_moved_head_that_is_not_reported_after_its_round_parks() {
   checked "$MOVED" parked review-cap ""
   parked_once "the head is still $OTHER, not the reported $SHA, after a round at this head"
   started 2 || fail "started a second round at the same head"
+}
+test_moved_head_without_a_local_review_parks_after_its_round() {
+  webhook; workflow; config LOCAL_REVIEW=review.yml
+  reported
+  echo "{\"head\":\"$SHA\",\"defects\":0}" > "$T/d/state/ABC-1.reviews"
+  checked "$MOVED" running "" ""
+  # Only a push starts a local review, and the session needed none.
+  eventually started 2; finish 1 0 "DISPATCH_RESULT: ready 7 $OTHER"; dispatch once
+  checked "$MOVED" parked review-cap ""
+  parked_once "the local review has still not passed at $OTHER after a round at this head"
 }
 test_moved_head_over_a_cap_parks() {
   webhook

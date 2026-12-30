@@ -125,7 +125,8 @@ the subscription, also if the CI pays for its own with API credits.
 - `REPO_DIR` must be a full clone, neither shallow nor partial.
 - `git push --no-verify` skips the review. If the session then reports a head that has not passed, the
   [ready check](#ready-check) keeps the pull request a draft. This applies from the first push of the ticket that starts a
-  review, also if that review does not finish.
+  review, also if that review does not finish. It also applies to a head that somebody else pushed. If that head has had
+  a [fix round](#fix-rounds) or [conflict round](#conflict-rounds), the engine parks the ticket.
 
 `state/ABC-12.reviews` has one line of JSON for each review, with the fields `ticket`, `time`, `head`, `round`, `verdict`,
 `defects`, `model`, `findings` and `parks`. `cleanup` moves the lines to `local-reviews.jsonl`. Compare them with
@@ -210,6 +211,7 @@ pull request and each failed one, with the reason and the SHA. A failed change i
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `capped` | any | `park` | `no fix round is left under <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `still-other-head` | any | `park` | `the head is still <detail>, not the reported <sha>, after a round at this head` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | any | `*/CONFLICTING/again` | `park` | `PR #<pr> still has merge conflicts after a conflict round at this head` |
+| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `still-unreviewed` | any | `park` | `the local review has still not passed at <sha> after a round at this head` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `other-head` | any | `round` | `the head is <detail>, not the reported <sha>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `unreviewed` | any | `draft` | `the local review has not passed at <sha>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `no-checks` | any | `draft` | `no check has run at the head` |
@@ -408,6 +410,7 @@ A ticket may use its caps fully. It is parked as `review-cap` when it needs more
 - The [local review](#local-review) parks the ticket.
 - The [verdict](#review-findings) at the head is still `BLOCK` after its rounds.
 - The head still has a merge conflict after its conflict round, or is still not the reported one after its fix round.
+- The head has not passed the [local review](#local-review), and a fix round or conflict round at it did not change that.
 - The session itself reports `parked review-cap`, for example because of a limit in your prompt.
 
 The engine then makes the pull request a draft, unless [a person decided that it is ready](#ready-check), and escalates

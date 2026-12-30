@@ -142,6 +142,7 @@ done,in_review,ready_to_merge draft,ready still-blocked * park the review verdic
 done,in_review,ready_to_merge draft,ready capped * park no fix round is left under <detail>
 done,in_review,ready_to_merge draft,ready still-other-head * park the head is still <detail>, not the reported <sha>, after a round at this head
 done,in_review,ready_to_merge draft,ready * */CONFLICTING/again park PR #<pr> still has merge conflicts after a conflict round at this head
+done,in_review,ready_to_merge draft,ready still-unreviewed * park the local review has still not passed at <sha> after a round at this head
 done,in_review,ready_to_merge draft,ready other-head * round the head is <detail>, not the reported <sha>
 done,in_review,ready_to_merge draft,ready unreviewed * draft the local review has not passed at <sha>
 done,in_review,ready_to_merge draft,ready no-checks * draft no check has run at the head
@@ -737,6 +738,9 @@ had_round() { # <ticket> <head>; changes check, merge and detail of the caller i
       check=capped detail="$cap: $detail"
     fi
     ;;
+  unreviewed) # only a push starts a local review, and a round at this head did not end in one
+    [[ "$(sget "$1" round)" != *" $2" && "$(sget "$1" conflict)" != *" $2" ]] || check=still-unreviewed
+    ;;
   esac
   [[ "$merge" = */CONFLICTING ]] || return 0
   # A conflict round also fixes the open findings. So if one blocks, it needs what a fix round needs.
@@ -748,7 +752,7 @@ had_round() { # <ticket> <head>; changes check, merge and detail of the caller i
   fi
 }
 refuse_ready() { # <ticket> <pr>; true if the verdict at the head is BLOCK. Queues a round, or sets block and detail to park the ticket
-  local info head draft merge branch check action reason
+  local info head draft merge branch check action reason reported
   # If GitHub does not answer here or below, the ticket becomes done, and check_pr reads the same verdict in a later pass.
   info="$(pr_info "$2")" || return 1
   read -r head draft merge branch <<< "$(printf '%s' "$info" | jq -r 'select(.state == "OPEN" and .isCrossRepository != true) |
@@ -764,7 +768,10 @@ refuse_ready() { # <ticket> <pr>; true if the verdict at the head is BLOCK. Queu
   if [ "$action" = park ]; then
     block=review-cap detail="$reason"
     rm -f "${STATE:?}/$1.round" # the round has ended
-  else start_round "$1" "$action" "$head" "$info" "$reason" "$head"; fi
+  else
+    reported="$(sget "$1" result)" # ready <pr> <sha>
+    start_round "$1" "$action" "$head" "$info" "$reason" "${reported##* }"
+  fi
 }
 is_unreviewed() { # <ticket> <sha>; true if a local review of the ticket has started, but none passed this head
   # Before the first one, the head can be older than the setting.

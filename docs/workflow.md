@@ -89,7 +89,7 @@ flowchart TD
   conflict_round -->|resumes the session| waiting
   conflict_round -->|one push, new CI run| in_review
   in_review -->|needs a round that REVIEW_CAP or CI_CAP does not allow, becomes a draft| parked
-  in_review -->|merge conflicts or another head than the reported one, after the round at this head, becomes a draft| parked
+  in_review -->|merge conflicts, another head than the reported one or no passed local review, after the round at this head, becomes a draft| parked
   ready_to_merge -->|merge detected| merged
   merged -->|cleanup| removed
   running -.->|planned SCA-307: model usage| costs
@@ -104,9 +104,9 @@ flowchart TD
 - **Park.** A `parked` ticket has one of these reasons: `review-cap`, `size-limit`, `nit-hold`, `awaiting-human` or
   `blocked-by:<ticket>`. The engine reads it from the session's result before it considers a resume, except that the
   limit of the local review counts whatever the result says. The review verdict `BLOCK` at a head that has had its
-  rounds also parks the ticket, as `review-cap`. So does a conflict or a head other than the reported one that is still
-  there after its round, and a round or a push that `REVIEW_CAP` or `CI_CAP` does not allow, unless the session gives
-  another reason. The engine then reports the reason once and records the ticket's
+  rounds also parks the ticket, as `review-cap`. So does a conflict, a head other than the reported one or a head
+  without a passed local review that is still there after its round, and a round or a push that `REVIEW_CAP` or `CI_CAP`
+  does not allow, unless the session gives another reason. The engine then reports the reason once and records the ticket's
   inputs: the base of its pull request, whether the blocker is finished, and the last decisions of a person. These are a
   change of a label, a comment, a mark as ready, an approval and the resolved review threads. It compares them later, for
   one parked ticket in each pass, and the ticket becomes `waiting` when one is new.
