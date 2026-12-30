@@ -6,6 +6,7 @@ set -u
 umask 077
 sha="$1" branch="$2" engine="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fix_attempts=1 # a DEFECT after these parks the ticket, so no push gets a third review
+by_hand="${DISPATCH_BY_HAND:-}" # a person started the session, often to go on after a park, so this limit does not apply
 refuse() { echo "dispatch: refused to push $branch: $*" >&2; exit 1; }
 
 plain_git() { # git in a repository of its own, so that no setting of the clone, the user or the session applies
@@ -37,7 +38,8 @@ review() { # prints the result as JSON
 }
 
 # A head keeps its result, so that a push that failed afterwards does not pay for another review.
-record="$(jq -sc --arg head "$sha" '(last | select(.parks)) // ([.[] | select(.head == $head)] | last) // empty' \
+record="$(jq -sc --arg head "$sha" --arg by_hand "$by_hand" '
+    (last | select(.parks and $by_hand == "")) // ([.[] | select(.head == $head)] | last) // empty' \
   "$DISPATCH_REVIEWS" 2> /dev/null)"
 if [ -z "$record" ]; then
   # Even if the review does not finish, the engine must see that the ticket needs one.
@@ -49,8 +51,8 @@ if [ -z "$record" ]; then
   last="$(tail -n 1 "$DISPATCH_REVIEWS" 2> /dev/null)"
   # The same head twice in a row is one round. Two pushes of it can run at once.
   record="$(printf '%s' "$result" | jq -c --arg ticket "$(basename "$DISPATCH_REVIEWS" .reviews)" --arg head "$sha" \
-    --argjson last "${last:-null}" --argjson fix_attempts "$fix_attempts" '
-      {ticket: $ticket, time: (now | floor), head: $head, round: (if ($last.defects // 0) == 0 then 1
+    --argjson last "${last:-null}" --argjson fix_attempts "$fix_attempts" --arg by_hand "$by_hand" '
+      {ticket: $ticket, time: (now | floor), head: $head, round: (if $by_hand != "" or ($last.defects // 0) == 0 then 1
         elif $last.head == $head then $last.round else $last.round + 1 end)} + . |
       .parks = (.defects > 0 and .round > $fix_attempts)')"
   if [ -z "$record" ] || ! printf '%s\n' "$record" >> "$DISPATCH_REVIEWS"; then

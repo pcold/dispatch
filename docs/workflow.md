@@ -140,9 +140,10 @@ flowchart TD
   [the limit](../README.md#self-reviews) allows.
 - **Push.** The session pushes the ticket branch to the branch of the same name on `origin`. A git hook refuses a
   push to the base branch or the default branch, and every push after `CI_CAP`.
-- **Local review.** If the project sets `LOCAL_REVIEW`, the same hook runs the review of the CI on the pushed commit, and
-  refuses the push if it finds a DEFECT. The status stays `running`. After the second reviewed commit in a row with a DEFECT,
-  the engine parks the ticket when its session ends. [Local review](../README.md#local-review) has the rules.
+- **Local review.** Unless the config sets `LOCAL_REVIEW=off`, the same hook runs the review of the CI on the pushed
+  commit, and refuses the push if it finds a DEFECT. The status stays `running`. After the second reviewed commit in a row
+  with a DEFECT, the engine parks the ticket when its session ends. A push from a [session that a person
+  starts](../README.md#sessions-that-you-start-yourself) in the worktree gets the review too, but changes no status. [Local review](../README.md#local-review) has the rules.
 
 ## Keep it in sync
 

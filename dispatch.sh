@@ -17,8 +17,8 @@ load_config() { # <file>
   unset LINEAR_TEAM GH_REPO REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE GATES \
     BASE_BRANCH BRANCH_PREFIX MAX_JOBS MODEL MODE PERMISSION_MODE BUILD_LOCK LOOP_SLEEP \
     STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT MAX_TURNS MAX_RESUMES NOTIFY_CMD LINEAR_API_KEY \
-    REVIEW_CHECKS FINDINGS_GATE FINDING_LABELS DEFER_NITS LOCAL_REVIEW RULE_AFTER_DEFECTS RULE_AFTER_NITS \
-    SLOT_DIR MACHINE_MAX_JOBS REVIEW_CAP CI_CAP REVIEW_CONTRACT HIGH_RISK_PATHS AUTO_COMPACT_WINDOW \
+    REVIEW_CHECKS FINDINGS_GATE FINDING_LABELS DEFER_NITS LOCAL_REVIEW LOCAL_REVIEW_OFF_REASON RULE_AFTER_DEFECTS \
+    RULE_AFTER_NITS SLOT_DIR MACHINE_MAX_JOBS REVIEW_CAP CI_CAP REVIEW_CONTRACT HIGH_RISK_PATHS AUTO_COMPACT_WINDOW \
     PULL_LABEL PULL_STATE PULL_OWNER TICKET_TEMPLATE
   [ -f "$1" ] || die "config file not found: $1"
   CONFIG_DIR="$(cd "$(dirname "$1")" && pwd)"
@@ -42,7 +42,8 @@ load_config() { # <file>
   : "${STALL_TIMEOUT:=1800}" "${MAX_RESUMES:=2}" "${NOTIFY_CMD:=}"
   : "${JOB_BUDGET:=3600}" "${PROGRESS_TIMEOUT:=2400}" "${MAX_TURNS:=}"
   : "${SLOT_DIR:=}"
-  : "${REVIEW_CHECKS:=}" "${FINDINGS_GATE:=}" "${DEFER_NITS:=}" "${LOCAL_REVIEW:=}" "${FINDING_LABELS:=DEFECT
+  : "${REVIEW_CHECKS:=}" "${FINDINGS_GATE:=}" "${DEFER_NITS:=}" "${LOCAL_REVIEW:=}" "${LOCAL_REVIEW_OFF_REASON:=}"
+  : "${FINDING_LABELS:=DEFECT
 NEEDS JUSTIFICATION}"
   : "${REVIEW_CAP:=3}" "${CI_CAP:=10}" "${REVIEW_CONTRACT:=.github/review-contract.md}"
   # The default of the shared review in pcold/actions. Without a colon, because an empty value means that no diff is high-risk.
@@ -84,6 +85,25 @@ NEEDS JUSTIFICATION}"
   EVENTS="$DISPATCH_HOME/events"
   RULES="$DISPATCH_HOME/rules"
   PIDFILE="$DISPATCH_HOME/dispatch.pid"
+}
+find_local_review() { # sets LOCAL_REVIEW to the path of the project's review workflow, or to nothing if the config turns it off
+  local found why base="refs/remotes/origin/$BASE_BRANCH"
+  why="Set LOCAL_REVIEW to the path of the workflow, or set LOCAL_REVIEW=off with LOCAL_REVIEW_OFF_REASON=\"...\""
+  if [ "$LOCAL_REVIEW" = off ]; then
+    [[ "$LOCAL_REVIEW_OFF_REASON" = *[![:space:]]* ]] || die 'config: LOCAL_REVIEW=off needs LOCAL_REVIEW_OFF_REASON="..."'
+    LOCAL_REVIEW=""
+  elif [ -z "$LOCAL_REVIEW" ]; then
+    # On the branch that tickets start from, because the clone can have another one checked out. Only a workflow that
+    # local-review.sh can run counts, so that one which only sets a status, for example, is not taken for the review.
+    found="$(git -C "$REPO_DIR" grep --no-color --full-name -lE \
+      '^ *uses: *pcold/actions/\.github/workflows/claude-review\.yml@[A-Za-z0-9]' "$base" \
+      -- ':(top,glob).github/workflows/*review*.yml' 2> /dev/null)"
+    found="${found//"$base:"/}"
+    [ -n "$found" ] || die "no local review: no .github/workflows/*review*.yml at origin/$BASE_BRANCH in $REPO_DIR uses the" \
+      "review of pcold/actions. If it is new there, run git fetch. $why"
+    [[ "$found" != *$'\n'* ]] || die "no local review: more than one workflow has a review: ${found//$'\n'/, }. $why"
+    LOCAL_REVIEW="$found"
+  fi
 }
 
 # Every status change the engine makes, as "from to". docs/workflow.md draws the same ones, and
@@ -1158,11 +1178,17 @@ send_events() {
 }
 
 # ---------- jobs ----------
-install_push_guard() { # <ticket>; job.sh points the git of its session at these hooks
-  local hook dir="$DISPATCH_HOME/push-guard/$1" wt
+install_push_guard() { # <ticket>; job.sh points the git of its session at these hooks, and the clone that of its worktree
+  local hook dir="$DISPATCH_HOME/push-guard/$1" wt hooks key
   wt="$(sget "$1" worktree)"
   mkdir -p "$dir/hooks" && git config -f "$dir/gitconfig" core.hooksPath "$dir/hooks" &&
     git config -f "$dir/gitconfig" push.default simple || return 1
+  # For a session that a person starts in the worktree, which gets no variables from launch. CI_CAP does not limit it.
+  printf '%s=%q\n' DISPATCH_BY_HAND 1 DISPATCH_CI_CAP "" DISPATCH_PUSH_GUARD "$dir" DISPATCH_ENGINE "$ENGINE" \
+    DISPATCH_BASE_BRANCH "$BASE_BRANCH" DISPATCH_GH_REPO "$GH_REPO" DISPATCH_LOCAL_REVIEW "$LOCAL_REVIEW" \
+    DISPATCH_REVIEWS "$STATE/$1.reviews" > "$dir/env.tmp" && mv -f "$dir/env.tmp" "$dir/env" || return 1
+  hooks="$(cd "$wt" && git config --get-all --type=path core.hooksPath | grep -vxF "$dir/hooks" | tail -n 1)"
+  hooks="${hooks:-$(git -C "$wt" rev-parse --git-common-dir)/hooks}"
   # Git then ignores the project's hooks directory, so every hook that a session can trigger needs an entry.
   # Copies, and checked at each launch, because a hook installer in a session can write to this directory.
   for hook in applypatch-msg pre-applypatch post-applypatch pre-commit pre-merge-commit prepare-commit-msg \
@@ -1170,11 +1196,14 @@ install_push_guard() { # <ticket>; job.sh points the git of its session at these
     sendemail-validate post-index-change reference-transaction; do
     case "$hook" in post-index-change | reference-transaction)
       # Git runs these many times in a rebase or fetch, so only if the project has them.
-      (cd "$wt" && [ -x "$(git rev-parse --git-path hooks)/$hook" ]) || continue ;;
+      (cd "$wt" && [ -x "$hooks/$hook" ]) || continue ;;
     esac
     { [ -x "$dir/hooks/$hook" ] && cmp -s "$ENGINE/git-hook.sh" "$dir/hooks/$hook"; } ||
       { cp "$ENGINE/git-hook.sh" "$dir/hook.tmp" && mv -f "$dir/hook.tmp" "$dir/hooks/$hook"; } || return 1
   done
+  [ "$(git -C "$wt" rev-parse --git-path hooks)" != "$dir/hooks" ] || return 0
+  key="$(git -C "$wt" rev-parse --absolute-git-dir | sed 's/[][*?\\]/\\&/g')" &&
+    git -C "$REPO_DIR" config --replace-all "includeIf.gitdir:$key.path" "$dir/gitconfig"
 }
 track_own_branch() { # <branch>; a plain push must not depend on the git config of the host
   git -C "$REPO_DIR" config --replace-all "branch.$1.remote" origin &&
@@ -1623,6 +1652,7 @@ run() { # <run|once>
 status() {
   local t pid
   pid="$(loop_pid)"
+  echo "local review: ${LOCAL_REVIEW:-off ($LOCAL_REVIEW_OFF_REASON)}"
   echo "loop: ${pid:-not running}"
   echo "running: $(running_count) of $MAX_JOBS"
   echo "queued: $(queue_lines | tr '\n' ' ')"
@@ -1636,7 +1666,7 @@ status() {
   done
 }
 cleanup() { # <ticket>; removes the worktree and forgets the ticket, never discards work
-  local t wt branch
+  local t wt branch key
   t="$(norm_ticket "$1")"
   if [ -z "$t" ] || [ ! -f "$STATE/$t.state" ]; then die "no state for ticket '$1'"; fi
   # A pass must not start the ticket meanwhile. Each side writes its own file before it looks for the
@@ -1658,6 +1688,11 @@ cleanup() { # <ticket>; removes the worktree and forgets the ticket, never disca
     fi
   fi
   check_transition "$t" removed
+  # By its value, because the worktree that names the key can be gone.
+  git -C "$REPO_DIR" config --local --name-only --fixed-value --get-regexp '^includeif\.' \
+    "$DISPATCH_HOME/push-guard/$t/gitconfig" | while IFS= read -r key; do
+    git -C "$REPO_DIR" config --local --unset-all "$key"
+  done
   rm -rf "${DISPATCH_HOME:?}/push-guard/${t:?}"
   withdraw_ready "$t"
   if [ -f "$STATE/$t.reviews" ]; then
@@ -1685,8 +1720,8 @@ usage="usage: dispatch.sh <config> run|once|status|cleanup|hold|release <ticket>
 [ "$#" -ge 2 ] || die "$usage"
 load_config "$1"
 case "$2" in
-  run | once) run "$2" ;;
-  status) status ;;
+  run | once) find_local_review; run "$2" ;;
+  status) find_local_review; status ;;
   cleanup) cleanup "${3:-}" ;;
   hold | release) set_hold "$2" "${3:-}" ;;
   *) die "$usage" ;;

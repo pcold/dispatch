@@ -42,6 +42,8 @@ PROMPT_FILE="\$CONFIG_DIR/prompt.md"
 GATES='make a && make "b|c" \\1'
 LOOP_SLEEP=1
 NOTIFY_CMD="$T/notify"
+LOCAL_REVIEW=off
+LOCAL_REVIEW_OFF_REASON="a test"
 END
 }
 config() { printf '%s\n' "$@" >> "$T/config.sh"; }
@@ -2136,7 +2138,111 @@ test_local_review_needs_a_node_that_runs_typescript() {
   ! PATH="$T/bin:$PATH" dispatch once 2> "$T/err" || fail "started with an old Node.js"
   has "$T/err" "LOCAL_REVIEW needs Node.js 22.18 or later"
 }
-test_local_review_is_off_by_default() {
+project_review() { # <file...>; the project has its review in these workflows, and the config does not name one
+  local file
+  workflow
+  mkdir -p "$T/repo/.github/workflows"
+  for file in "$@"; do cp "$T/repo/review.yml" "$T/repo/.github/workflows/$file"; done
+  git -C "$T/repo" add .github && git -C "$T/repo" commit -q -m review && git -C "$T/repo" push -q origin main
+  config LOCAL_REVIEW= LOCAL_REVIEW_OFF_REASON=
+}
+no_local_review() { # <message>; run, once and status fail with it
+  local command
+  for command in run once status; do
+    ! perl -e 'alarm 10; exec @ARGV' "$BASH" "$ROOT/dispatch.sh" "$T/config.sh" "$command" > "$T/out" 2> "$T/err" ||
+      fail "$command works without a local review"
+    has "$T/err" "$1"
+    eq "$(cat "$T/out")" ""
+  done
+}
+test_unset_local_review_finds_the_workflow_of_the_project() {
+  project_review ai-review.yml
+  # One that only sets a status is not the review, and neither is one with another name.
+  echo '    uses: pcold/actions/.github/workflows/review-status.yml@main' > "$T/repo/.github/workflows/review-status.yml"
+  cp "$T/repo/review.yml" "$T/repo/.github/workflows/other.yml"
+  git -C "$T/repo" add .github; git -C "$T/repo" commit -q -m more; git -C "$T/repo" push -q origin main
+  # The base branch on origin counts, not what is checked out in the clone.
+  git -C "$T/repo" checkout -q -b old HEAD~2
+  dispatch status > "$T/out"
+  has "$T/out" "local review: .github/workflows/ai-review.yml"
+  queue 1
+  dispatch once; eventually started 1
+  work first; finds DEFECT; push_refused "the local review found a DEFECT"
+  finds; work fixed; push_passes
+  eq "$(reviews)" 2
+}
+test_project_without_a_local_review_is_refused() {
+  local why="no .github/workflows/*review*.yml at origin/main in $T/repo uses the review of pcold/actions"
+  queue 1
+  config "unset LOCAL_REVIEW LOCAL_REVIEW_OFF_REASON"
+  export LOCAL_REVIEW=off LOCAL_REVIEW_OFF_REASON="only the config counts"
+  no_local_review "$why"
+  has "$T/err" 'set LOCAL_REVIEW=off with LOCAL_REVIEW_OFF_REASON="..."'
+  [ ! -e "$T/d/state" ] || fail "started a pass"
+  # The other commands still work.
+  dispatch hold 1 || fail "hold needs a local review"
+  project_review a-review.yml b-review.yml
+  no_local_review "more than one workflow has a review: .github/workflows/a-review.yml, .github/workflows/b-review.yml"
+}
+test_local_review_is_not_turned_off_without_a_reason() {
+  local reason
+  for reason in "" " "; do
+    config "LOCAL_REVIEW_OFF_REASON='$reason'"
+    no_local_review 'LOCAL_REVIEW=off needs LOCAL_REVIEW_OFF_REASON="..."'
+  done
+}
+by_hand() { git -C "$T/wt/abc-1" "$@" 2> "$T/err"; } # without the variables of a session of the engine
+test_session_started_by_hand_gets_the_local_review() {
+  reviewed_session
+  finish 1 0 "DISPATCH_RESULT: stuck x"; dispatch once
+  eq "$(state 1 status)" stuck
+  finds DEFECT
+  ! by_hand push -q || fail "the push was not refused"
+  has "$T/err" "the local review found a DEFECT"
+  eq "$(origin_ref "$THING") $(reviews)" " 1"
+  ! by_hand push -q origin HEAD:main || fail "pushed to main"
+  has "$T/err" "dispatch: refused to push to main"
+  finds; work fixed; by_hand push -q || fail "the push failed: $(cat "$T/err")"
+  eq "$(origin_ref "$THING") $(reviews)" "$(git -C "$T/wt/abc-1" rev-parse HEAD) 2"
+  # Only in the worktree of the ticket, and only until its cleanup.
+  git -C "$T/repo" commit -q --allow-empty -m "in the clone"
+  git -C "$T/repo" push -q origin main || fail "refused a push from the clone"
+  eq "$(reviews)" 2
+  dispatch cleanup 1 > /dev/null
+  ! grep -i includeif "$T/repo/.git/config" || fail "kept a setting in the clone"
+}
+test_session_started_by_hand_can_go_on_after_a_park() {
+  config CI_CAP=1
+  reviewed_session
+  finds DEFECT; push_refused "This is fix attempt 1 of 1."
+  work second; push_refused "End with DISPATCH_RESULT: parked review-cap"
+  finish 1; dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
+  work third
+  ! by_hand push -q || fail "the push was not refused"
+  has "$T/err" "This is fix attempt 1 of 1."
+  finds; work fourth; by_hand push -q || fail "the push failed: $(cat "$T/err")"
+  # More than CI_CAP.
+  work fifth; by_hand push -q || fail "the push failed: $(cat "$T/err")"
+  eq "$(origin_ref "$THING") $(reviews)" "$(git -C "$T/wt/abc-1" rev-parse HEAD) 5"
+}
+test_hooks_of_the_project_run_once_for_a_session_started_by_hand() {
+  local hooks="$T/repo/.git/hooks"
+  mkdir -p "$hooks"
+  printf '#!/bin/sh\necho hooked >> "$1"\n' > "$hooks/commit-msg"; chmod +x "$hooks/commit-msg"
+  queue 1
+  dispatch once; eventually started 1
+  by_hand commit -q --allow-empty -m work || fail "the commit failed: $(cat "$T/err")"
+  eq "$(git -C "$T/wt/abc-1" log -1 --format=%s)" "work hooked"
+  git -C "$T/repo" config core.hooksPath .hooks
+  mkdir "$T/wt/abc-1/.hooks"
+  printf '#!/bin/sh\necho relative >> "$1"\n' > "$T/wt/abc-1/.hooks/commit-msg"; chmod +x "$T/wt/abc-1/.hooks/commit-msg"
+  by_hand commit -q --allow-empty -m work || fail "the commit failed: $(cat "$T/err")"
+  eq "$(git -C "$T/wt/abc-1" log -1 --format=%s)" "work relative"
+}
+test_local_review_that_is_off_with_a_reason() {
+  dispatch status > "$T/out"
+  has "$T/out" "local review: off (a test)"
   queue 1
   dispatch once; eventually started 1
   work first; push_passes
