@@ -2186,8 +2186,7 @@ test_head_that_moves_during_the_change_is_not_ready() {
   webhook
   reported
   checked . in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
-  checked ".isDraft = false | .headRefOid = \"$other\" | .oid = \"$other\"" in_review \
-    "the head is $other, not the reported $SHA" "7 draft=true"
+  checked ".isDraft = false | .headRefOid = \"$other\" | .oid = \"$other\"" running "" "7 draft=true"
   has "$T/d/dispatch.log" "ABC-1: PR #7 -> draft at $other: the head is $other"
   eq "$(sent)" ""
 }
@@ -2206,7 +2205,8 @@ test_mark_of_a_person_is_kept_until_a_push() {
     touch "$STUB/$down-down"; checked "$bad" in_review "failed checks: test" ""; rm "${STUB:?}/$down-down"
     has "$T/d/dispatch.log" "ABC-1: could not read who marked PR #7 ready, or when its branch was last pushed"
   done
-  checked "$bad | .headRefOid = \"$other\" | .oid = \"$other\"" in_review "the head is $other, not the reported $SHA" "7 draft=true"
+  checked "$bad | .headRefOid = \"$other\" | .oid = \"$other\" | .checks[0].status = \"QUEUED\"" in_review \
+    "the head is $other, not the reported $SHA, and its checks have not ended" "7 draft=true"
   # The mark of a workflow is no decision of a person.
   marked Bot 04; checked "$bad" in_review "failed checks: test" "7 draft=true"
 }
@@ -2330,8 +2330,9 @@ test_every_pull_request_action_is_exercised() {
   eq "$(state 1 status) $(state 1 reason)" "done could not read PR #7; see dispatch.log"
   row '.headRefName = "other"' "PR #7 is not from the branch of the ticket" ""
   row '.state = "CLOSED"' "PR #7 is CLOSED" ""
-  row '.headRefOid = "x"' "the head is x, not the reported $SHA" "7 draft=true"
+  row '.headRefOid = "x"' "the head is x, not the reported $SHA, and its checks have not ended" "7 draft=true"
   echo '{"head":"other","defects":0}' > "$T/d/state/ABC-1.reviews"
+  row '.checks[0].status = "QUEUED"' "the local review has not passed at $SHA" "7 draft=true"
   row . "the local review has not passed at $SHA" "7 draft=true"
   rm "$T/d/state/ABC-1.reviews"
   row '.oid = "x"' "GitHub does not list the checks of the head yet" ""
@@ -2353,7 +2354,9 @@ test_every_pull_request_action_is_exercised() {
   echo 0 > "$T/gate-exit"
   row '.mergeable = "CONFLICTING"' "" "7 draft=true" running
   finish 1; dispatch once
-  row '.mergeable = "CONFLICTING"' "PR #7 still has merge conflicts after a conflict round at this head" "7 draft=true"
+  # Parked tickets stay so, so put it back each time.
+  back() { sed 's/^status=.*/status=in_review/' "$T/d/state/ABC-1.state" > "$T/state"; cp "$T/state" "$T/d/state/ABC-1.state"; }
+  row '.mergeable = "CONFLICTING"' review-cap "7 draft=true" parked; back
   row '.isDraft = true | .mergeable = "UNKNOWN"' "GitHub has not checked PR #7 for merge conflicts yet" ""
   row '.isDraft = true' "PR #7 is marked ready, not confirmed yet" "7 draft=false"
   row '.mergeStateStatus = "BLOCKED"' "the merge state of PR #7 is BLOCKED" ""
@@ -2363,8 +2366,9 @@ test_every_pull_request_action_is_exercised() {
   sed -e 's/^status=.*/status=in_review/' -e '/^round=/d' "$T/d/state/ABC-1.state" > "$T/state"; cp "$T/state" "$T/d/state/ABC-1.state"
   row "$FINDINGS | .comments = [verdicts(\"BLOCK at 0123456\")]" "" "7 draft=true" running
   pr .; finish 1; dispatch once
-  # Parked tickets stay so, so put it back each time.
-  back() { sed 's/^status=.*/status=in_review/' "$T/d/state/ABC-1.state" > "$T/state"; cp "$T/state" "$T/d/state/ABC-1.state"; }
+  row '.headRefOid = "x" | .oid = "x"' "" "7 draft=true" running
+  finish 1; dispatch once
+  row '.headRefOid = "x" | .oid = "x"' review-cap "7 draft=true" parked; back
   config CI_CAP=1; echo x > "$T/d/push-guard/ABC-1/pushes"
   sed -E "s/^(round|conflict)=.*/other=1/" "$T/d/state/ABC-1.state" > "$T/state"; cp "$T/state" "$T/d/state/ABC-1.state"
   row '.mergeable = "CONFLICTING"' review-cap "7 draft=true" parked; back
@@ -2710,14 +2714,101 @@ test_merge_conflict_starts_a_conflict_round() {
   eq "$(state 1 conflict), $(state 1 round)" "2 $head, "
 }
 test_each_head_gets_only_one_conflict_round() {
+  webhook
   reported; round_done # which does not use up the conflict round
   checked "$CONFLICT" running "" ""
   eventually started 2
   finish 1; dispatch once
-  checked "$CONFLICT" in_review "PR #7 still has merge conflicts after a conflict round at this head" ""
-  dispatch once
+  checked "$CONFLICT" parked review-cap ""
+  parked_once "PR #7 still has merge conflicts after a conflict round at this head"
   started 2 || fail "started a second conflict round at the same head"
-  checked . in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
+}
+test_dirty_merge_state_alone_is_a_conflict() {
+  reported
+  checked '.mergeStateStatus = "DIRTY" | .mergeable = "UNKNOWN"' running "" ""
+  has "$T/d/dispatch.log" "ABC-1: conflict round 1: PR #7 has merge conflicts"
+}
+test_conflict_at_a_head_without_a_local_review_gets_a_round() {
+  workflow; config LOCAL_REVIEW=review.yml
+  reported
+  echo '{"head":"other","defects":0}' > "$T/d/state/ABC-1.reviews"
+  checked "$CONFLICT | .isDraft = false | .checks[0].status = \"QUEUED\"" in_review "the local review has not passed at $SHA" "7 draft=true"
+  checked "$CONFLICT" running "" ""
+  has "$T/d/dispatch.log" "ABC-1: conflict round 1: PR #7 has merge conflicts"
+}
+OTHER="${SHA%7}8" MOVED=".headRefOid = \"${SHA%7}8\" | .oid = \"${SHA%7}8\""
+test_moved_head_starts_a_round() {
+  local prompt="$STUB/calls/ABC-1/stdin"
+  reported
+  # As for a finding, the round waits for the checks at the head that the pull request has now.
+  checked "$MOVED | .checks[0].status = \"QUEUED\"" in_review "the head is $OTHER, not the reported $SHA, and its checks have not ended" ""
+  checked "$FINDINGS | $MOVED | .isDraft = false | .threads = [found(\"DEFECT\")]" running "" "7 draft=true"
+  eventually started 2
+  has "$T/d/dispatch.log" "ABC-1: fix round 1: the head is $OTHER, not the reported $SHA"
+  has "$prompt" "- The head of the pull request is $OTHER, not $SHA, which the last session reported."
+  has "$prompt" "\"git merge origin/$(state 1 branch)\""
+  has "$prompt" "- DEFECT at a.sh:5: https://r/0"
+  eq "$(state 1 round)" "1 $OTHER"
+  finish 1 0 "DISPATCH_RESULT: ready 7 $OTHER"; dispatch once
+  checked "$MOVED" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
+}
+test_moved_head_with_a_conflict_gets_a_conflict_round() {
+  local prompt="$STUB/calls/ABC-1/stdin"
+  reported
+  checked "$MOVED | $CONFLICT | .checks = []" running "" ""
+  eventually started 2
+  has "$T/d/dispatch.log" "ABC-1: conflict round 1: PR #7 has merge conflicts"
+  has "$prompt" "- The head of the pull request is $OTHER, not $SHA, which the last session reported."
+  has "$prompt" '"git merge origin/main"'
+  eq "$(state 1 conflict), $(state 1 round)" "1 $OTHER, "
+}
+test_moved_head_that_is_not_reported_after_its_round_parks() {
+  webhook
+  reported
+  checked "$MOVED" running "" ""
+  eventually started 2; finish 1; dispatch once
+  checked "$MOVED" parked review-cap ""
+  parked_once "the head is still $OTHER, not the reported $SHA, after a round at this head"
+  started 2 || fail "started a second round at the same head"
+}
+test_moved_head_over_a_cap_parks() {
+  webhook
+  reported
+  echo "round=3 $FIX" >> "$T/d/state/ABC-1.state"
+  checked "$MOVED | .isDraft = false" parked review-cap "7 draft=true"
+  has <(dispatch status) "parked: ABC-1 (review-cap) "
+  parked_once "no fix round is left under REVIEW_CAP=3: the head is $OTHER, not the reported one"
+  started 1 || fail "started a round over the cap"
+}
+test_moved_head_with_a_conflict_over_the_ci_cap_parks() {
+  webhook
+  config CI_CAP=1
+  reported
+  echo "$SHA" > "$T/d/push-guard/ABC-1/pushes"
+  checked "$MOVED | $CONFLICT" parked review-cap ""
+  parked_once "PR #7 has merge conflicts, and no round is left under CI_CAP=1"
+}
+test_status_warns_about_a_ticket_that_stays_in_review() {
+  local warning="warning: ABC-1 has been in_review for" since
+  aged() { # <minutes>; as if ABC-1 had its status since then
+    sed "s/^since=.*/since=$(($(date +%s) - $1 * 60))/" "$T/d/state/ABC-1.state" > "$T/state"; cp "$T/state" "$T/d/state/ABC-1.state"
+  }
+  reported
+  aged 90
+  ! dispatch status | grep -F "warning:" || fail "warned about another status"
+  checked '.checks[0].status = "QUEUED"' in_review "checks are still running" ""
+  ! dispatch status | grep -F "warning:" || fail "warned about a ticket that has just come into review"
+  aged 59
+  ! dispatch status | grep -F "warning:" || fail "warned before the hour was over"
+  aged 61
+  # Another pass or another reason does not start the hour again.
+  checked '.checks = []' in_review "no check has run at the head" ""
+  has <(dispatch status) "$warning 61 minutes: no check has run at the head"
+  # A ticket of an older engine has no time, so its hour starts with the first pass.
+  sed '/^since=/d' "$T/d/state/ABC-1.state" > "$T/state"; cp "$T/state" "$T/d/state/ABC-1.state"
+  ! dispatch status 2>&1 | grep -F -e "warning:" -e "dispatch.sh:" || fail "warned without a time"
+  dispatch once; since="$(state 1 since)"
+  [ "$(($(date +%s) - since))" -lt 60 ] || fail "recorded no time: '$since'"
 }
 test_conflict_round_waits_for_blockers_and_slots() {
   reported
@@ -2869,12 +2960,11 @@ test_ci_cap_parks_instead_of_a_conflict_round() {
   parked_once "PR #7 has merge conflicts, and no round is left under CI_CAP=1"
 }
 test_conflict_round_is_no_way_around_the_review_cap() {
-  local other="${SHA%7}8"
   webhook
   reported
   echo "round=3 $FIX" >> "$T/d/state/ABC-1.state"
-  checked "$FINDINGS | $CONFLICT | .threads = [found(\"DEFECT\")] | .headRefOid = \"$other\"" in_review \
-    "the head is $other, not the reported $SHA" ""
+  checked "$FINDINGS | $CONFLICT | .threads = [found(\"DEFECT\")] | .headRefOid = \"$OTHER\"" in_review \
+    "the head is $OTHER, not the reported $SHA, and its checks have not ended" ""
   # GitHub may start no checks while there is a conflict, and the findings count all the same.
   checked "$FINDINGS | $CONFLICT | .isDraft = false | .checks = [] | .threads = [found(\"DEFECT\")]" parked review-cap "7 draft=true"
   parked_once "PR #7 has merge conflicts, and no round is left under REVIEW_CAP=3"
