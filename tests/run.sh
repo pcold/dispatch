@@ -3501,7 +3501,7 @@ Text 3"
 test_ready_state_and_owner_come_from_the_config() {
   pull_on "PULL_STATE='Up Next'" "PULL_OWNER='Agent One'"
   board '{n: 1}, {n: 2, state: "Up Next"}, {n: 3, state: "Up Next", description: null},
-    {n: 4, state: "Up Next", description: "Intro\n\n* **Owner:** agent one (since May)\r\nOwner: other"},
+    {n: 4, state: "Up Next", description: "Intro\n\n* **Owner:** agent one (since May (EU))\r\nOwner: other"},
     {n: 5, state: "Up Next", description: "Owner: Agent One Two"}, {n: 6, state: "Up Next", description: "Owner: other\nOwner: Agent One"},
     {n: 7, state: "Up Next", description: "The owner: Agent One"}'
   pulls ABC-4

@@ -1052,7 +1052,7 @@ ready_issues() { # prints each issue that is ready as a line of JSON, the most u
   done
   # The priority 0 means that the issue has none.
   printf '%s' "$issues" | jq -cs --arg owner "$PULL_OWNER" '
-    def name: gsub("\\([^()]*\\)"; "") | gsub("^[\\s*_]+|[\\s*_]+$"; "") | ascii_downcase;
+    def name: until(test("\\([^()]*\\)") | not; gsub("\\([^()]*\\)"; "")) | gsub("^[\\s*_]+|[\\s*_]+$"; "") | ascii_downcase;
     def owner: [split("\n")[] | capture("^[-+*_>#\\s]*owner[*_\\s]*:(?<name>.*)$"; "i").name][0] // "" | name;
     map(select($owner == "" or (.description // "" | owner) == ($owner | name))) |
     sort_by((if .priority == 0 then 5 else .priority end), .createdAt)[]'
