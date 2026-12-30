@@ -7,7 +7,8 @@
 # answers from $STUB/pr.json, which tests/run.sh writes, with one thread on each page, or only the first page
 # without --paginate and a cursor. A thread is an object, or true or false for an ordinary one that is resolved or not.
 # It fails without that file. A mutation is recorded in $STUB/answers and in the thread, and fails while $STUB/answer-down
-# exists. $STUB/gh-calls has the command of every call.
+# exists. $STUB/marked.json has the last event that marked a pull request ready, by default none, and $STUB/pushed the time of
+# the last push. $STUB/gh-calls has the command of every call.
 # shellcheck disable=SC2016
 echo "$1 $2" >> "$STUB/gh-calls"
 [ ! -f "$STUB/gh-down" ] || exit 1
@@ -28,6 +29,10 @@ case "$1 $2" in
     case "$*" in *'headRefName: $branch'*)
       [ -f "$STUB/inputs.json" ] || { echo '{"data":{"repository":{"pullRequests":{"nodes":[]}}}}'; exit; }
       exec jq '{data: {repository: {pullRequests: {nodes: .}}}}' "$STUB/inputs.json" ;;
+    *'headRefName timelineItems(last: 1, itemTypes: [READY_FOR_REVIEW_EVENT])'*)
+      [ ! -f "$STUB/marks-down" ] || exit 1
+      [ -f "$STUB/marked.json" ] || { echo '{"data":{"repository":{"pullRequest":{"headRefName":"b","timelineItems":{"nodes":[]}}}}}'; exit; }
+      exec jq '{data: {repository: {pullRequest: {headRefName: "b", timelineItems: {nodes: [.]}}}}}' "$STUB/marked.json" ;;
     *'mutation($thread: ID!'*)
       [ ! -f "$STUB/answer-down" ] || { echo "stub: no answer" >&2; exit 1; }
       for arg in "$@"; do case "$arg" in thread=*) id="${arg#*=}" ;; reply=*) reply="${arg#*=}" ;; body=*) body="${arg#*=}" ;; esac; done
@@ -49,6 +54,11 @@ case "$1 $2" in
         + {fixes: {nodes: [($pr.commits // [])[] | {commit: .}]}, reviewThreads: {nodes: $page}})}}}' "$STUB/pr.json" ;;
   "api repos/"*/compare/*) # $STUB/base is the commit that the branch is based on
     exec cat "$STUB/base" ;;
+  "api -X") # GET repos/.../activity
+    case "$*" in *"/activity -f ref=refs/heads/b -F per_page=1") ;; *) exit 1 ;; esac
+    [ ! -f "$STUB/pushes-down" ] || { echo '{"message": "Not Found"}'; exit 1; }
+    [ -f "$STUB/pushed" ] || { echo '[]'; exit; }
+    exec jq -R '[{timestamp: .}]' "$STUB/pushed" ;;
 esac
 file=prs.json filter=.
 case "$*" in

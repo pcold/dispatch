@@ -411,11 +411,38 @@ pr_action() { # <ticket> <ticket column> <pull request> <check> <merge> <pr> <sh
   action=leave reason=""
   log "$1: undeclared pull request action: $2 $3 $4 $5"
 }
-set_draft() { # <ticket> <draft|ready> <pr> <sha> <reason>
+stays_ready() { # <ticket> <pr>; 0 if a person marked it ready and nobody has pushed since, 1 if not, 2 if GitHub does not answer
+  local at branch pushed
+  # The engine can have the GitHub account of that person, so it keeps in mind what it marked itself.
+  [ "$(sget "$1" marked)" != "$2" ] || return 1
+  # shellcheck disable=SC2016
+  read -r at branch <<< "$(gh api graphql -f owner="${GH_REPO%%/*}" -f repo="${GH_REPO#*/}" -F pr="$2" -f query='
+    query($owner: String!, $repo: String!, $pr: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $pr) {
+      headRefName timelineItems(last: 1, itemTypes: [READY_FOR_REVIEW_EVENT]) { nodes {
+        ... on ReadyForReviewEvent { createdAt actor { __typename } }
+      } }
+    } } }' < /dev/null 2>> "$DISPATCH_HOME/dispatch.log" | jq -r '.data.repository.pullRequest // empty |
+    "\((.timelineItems.nodes[0] | select(.actor.__typename == "User") | .createdAt) // "-") \(.headRefName)"' 2>> "$DISPATCH_HOME/dispatch.log")"
+  [ -n "$branch" ] || return 2
+  [ "$at" != - ] || return 1
+  # Not the date of the head, because a commit can be much older than its push.
+  pushed="$(gh api -X GET "repos/$GH_REPO/activity" -f ref="refs/heads/$branch" -F per_page=1 < /dev/null 2>> "$DISPATCH_HOME/dispatch.log" |
+    jq -r '.[0].timestamp // 0' 2>> "$DISPATCH_HOME/dispatch.log")"
+  [ -n "$pushed" ] || return 2
+  [[ ! "$pushed" > "$at" ]]
+}
+set_draft() { # <ticket> <draft|ready> <pr> <sha> <reason>; leaves a pull request ready if stays_ready
   local undo=""
-  [ "$2" = ready ] || undo=--undo
+  if [ "$2" = ready ]; then
+    sset "$1" marked "$3" # first, so that a crash cannot make it look like the mark of a person
+  else
+    undo=--undo
+    stays_ready "$1" "$3"
+    case "$?" in 0) return 0 ;; 2) log "$1: could not read who marked PR #$3 ready"; return 1 ;; esac
+  fi
   if gh pr ready "$3" -R "$GH_REPO" ${undo:+"$undo"} < /dev/null > /dev/null 2>> "$DISPATCH_HOME/dispatch.log"; then
     log "$1: PR #$3 -> $2 at $4: $5"
+    [ "$2" = ready ] || sset "$1" marked ""
   else
     log "$1: could not change PR #$3 to $2 at $4: $5"
     return 1
@@ -429,6 +456,7 @@ draft_branch_prs() { # <ticket> <branch> <reason>; must succeed before a session
     [ -z "$pr" ] || set_draft "$1" draft "$pr" "$sha" "$3" || return 1
   done <<< "$(printf '%s' "$prs" |
     jq -r '.[] | select(.isDraft == false and .isCrossRepository != true) | "\(.number) \(.headRefOid)"')"
+  sset "$1" marked "" # also if a person had made it a draft
 }
 draft_before() { # <ticket> <resume-queued|retry-queued> [detail]; if it fails, the start of the session tries it again
   local action reason
@@ -621,6 +649,7 @@ check_pr() { # <ticket>; its session reported a ready pull request
       [ "$(sget "$t" status)" != merged ] || return 0
       ;;
     draft | ready)
+      [ "$found" = ready ] || sset "$t" marked "" # whoever marks it ready next is not the engine, unless set_draft says so
       read -r check <<< "$(ready_check "$info" "$sha")"
       detail="${check#* }" check="${check%% *}"
       # A push with --no-verify skips the hook that runs the local review.
@@ -676,16 +705,19 @@ check_pr() { # <ticket>; its session reported a ready pull request
     *) because "$t" "$reason" ;;
   esac
 }
-# What a parked ticket waits for, as "<base> <label> <comment> <merged> <closed>", each 0 if there is none:
+# What a parked ticket waits for, as "<base> <label> <comment> <merged> <closed> <ready> <approval> <resolved>", each 0 if there is none:
 #   base     the commit of BASE_BRANCH that its pull request is based on; a merge into BASE_BRANCH alone does not change it
 #   label    the time at which a person last added or removed a label; not the labels, because workflows change them too
 #   comment  the time of the last comment, review comment or answer in a thread by a person who can decide something
 #   merged   1 if the ticket of a "blocked-by:" reason has a merged pull request, "-" if GitHub does not say
 #   closed   1 if that ticket is closed in Linear, "-" if Linear does not say
+#   ready    the time at which a person last marked a pull request ready
+#   approval the time of the last approval by a person who can decide something
+#   resolved the number of review threads that a person has resolved, because GitHub does not say when
 park_inputs() { # <ticket> <reason>; fails if GitHub does not answer
-  local head label="" comment="" base=0 merged=0 closed=0
+  local head label="" comment="" ready="" approval="" resolved="" base=0 merged=0 closed=0
   # shellcheck disable=SC2016
-  read -r head label comment <<< "$(gh api graphql -f owner="${GH_REPO%%/*}" -f repo="${GH_REPO#*/}" -f branch="$(sget "$1" branch)" -f query='
+  read -r head label comment ready approval resolved <<< "$(gh api graphql -f owner="${GH_REPO%%/*}" -f repo="${GH_REPO#*/}" -f branch="$(sget "$1" branch)" -f query='
     query($owner: String!, $repo: String!, $branch: String!) { repository(owner: $owner, name: $repo) {
       pullRequests(headRefName: $branch, first: 30, orderBy: {field: CREATED_AT, direction: DESC}) { nodes {
         headRefOid isCrossRepository
@@ -694,8 +726,12 @@ park_inputs() { # <ticket> <reason>; fails if GitHub does not answer
           ... on UnlabeledEvent { createdAt actor { __typename } }
         } }
         comments(last: 100) { nodes { author { __typename } authorAssociation viewerDidAuthor createdAt body } }
-        reviews(last: 10, states: [COMMENTED, CHANGES_REQUESTED]) { nodes { author { __typename } authorAssociation
-          viewerDidAuthor createdAt: submittedAt body first: comments(first: 1) { nodes { body } } } }
+        marks: timelineItems(last: 20, itemTypes: [READY_FOR_REVIEW_EVENT]) { nodes {
+          ... on ReadyForReviewEvent { createdAt actor { __typename } }
+        } }
+        threads: reviewThreads(last: 100) { nodes { isResolved resolvedBy { login } } }
+        reviews(last: 10, states: [COMMENTED, CHANGES_REQUESTED, APPROVED]) { nodes { author { __typename } authorAssociation
+          viewerDidAuthor state createdAt: submittedAt body first: comments(first: 1) { nodes { body } } } }
       } }
     } }' < /dev/null 2>> "$DISPATCH_HOME/dispatch.log" | jq -r '
     .data.repository.pullRequests.nodes | map(select(.isCrossRepository | not)) |
@@ -703,9 +739,13 @@ park_inputs() { # <ticket> <reason>; fails if GitHub does not answer
     def by_person: .author.__typename == "User" and (.authorAssociation | test("^(OWNER|MEMBER|COLLABORATOR)$")) and
       ((.viewerDidAuthor and (.first.nodes[0].body // .body | startswith("🤖 dispatch:"))) | not);
     [.[].labels.nodes[] | select(.actor.__typename == "User") | .createdAt] as $labels |
-    [.[] | (.comments, .reviews).nodes[] | select(by_person) | .createdAt] as $comments |
-    "\(.[0].headRefOid // 0) \($labels | max // 0) \($comments | max // 0)"' 2>> "$DISPATCH_HOME/dispatch.log")"
-  [ -n "$comment" ] || return 1
+    [.[] | (.comments, .reviews).nodes[] | select(by_person)] as $said |
+    [$said[] | select(.state != "APPROVED") | .createdAt] as $comments | [$said[] | select(.state == "APPROVED") | .createdAt] as $approvals |
+    [.[].marks.nodes[] | select(.actor.__typename == "User") | .createdAt] as $marks |
+    # GitHub gives a bot that resolves a thread the type User too, so only its login tells.
+    [.[].threads.nodes[] | select(.isResolved and (.resolvedBy.login // "[bot]" | endswith("[bot]") | not))] as $resolved |
+    "\(.[0].headRefOid // 0) \($labels | max // 0) \($comments | max // 0) \($marks | max // 0) \($approvals | max // 0) \($resolved | length)"' 2>> "$DISPATCH_HOME/dispatch.log")"
+  [ -n "$resolved" ] || return 1
   if [ "$head" != 0 ]; then
     # Only the first page lists the changed files.
     base="$(gh api "repos/$GH_REPO/compare/$BASE_BRANCH...$head?per_page=1&page=2" --jq .merge_base_commit.sha \
@@ -717,18 +757,23 @@ park_inputs() { # <ticket> <reason>; fails if GitHub does not answer
     is_closed_in_linear "${2#*:}"
     case "$?" in 0) closed=1 ;; 2) closed=- ;; esac
   fi
-  echo "$base $label $comment $merged $closed"
+  echo "$base $label $comment $merged $closed $ready $approval $resolved"
 }
 check_inputs() { # <ticket>; lets a parked ticket run again if one of its inputs is new
-  local now base label comment merged closed old_base old_label old_comment old_merged old_closed changed="" reviews="$STATE/$1.reviews"
+  local now base label comment merged closed ready approval resolved changed="" reviews="$STATE/$1.reviews"
+  local old_base old_label old_comment old_merged old_closed old_ready old_approval old_resolved
   now="$(park_inputs "$1" "$(sget "$1" reason)")" || return 0
-  read -r base label comment merged closed <<< "$now"
-  read -r old_base old_label old_comment old_merged old_closed <<< "$(sget "$1" inputs)"
+  read -r base label comment merged closed ready approval resolved <<< "$now"
+  read -r old_base old_label old_comment old_merged old_closed old_ready old_approval old_resolved <<< "$(sget "$1" inputs)"
   if [ -z "$old_base" ]; then sset "$1" inputs "$now"; return 0; fi
   # Only something newer counts. A deleted comment, or a blocker that GitHub or Linear cannot confirm now, does not.
   [ "$base" = 0 ] || [ "$base" = "$old_base" ] || changed="base"
   [[ ! "$label" > "$old_label" ]] || changed="labels"
   [[ ! "$comment" > "$old_comment" ]] || changed="comments"
+  # An older engine did not record these three, so what they are now is no change.
+  [[ ! "$ready" > "${old_ready:-$ready}" ]] || changed="ready"
+  [[ ! "$approval" > "${old_approval:-$approval}" ]] || changed="approval"
+  [ "$resolved" -le "${old_resolved:-$resolved}" ] || changed="threads"
   # If the blocker was finished in one of the two ways, the other one is no news.
   if [ "$old_merged" != 1 ] && [ "$old_closed" != 1 ]; then
     case "$old_merged$merged $old_closed$closed" in "01 "* | *" 01") changed="blocker" ;; esac
@@ -737,7 +782,8 @@ check_inputs() { # <ticket>; lets a parked ticket run again if one of its inputs
     # What was not known can be older than the park, so it is recorded and not taken for a change.
     [ "$old_merged" != - ] || old_merged="$merged"
     [ "$old_closed" != - ] || old_closed="$closed"
-    sset "$1" inputs "$old_base $old_label $old_comment $old_merged $old_closed"
+    # The number of now, so that a thread that a person opens and resolves again counts.
+    sset "$1" inputs "$old_base $old_label $old_comment $old_merged $old_closed $ready $approval $resolved"
     return 0
   fi
   if [ -s "$reviews" ]; then
@@ -997,7 +1043,8 @@ An earlier session may have started this ticket. Check the worktree, the branch 
 commits and uncommitted changes, do not repeat finished work, and never open a second pull request.
 
 Open the pull request as a draft, with "gh pr create --draft", and leave it a draft. The engine marks it ready after its
-own check of the reported head.
+own check of the reported head. If it is ready already, a person may have decided that, so do not make it a draft unless
+you push.
 
 Every push starts CI and can start a review, and both cost money. So handle what CI and the AI review find in rounds:
 
