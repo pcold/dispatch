@@ -154,6 +154,7 @@ TRANSITIONS="
 queued running
 queued merged
 queued stuck
+queued parked
 queued removed
 running done
 running waiting
@@ -162,10 +163,12 @@ running parked
 waiting running
 waiting merged
 waiting stuck
+waiting parked
 waiting removed
 stuck running
 stuck waiting
 stuck merged
+stuck parked
 stuck removed
 parked waiting
 parked merged
@@ -271,11 +274,16 @@ mark_merged() { # <ticket> <pr> <sha> <reason>; fails if the event is not saved,
   set_status "$1" merged
 }
 park() { # <ticket> <rule> [detail]; fails if the event is not saved, so that the next pass tries again
-  local note="$2${3:+: $3}"
-  # An attempt can park the ticket only once, so its number keeps a second try from sending the event again.
-  queue_event parked "$1" "" "" "$note" "$(sget "$1" attempt)" || return 1
+  local note="$2${3:+: $3}" key
+  # The result of an attempt can park the ticket only once, so its number keeps a second try from sending the event again.
+  key="$(sget "$1" attempt)"
+  [[ "$2" != blocker-canceled:* ]] || key="$key-$(date +%s)" # without a result, so each time is an event of its own
+  queue_event parked "$1" "" "" "$note" "$key" || return 1
   sset "$1" unparked ""
-  sset "$1" inputs "$(park_inputs "$1" "$2")" # if GitHub does not answer, the next pass records them
+  [[ "$2" != blocked-by:* ]] || sset "$1" blocker "${2#*:}"
+  # If it is parked already, a decision of a person that no pass has seen yet must still count.
+  # If GitHub does not answer, the next pass records them.
+  [ "$(sget "$1" status)" = parked ] || sset "$1" inputs "$(park_inputs "$1")"
   sset "$1" reason "$2"
   set_status "$1" parked
   log "$1: parked: $note"
@@ -396,15 +404,10 @@ linear() { # <request>; sends JSON to the Linear API and prints the answer, fail
   fi
   printf '%s' "$answer"
 }
-is_closed_in_linear() { # <ticket>; 0 if it is Done or Canceled, 1 if not, 2 without a key or an answer
-  local answer
-  answer="$(linear "{\"query\":\"{ issue(id: \\\"$1\\\") { state { type } } }\"}")" || return 2
-  # The types are the same in every team, unlike the names of the states.
-  case "$(printf '%s' "$answer" | jq -r '.data.issue.state.type // empty' 2>/dev/null)" in
-    completed | canceled) return 0 ;;
-    "") return 2 ;; # an error, which can also come with HTTP 200
-  esac
-  return 1
+linear_state() { # <ticket>; prints the type of its state, or nothing without a key or an answer
+  # The types are the same in every team, unlike the names of the states. An error can also come with HTTP 200.
+  printf '%s' "$(linear "{\"query\":\"{ issue(id: \\\"$1\\\") { state { type } } }\"}")" |
+    jq -r '.data.issue.state.type // empty' 2>/dev/null
 }
 start_in_linear() { # <ticket>; moves its issue to In Progress, but only forward; a failure is only logged
   local answer type state name why
@@ -431,15 +434,28 @@ start_in_linear() { # <ticket>; moves its issue to In Progress, but only forward
   why="$(linear_error "$answer")"
   log "$1: could not move it to In Progress in Linear${why:+: $why}"
 }
-open_blocker() { # <ticket>; prints the first blocker that is neither merged nor closed in Linear
-  local item b
-  blockers "$1" | while IFS= read -r item; do
+unfinished_blocker() { # <ticket> [blocker that its session named]; prints nothing if every blocker is merged or Done, else a
+  # reason to park the ticket: "blocker-canceled:<ticket>", or "blocked-by:" with the first open one if none is canceled
+  local item b merged open=""
+  while IFS= read -r item; do
     case "$item" in none | nothing | -) continue ;; esac
     b="$(norm_ticket "$item")"
-    if [ -z "$b" ]; then echo "'$item', which is not a $LINEAR_TEAM ticket"; break; fi
-    # Not its status here: "done" only means that its session reported a pull request.
-    if ! is_merged "$b" && ! is_closed_in_linear "$b"; then echo "$b"; break; fi
-  done
+    if [ -z "$b" ]; then
+      b="'$item', which is not a $LINEAR_TEAM ticket"
+    else
+      # Not its status here: "done" only means that its session reported a pull request.
+      is_merged "$b"
+      merged="$?"
+      [ "$merged" != 0 ] || continue
+      case "$(linear_state "$b")" in
+        completed) continue ;;
+        # Without an answer from GitHub, it can still be merged.
+        canceled) if [ "$merged" = 1 ]; then echo "blocker-canceled:$b"; return; fi ;;
+      esac
+    fi
+    open="${open:-$b}"
+  done < <([ -z "${2:-}" ] || echo "$2"; blockers "$1")
+  [ -z "$open" ] || echo "blocked-by:$open"
 }
 claim_slot() { # <ticket>; locks a free slot in SLOT_DIR as descriptor 9; fails if there is none
   # The job inherits the descriptor, so the kernel frees the slot when the job ends, also after a crash.
@@ -475,11 +491,16 @@ start_ticket() { # <ticket>; 0 launched, finished or refused, 1 this ticket must
   fi
   [ "$(running_count)" -lt "$MAX_JOBS" ] || return 2
   [ ! -e "$STATE/$t.held" ] || return 1
-  blocker="$(open_blocker "$t")"
-  if [ -n "$blocker" ]; then
-    because "$t" "blocked by $blocker"
-    return 1
-  fi
+  blocker="$(unfinished_blocker "$t")"
+  case "$blocker" in
+    blocker-canceled:*)
+      sset "$t" blocker none # it is from the ticket file, not from a session
+      park "$t" "$blocker" || return 1
+      return 0
+      ;;
+    ?*) because "$t" "blocked by ${blocker#*:}"; return 1 ;;
+  esac
+  [[ "$(sget "$t" reason)" != "blocked by "* ]] || because "$t" "every blocker is finished"
   claim_slot "$t" || return 2
   # Only a check until the launch, because git can start a daemon, which would inherit the slot and keep it.
   exec 9>&-
@@ -895,18 +916,19 @@ check_pr() { # <ticket>; its session reported a ready pull request
     *) because "$t" "$reason" ;;
   esac
 }
-# What a parked ticket waits for, as "<base> <label> <comment> <merged> <closed> <ready> <approval> <resolved>",
+# What a parked ticket waits for besides its blockers, as "<base> <label> <comment> 0 0 <ready> <approval> <resolved>",
 # each 0 if there is none:
 #   base     the commit of BASE_BRANCH that its pull request is based on; a merge into BASE_BRANCH alone does not change it
 #   label    the time at which a person last added or removed a label; not the labels, because workflows change them too
 #   comment  the time of the last comment, review comment or answer in a thread by a person who can decide something
-#   merged   1 if the ticket of a "blocked-by:" reason has a merged pull request, "-" if GitHub does not say
-#   closed   1 if that ticket is closed in Linear, "-" if Linear does not say
+#   0 0      an older engine kept something about the blocker here, and its tickets can still be parked
 #   ready    the time at which a person last marked a pull request ready
 #   approval the time of the last approval by a person who can decide something
 #   resolved how many of the last 100 review threads a person has resolved, because GitHub does not say when
-park_inputs() { # <ticket> <reason>; fails if GitHub does not answer
-  local head label="" comment="" ready="" approval="" resolved="" base=0 merged=0 closed=0
+park_inputs() { # <ticket>; fails if GitHub does not answer
+  local head label="" comment="" ready="" approval="" resolved="" base=0
+  # A ticket that never started has no branch, and without a name GitHub could give the pull requests of other branches.
+  [ -n "$(sget "$1" branch)" ] || { echo "0 0 0 0 0 0 0 0"; return; }
   # shellcheck disable=SC2016
   read -r head label comment ready approval resolved <<< "$(gh api graphql -f owner="${GH_REPO%%/*}" -f repo="${GH_REPO#*/}" -f branch="$(sget "$1" branch)" -f query='
     query($owner: String!, $repo: String!, $branch: String!) { repository(owner: $owner, name: $repo) {
@@ -942,22 +964,16 @@ park_inputs() { # <ticket> <reason>; fails if GitHub does not answer
     base="$(gh api "repos/$GH_REPO/compare/$BASE_BRANCH...$head?per_page=1&page=2" --jq .merge_base_commit.sha \
       < /dev/null 2>> "$DISPATCH_HOME/dispatch.log")" && [[ "$base" =~ ^[0-9a-f]{40}$ ]] || return 1
   fi
-  if [[ "$2" = blocked-by:* ]]; then
-    is_merged "${2#*:}"
-    case "$?" in 0) merged=1 ;; 2) merged=- ;; esac
-    is_closed_in_linear "${2#*:}"
-    case "$?" in 0) closed=1 ;; 2) closed=- ;; esac
-  fi
-  echo "$base $label $comment $merged $closed $ready $approval $resolved"
+  echo "$base $label $comment 0 0 $ready $approval $resolved"
 }
 check_inputs() { # <ticket>; lets a parked ticket run again if one of its inputs is new
-  local now base label comment merged closed ready approval resolved head changed="" reviews="$STATE/$1.reviews"
-  local old_base old_label old_comment old_merged old_closed old_ready old_approval old_resolved
-  now="$(park_inputs "$1" "$(sget "$1" reason)")" || return 0
-  read -r base label comment merged closed ready approval resolved <<< "$now"
-  read -r old_base old_label old_comment old_merged old_closed old_ready old_approval old_resolved <<< "$(sget "$1" inputs)"
+  local now base label comment ready approval resolved changed=""
+  local old_base old_label old_comment old_ready old_approval old_resolved
+  now="$(park_inputs "$1")" || return 0
+  read -r base label comment _ _ ready approval resolved <<< "$now"
+  read -r old_base old_label old_comment _ _ old_ready old_approval old_resolved <<< "$(sget "$1" inputs)"
   if [ -z "$old_base" ]; then sset "$1" inputs "$now"; return 0; fi
-  # Only something newer counts. A deleted comment, or a blocker that GitHub or Linear cannot confirm now, does not.
+  # Only something newer counts. A deleted comment does not.
   [ "$base" = 0 ] || [ "$base" = "$old_base" ] || changed="base"
   [[ ! "$label" > "$old_label" ]] || changed="labels"
   [[ ! "$comment" > "$old_comment" ]] || changed="comments"
@@ -965,18 +981,30 @@ check_inputs() { # <ticket>; lets a parked ticket run again if one of its inputs
   [[ ! "$ready" > "${old_ready:-$ready}" ]] || changed="ready"
   [[ ! "$approval" > "${old_approval:-$approval}" ]] || changed="approval"
   [ "$resolved" -le "${old_resolved:-$resolved}" ] || changed="threads"
-  # If the blocker was finished in one of the two ways, the other one is no news.
-  if [ "$old_merged" != 1 ] && [ "$old_closed" != 1 ]; then
-    case "$old_merged$merged $old_closed$closed" in "01 "* | *" 01") changed="blocker" ;; esac
-  fi
-  if [ -z "$changed" ]; then
-    # What was not known can be older than the park, so it is recorded and not taken for a change.
-    [ "$old_merged" != - ] || old_merged="$merged"
-    [ "$old_closed" != - ] || old_closed="$closed"
-    # The number of now, so that a thread that a person opens and resolves again counts.
-    sset "$1" inputs "$old_base $old_label $old_comment $old_merged $old_closed $ready $approval $resolved"
-    return 0
-  fi
+  if [ -n "$changed" ]; then unpark "$1" "$changed"; return; fi
+  # The number of now, so that a thread that a person opens and resolves again counts.
+  sset "$1" inputs "$old_base $old_label $old_comment 0 0 $ready $approval $resolved"
+}
+check_blockers() { # <ticket>; lets a ticket that is parked for a blocker run again once every blocker is finished
+  local reason named blocker
+  reason="$(sget "$1" reason)" named="$(sget "$1" blocker)"
+  case "$reason" in blocked-by:* | blocker-canceled:*) ;; *) return 0 ;; esac
+  # The reason can change to another blocker below. An older engine saved the one that the session named only there.
+  [ -n "$named" ] || { named="${reason#*:}"; sset "$1" blocker "$named"; }
+  blocker="$(unfinished_blocker "$1" "$named")"
+  case "$blocker" in
+    "$reason") ;;
+    "")
+      log "$1: every blocker is finished"
+      sset "$1" unblocked "$(sget "$1" unblocked) $named"
+      unpark "$1" blocker
+      ;;
+    blocker-canceled:*) park "$1" "$blocker" ;;
+    *) because "$1" "$blocker" ;;
+  esac
+}
+unpark() { # <ticket> <input that is new>
+  local head reviews="$STATE/$1.reviews"
   if [ -s "$reviews" ]; then
     # local-review.sh refuses every push after a record that parks, so the ticket gets its fix attempts again.
     if ! jq -sc 'if .[-1].parks then .[-1] += {parks: false, round: 0} else . end | .[]' "$reviews" > "$reviews.tmp" ||
@@ -988,11 +1016,12 @@ check_inputs() { # <ticket>; lets a parked ticket run again if one of its inputs
     read -r _ head <<< "$(sget "$1" round)"
     [ -z "$head" ] || sset "$1" round "0 $head"
   fi
-  draft_before "$1" resume-queued "a change: $changed"
-  sset "$1" unparked "This ticket was parked: $(sget "$1" reason). Since then there is a new input: $changed."
+  # Without a branch, that would change the pull requests of other tickets.
+  [ -z "$(sget "$1" branch)" ] || draft_before "$1" resume-queued "a change: $2"
+  sset "$1" unparked "This ticket was parked: $(sget "$1" reason). Since then there is a new input: $2."
   sset "$1" resumes 0
   set_status "$1" waiting
-  because "$1" "no longer parked, because of a change: $changed"
+  because "$1" "no longer parked, because of a change: $2"
 }
 check_prs() {
   local t n next="" min=0 max=0
@@ -1001,13 +1030,16 @@ check_prs() {
       "done" | in_review | ready_to_merge) check_pr "$t" ;;
       waiting | stuck) check_branch "$t" ;;
       parked)
+        check_blockers "$t"
+        [ "$(sget "$t" status)" = parked ] || continue
         n="$(sget "$t" checked)" n="${n:-0}"
         if [ -z "$next" ] || [ "$n" -lt "$min" ]; then next="$t" min="$n"; fi
         [ "$n" -le "$max" ] || max="$n"
         ;;
     esac
   done
-  # Only one parked ticket in each pass, in turn, so that many of them cannot use up the request limit of GitHub.
+  # Apart from its blockers, only one parked ticket in each pass, in turn, so that many of them cannot use up the request
+  # limit of GitHub.
   [ -n "$next" ] || return 0
   sset "$next" checked "$((max + 1))"
   check_branch "$next"
@@ -1454,6 +1486,10 @@ finish_job() { # <ticket> [why the engine stopped it]
   sset "$t" exit_code "${code:-unknown}"
   sset "$t" result "$result"
   block="$(rule_block "$result")"
+  if [[ "$block" = blocked-by:* && " $(sget "$t" unblocked) " = *" ${block#*:} "* ]]; then
+    # Without this, a session that does not accept that its blocker is finished would run again and again.
+    detail="its session reported $block again after it was resumed because that is finished" block=awaiting-human
+  fi
   # After a push over CI_CAP, another session could not push either.
   if [ -e "$DISPATCH_HOME/push-guard/$t/refused" ] && [ "${block:-review-cap}" = review-cap ]; then
     capped=review-cap detail="a push was refused because of CI_CAP=$CI_CAP"
