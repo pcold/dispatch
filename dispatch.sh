@@ -10,6 +10,14 @@ ENGINE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 die() { echo "dispatch: $*" >&2; exit 1; }
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$DISPATCH_HOME/dispatch.log"; }
+# At the time limit, or if this is stopped, the whole process group ends, so that no child of the command stays behind.
+with_limit() { # <seconds> <command...>
+  # shellcheck disable=SC2016
+  perl -e 'my $limit = shift; my $pid = fork // exit 126;
+    if (!$pid) { setpgrp; exec @ARGV or exit 127 }
+    $SIG{ALRM} = $SIG{INT} = $SIG{TERM} = $SIG{HUP} = sub { kill KILL => -$pid; exit 124 };
+    alarm $limit; waitpid $pid, 0; exit($? & 127 ? 125 : $? >> 8)' "$@"
+}
 
 # A project sets these in .dispatch/config.sh on its default branch, and the machine file sets the others. No key is in
 # both lists, so a machine file cannot override what a project sets.
@@ -81,7 +89,9 @@ load_config() { # <machine file> <command>
   LOADED_CONFIG="$DISPATCH_HOME/loaded-config.sh" CONFIG_TEXT=""
   case "$2" in
     install | check | run | once)
-      if ! { git -C "$REPO_DIR" fetch -q origin && git -C "$REPO_DIR" remote set-head origin --auto > /dev/null; }; then
+      # A loop that update_engine has just restarted uses the config that passed the check, not one that came since.
+      if [ "$(cat "$DISPATCH_HOME/dispatch.pid" 2> /dev/null)" != "$$" ] &&
+        ! { git -C "$REPO_DIR" fetch -q origin && git -C "$REPO_DIR" remote set-head origin --auto > /dev/null; }; then
         echo "dispatch: could not update $REPO_DIR, so this uses $file as of its last fetch" >&2
         [ ! -d "$DISPATCH_HOME" ] || log "$2: could not update $REPO_DIR, so this uses $file as of its last fetch"
       fi
@@ -849,15 +859,10 @@ check_pr() { # <ticket>; its session reported a ready pull request
       ;;
   esac
   if [ "$check" = pass ] && [ -n "$FINDINGS_GATE" ]; then
-    # At the time limit, or if this is stopped, the whole process group ends, so that no child of the gate stays behind.
     # A gate can call claude, so it gets no variables for API billing either.
     # shellcheck source=/dev/null
     (. "$ENGINE/subscription-only.sh" || exit 2
-      exec perl -e 'my $limit = shift; my $pid = fork // exit 126;
-      if (!$pid) { setpgrp; exec @ARGV or exit 127 }
-      $SIG{ALRM} = $SIG{INT} = $SIG{TERM} = $SIG{HUP} = sub { kill KILL => -$pid; exit 124 };
-      alarm $limit; waitpid $pid, 0; exit($? & 127 ? 125 : $? >> 8)' 60 "$FINDINGS_GATE" "$t" "$pr" "$sha" \
-      < /dev/null > "$LOGS/$t.findings" 2>&1)
+      with_limit 60 "$FINDINGS_GATE" "$t" "$pr" "$sha" < /dev/null > "$LOGS/$t.findings" 2>&1)
     case "$?" in
       0) ;;
       1) check=findings ;;
@@ -1598,31 +1603,35 @@ add_version() { # <commit>; copies the engine at this commit from CLONE, if ther
   fi
   printf '%s\n' "$CLONE" > "$dir/.clone"
 }
-use_own_version() { # sets CLONE and COMMIT, and points ENGINE at the copy; without a CLONE, the loop does not update itself
+start_version() { # <commit> <command> [seconds]; replaces this process with the copy of that commit, or runs it with a limit
+  set -- "${3:-}" "$BASH" "$DISPATCH_HOME/engine-versions/$1/dispatch.sh" "$MACHINE_FILE" "$2"
+  # Not as arguments, because ps shows those. The machine file can have other webhook values by now.
+  DISPATCH_WEBHOOK_URL="$GIVEN_WEBHOOK_URL" DISPATCH_WEBHOOK_SECRET="$GIVEN_WEBHOOK_SECRET"
+  export LINEAR_API_KEY DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET
+  if [ -n "$1" ]; then with_limit "$@"; else exec "${@:2}"; fi
+}
+leave_clone() { # <run|once>; starts again from a copy, so that this process and its sessions use the files of one commit
+  local commit
+  is_updatable "$ENGINE" && commit="$(git -C "$ENGINE" rev-parse HEAD)" || return 0
+  CLONE="$ENGINE"
+  if mkdir -p "$DISPATCH_HOME" && add_version "$commit"; then start_version "$commit" "$1"; fi
+}
+find_clone() { # <run|once>; sets CLONE and COMMIT, which stay empty if the engine does not update itself
   local dir
   CLONE="" COMMIT=""
   if [[ "$ENGINE" =~ /engine-versions/([0-9a-f]{40})$ ]]; then
     COMMIT="${BASH_REMATCH[1]}" CLONE="$(cat "$ENGINE/.clone")"
-  elif is_updatable "$ENGINE" && CLONE="$ENGINE" COMMIT="$(git -C "$ENGINE" rev-parse HEAD)" && add_version "$COMMIT"; then
-    ENGINE="$DISPATCH_HOME/engine-versions/$COMMIT"
-  else
-    CLONE="" COMMIT=""
+  elif [ "$1" = run ]; then
     log "the engine does not update itself: $ENGINE is no clone, has changes or another branch, or could not be copied"
   fi
   [ "$(running_count)" = 0 ] || return 0 # a session can still use an older copy
   for dir in "$DISPATCH_HOME"/engine-versions/*; do [ "${dir##*/}" = "$COMMIT" ] || rm -rf "${dir:?}"; done
 }
-start_version() { # <commit> <command>; replaces this process with the copy of that commit
-  # Not as arguments, because ps shows those. The machine file can have other webhook values by now.
-  DISPATCH_WEBHOOK_URL="$GIVEN_WEBHOOK_URL" DISPATCH_WEBHOOK_SECRET="$GIVEN_WEBHOOK_SECRET"
-  export LINEAR_API_KEY DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET
-  exec "$BASH" "$DISPATCH_HOME/engine-versions/$1/dispatch.sh" "$MACHINE_FILE" "$2"
-}
 update_engine() { # restarts the loop with the newest commit of the engine, if that passes its check; only between two passes
   local new output why
   [ -n "$CLONE" ] || return 0
-  if ! output="$(perl -e 'alarm shift; exec @ARGV' 60 git -C "$CLONE" fetch -q origin 2>&1)"; then
-    [ -n "$FETCH_FAILED" ] || log "could not look for an update of the engine: ${output//$'\n'/ }"
+  if ! output="$(with_limit 60 git -C "$CLONE" fetch -q origin 2>&1)"; then
+    [ -n "$FETCH_FAILED" ] || log "could not look for an update of the engine within 60 s: ${output//$'\n'/ }"
     FETCH_FAILED=1
     return
   fi
@@ -1635,8 +1644,8 @@ update_engine() { # restarts the loop with the newest commit of the engine, if t
     why="$CLONE has changes or another branch, or cannot be fast-forwarded"
   elif ! add_version "$new"; then
     why="could not copy it"
-  elif ! output="$(start_version "$new" check 2>&1)"; then
-    why="its check failed: ${output//$'\n'/ }"
+  elif ! output="$(start_version "$new" check 900 2>&1)"; then
+    why="its check failed or took more than 15 minutes: ${output//$'\n'/ }"
   elif ! output="$(git -C "$CLONE" merge -q --ff-only "$new" 2>&1)"; then
     why="could not fast-forward $CLONE: ${output//$'\n'/ }"
   elif [ -n "$stop" ]; then # a signal came meanwhile, and the next version would not know it
@@ -1728,11 +1737,12 @@ preflight() { # stops the engine if it cannot run this project on this machine
 check() { # what a new version of the engine must pass before a loop restarts with it
   local file
   for file in "$ENGINE"/*.sh; do "$BASH" -n "$file" || die "$file has a syntax error"; done
-  [ -z "$LOCAL_REVIEW" ] || node --check "$ENGINE/local-review.mjs" || die "local-review.mjs has a syntax error"
   preflight
+  [ -z "$LOCAL_REVIEW" ] || node --check "$ENGINE/local-review.mjs" || die "local-review.mjs has a syntax error"
 }
 run() { # <run|once>
   local pid stop="" retry="$1" FETCH_FAILED="" REFUSED="" REFUSED_AT=0
+  leave_clone "$1"
   if [ "$(loop_pid)" = "$$" ]; then
     # update_engine started this version in the same process, right after its check. Only a restart by a person retries
     # stuck tickets and gives all resumes again.
@@ -1750,7 +1760,7 @@ run() { # <run|once>
   # Only a flag: exiting inside launch could lose the pid of a new job.
   trap 'stop=1' TERM INT
   exec < /dev/null
-  [ "$1" != run ] || use_own_version
+  find_clone "$1"
   log "$1: start, pid $$, max $MAX_JOBS jobs, dispatch.sh cksum $(cksum < "$ENGINE/dispatch.sh")"
   while [ -z "$stop" ]; do
     echo "$$" > "$STATE/busy"

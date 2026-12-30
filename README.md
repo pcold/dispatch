@@ -50,7 +50,7 @@ branch of the clone that it was started from. If there is a new commit, the loop
 1. It copies the commit to `engine-versions/<commit>` in `DISPATCH_HOME`.
 2. It runs the `check` command of that copy with its own machine file. This fails if a script has a syntax error, if the
    new version refuses the config, or if a tool or the skill of [`MODE`](#mode) is missing. It does not run the
-   [tests](#tests), because the CI does so before the merge.
+   [tests](#tests), because the CI does so before the merge. A check that takes more than 15 minutes fails.
 3. It fast-forwards the clone, and replaces itself with the copy. The pid stays the same.
 
 This never comes in the middle of a pass, so the loop is not launching a session or collecting a result then. It does
@@ -67,7 +67,7 @@ you run from it.
 
 A loop updates itself only if its engine is a clone on the default branch of `origin` without changes to tracked files.
 It does not touch any other engine, such as a worktree, and `dispatch.log` says so at the start. `once` never updates
-the engine.
+the engine, but it also runs from a copy, so its sessions keep their scripts.
 
 ## Queue a ticket
 

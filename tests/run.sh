@@ -303,7 +303,8 @@ test_loop_updates_itself_between_passes() {
   export LINEAR_API_KEY=secret-key
   config MAX_JOBS=2; engine_clone; old="$(head_of "$T/engine")"
   queue 3 1
-  dispatch once; eventually started 2
+  # A single pass also leaves the clone, so the update does not change the scripts of its sessions.
+  publish_config; "$BASH" "$T/engine/dispatch.sh" "$T/machine.sh" once; eventually started 2
   finish 3 0 "DISPATCH_RESULT: stuck needs a person"; dispatch once
   job="$(state 1 pid)"
   # A person has looked at it since the last start of the loop.
@@ -330,6 +331,7 @@ END
   # The sessions go on, also with the scripts that they started with.
   eventually started 3
   eq "$(state 1 pid) $(state 1 status) $(state 2 status)" "$job running running"
+  cmp "$(engine_of 1)/job.sh" "$ROOT/job.sh" || fail "changed the engine of a session of once"
   cmp "$(engine_of 2)/job.sh" "$ROOT/job.sh" || fail "changed the engine of a running session"
   # The new version collects their results, and starts the next one with its own scripts and without the key.
   queue 4; echo unstarted > "$STUB/linear/ABC-4"
@@ -348,6 +350,7 @@ test_engine_stays_at_a_version_that_works() {
   config PULL_OWNER=disp; engine_clone; old="$(head_of "$T/engine")"
   while IFS='|' read -r case script file reason; do
     engine_version "$case" "$script" "$file"
+    [ "$case" != hang ] || echo 3 > "$STUB/limit"
     start_loop "$T/engine"
     eventually logged "stays at $old and does not update to $(head_of "$T/engine-work"): its check failed"
     has "$T/d/dispatch.log" "$reason"
@@ -356,9 +359,11 @@ test_engine_stays_at_a_version_that_works() {
     eq "$case: $(head_of "$T/engine") $(grep -c "does not update to $(head_of "$T/engine-work")" "$T/d/dispatch.log")" "$case: $old 1"
     ! logged "start of version $case" || fail "started the version '$case'"
     [ "$case" = config ] || stop_loop
+    rm -f "$STUB/limit"
     git -C "$T/engine-work" checkout -q "$old" -- .
   done << 'END'
 syntax|s/^set -u$/if/|job.sh|has a syntax error
+hang|s/^preflight() {/preflight() { sleep 60;/|dispatch.sh|took more than 15 minutes
 config|s/ PULL_OWNER / /|dispatch.sh|cannot set PULL_OWNER
 END
   # The version that repairs it replaces the loop that has refused the last one.
@@ -388,6 +393,48 @@ test_every_instance_of_a_clone_updates_itself() {
   cmp "$(engine_of 2)/dispatch.sh" <(git -C "$T/engine" show "$old:dispatch.sh") || fail "mixed two versions"
   engine_version 3 ''
   eventually logged "start of version 3, pid $first"; eventually logged "start of version 3, pid $loop" "$T/d2"
+  # Old copies go, except while a session can use them.
+  eq "$(ls "$T/d/engine-versions")" "$(head_of "$T/engine")"
+  [ -f "$(engine_of 2)/job.sh" ] || fail "removed the engine of a running session"
+}
+test_clone_that_changes_during_a_start() {
+  local loop loops
+  engine_clone; engine_version 2 ''
+  # Another loop fast-forwards the clone while this one reads its config.
+  printf '#!/bin/sh\n[ -e "%s" ] || git -C "%s" pull -q >&2\ntouch "%s"\nexec git-upload-pack "$@"\n' \
+    "$T/pulled" "$T/engine" "$T/pulled" > "$T/upload-pack"
+  chmod +x "$T/upload-pack"
+  git -C "$T/repo" config remote.origin.uploadpack "$T/upload-pack"
+  start_loop "$T/engine"; eventually logged "run: start of version 2, pid $loop"
+  ! logged "start of version 1" || fail "ran version 1 with the files of version 2"
+}
+test_config_that_changes_after_the_check_does_not_stop_the_loop() {
+  local loop loops
+  engine_clone
+  start_loop "$T/engine"; eventually logged "start of version 1, pid $loop"
+  # The project merges a broken config right after the check has fetched the last one.
+  git clone -q "$T/origin.git" "$T/repo2"
+  echo NO_SUCH_KEY=1 >> "$T/repo2/.dispatch/config.sh"; git -C "$T/repo2" commit -q -a -m broken
+  printf '#!/bin/sh\ngit-upload-pack "$@"\ngit -C "%s" push -q origin main >&2\n' "$T/repo2" > "$T/upload-pack"
+  chmod +x "$T/upload-pack"
+  git -C "$T/repo" config remote.origin.uploadpack "$T/upload-pack"
+  engine_version 2 ''
+  eventually logged "start of version 2, pid $loop"
+  eq "$(git -C "$T/origin.git" rev-parse main)" "$(head_of "$T/repo2")"
+}
+test_stalled_origin_of_the_engine_does_not_stop_the_loop() {
+  local loop loops
+  engine_clone
+  start_loop "$T/engine"; eventually logged "start of version 1, pid $loop"
+  # The transport of git keeps its output open after git itself has ended.
+  git -C "$T/engine" config protocol.ext.allow always
+  echo 1 > "$STUB/limit"
+  git -C "$T/engine" remote set-url origin "ext::sleep 60"
+  eventually logged "could not look for an update of the engine"
+  queue 1; eventually started 1
+  rm "$STUB/limit"
+  git -C "$T/engine" remote set-url origin "$T/engine.git"; engine_version 2 ''
+  eventually logged "start of version 2, pid $loop"
 }
 test_engine_with_changes_or_another_branch_is_left_alone() {
   local loop loops case old
