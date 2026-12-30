@@ -1308,6 +1308,14 @@ test_parked_ticket_waits_for_the_blockers_in_its_file_too() {
   jq -n '[9, 10, 11] | map({headRefName: "other", title: "ABC-\(.): x"})' > "$STUB/merged.json"
   unparks blocked-by:ABC-10 blocker blocked-by:ABC-9
 }
+test_blocker_in_the_file_that_is_reported_after_it_finished() {
+  parked_with_inputs blocked-by:ABC-9
+  echo "Blocked by: ABC-10, ABC-11" >> "$T/d/tickets/ABC-1.md"
+  jq -n '[9, 10, 11] | map({headRefName: "other", title: "ABC-\(.): x"})' > "$STUB/merged.json"
+  unparks blocked-by:ABC-9 blocker
+  finish 1 0 "DISPATCH_RESULT: parked blocked-by:ABC-11"; dispatch once; dispatch once
+  eq "$(state 1 status) $(state 1 reason) $(state 1 attempt)" "parked awaiting-human 2"
+}
 test_older_engine_parked_it_for_a_blocker() {
   parked_with_inputs blocked-by:ABC-9
   # That engine saved the blocker only in the reason, and recorded here that it was merged before.

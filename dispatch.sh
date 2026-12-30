@@ -990,7 +990,7 @@ check_inputs() { # <ticket>; lets a parked ticket run again if one of its inputs
   sset "$1" inputs "$old_base $old_label $old_comment 0 0 $ready $approval $resolved"
 }
 check_blockers() { # <ticket>; lets a ticket that is parked for a blocker run again once every blocker is finished
-  local reason named blocker
+  local reason named blocker item
   reason="$(sget "$1" reason)" named="$(sget "$1" blocker)"
   case "$reason" in blocked-by:* | blocker-canceled:*) ;; *) return 0 ;; esac
   # The reason can change to another blocker below. An older engine saved the one that the session named only there.
@@ -1000,7 +1000,7 @@ check_blockers() { # <ticket>; lets a ticket that is parked for a blocker run ag
     "$reason") ;;
     "")
       log "$1: every blocker is finished"
-      sset "$1" unblocked "$(sget "$1" unblocked) $named"
+      sset "$1" unblocked "$(sget "$1" unblocked) $named $(blockers "$1" | while IFS= read -r item; do norm_ticket "$item"; done | tr '\n' ' ')"
       unpark "$1" blocker
       ;;
     blocker-canceled:*) park "$1" "$blocker" ;;
