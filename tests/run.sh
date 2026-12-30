@@ -2218,13 +2218,31 @@ test_session_started_by_hand_can_go_on_after_a_park() {
   work second; push_refused "End with DISPATCH_RESULT: parked review-cap"
   finish 1; dispatch once
   eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
+  # Neither the head that parked the ticket nor a new one gets the messages for a session of the engine.
+  ! by_hand push -q || fail "the push was not refused"
+  has "$T/err" "Fix the findings, commit and push again."
+  ! grep -e "fix attempt" -e DISPATCH_RESULT "$T/err" || fail "the message is for the engine"
   work third
   ! by_hand push -q || fail "the push was not refused"
-  has "$T/err" "This is fix attempt 1 of 1."
+  has "$T/err" "Fix the findings, commit and push again."
+  ! grep -e "fix attempt" -e DISPATCH_RESULT "$T/err" || fail "the message is for the engine"
   finds; work fourth; by_hand push -q || fail "the push failed: $(cat "$T/err")"
   # More than CI_CAP.
   work fifth; by_hand push -q || fail "the push failed: $(cat "$T/err")"
   eq "$(origin_ref "$THING") $(reviews)" "$(git -C "$T/wt/abc-1" rev-parse HEAD) 5"
+}
+test_defect_in_a_session_started_by_hand_uses_no_fix_attempt() {
+  reviewed_session
+  finds DEFECT; push_refused "This is fix attempt 1 of 1."
+  work second; push_refused "End with DISPATCH_RESULT: parked review-cap"
+  finish 1; dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
+  work third
+  ! by_hand push -q || fail "the push was not refused"
+  # The next session of the engine, first with the same head.
+  push_refused "Fix the findings, commit and push again."
+  work fourth; push_refused "This is fix attempt 1 of 1."
+  finds; work fixed; push_passes
 }
 test_hooks_of_the_project_run_once_for_a_session_started_by_hand() {
   local hooks="$T/repo/.git/hooks"

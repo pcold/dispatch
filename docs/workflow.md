@@ -143,7 +143,8 @@ flowchart TD
 - **Local review.** Unless the config sets `LOCAL_REVIEW=off`, the same hook runs the review of the CI on the pushed
   commit, and refuses the push if it finds a DEFECT. The status stays `running`. After the second reviewed commit in a row
   with a DEFECT, the engine parks the ticket when its session ends. A push from a [session that a person
-  starts](../README.md#sessions-that-you-start-yourself) in the worktree gets the review too, but changes no status. [Local review](../README.md#local-review) has the rules.
+  starts](../README.md#sessions-that-you-start-yourself) in the worktree gets the review too, but changes no status.
+  [Local review](../README.md#local-review) has the rules.
 
 ## Keep it in sync
 

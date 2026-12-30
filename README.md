@@ -122,10 +122,11 @@ affected. The project's own git hooks still run. A session without the hook does
 exit code 98.
 
 The hook prevents mistakes. `git push --no-verify` skips it, so protect the branch on GitHub too. The hook works through
-`core.hooksPath`, so install the project's git hooks in the clone and not in a session. An installer that
-replaces `pre-push` in a session turns the refusal off for that ticket until its next launch. In a session,
-`git rev-parse --git-path hooks` prints the engine's directory, also inside a project hook. The hooks
-`post-index-change` and `reference-transaction` run only if the project had them at a launch.
+`core.hooksPath`, so install the project's git hooks in the clone, and not in a session or in the worktree of a ticket.
+There, an installer that replaces `pre-push` turns the refusal off for that ticket until its next launch, and `cleanup`
+deletes the hooks that it installed. In a session and in that worktree, `git rev-parse --git-path hooks` prints the
+engine's directory, also inside a project hook. The hooks `post-index-change` and `reference-transaction` run only if the
+project had them at a launch.
 
 ### Local review
 
@@ -181,6 +182,8 @@ the entry at its next launch, and `cleanup` removes it.
 
 - `CI_CAP` does not limit these pushes, but they count for the next session of the engine. The limit of two reviewed
   commits with a DEFECT does not apply either, so you can go on with a parked ticket. A DEFECT still refuses the push.
+- These reviews have the `round` 0 in `state/ABC-12.reviews`. After one, the next session of the engine has its fix
+  attempt again.
 - Start such a session with `BASH_MAX_TIMEOUT_MS=1800000`, because Claude otherwise stops a command after 10 minutes.
 
 ## Ready check
