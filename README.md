@@ -318,7 +318,7 @@ the NITs. It tells the session to put every fix, including those for failed chec
 review only after that push. If answers are enough, the session pushes nothing and reports the same head, and the next
 pass checks that head again.
 
-- Each head gets one round. If findings are still open after it, the pull request stays a draft and `status` shows them.
+- Each head gets one round. If findings are still open after it, the pull request stays as it is and `status` shows them.
 - The engine does not limit the rounds of a ticket. Put a limit into your prompt, and let the session end with
   `parked review-cap`. `round` in the state file has the number of rounds and the head of the last one.
 - A round waits for a slot, a hold and blockers as any other resume, and has its full number of resumes.
@@ -333,7 +333,7 @@ fixes go into the same push.
 
 - The rules of a fix round for slots, holds, blockers and resumes apply here too.
 - Each head gets one conflict round, also if it had a fix round. If GitHub still reports conflicts at that head after
-  the round, the pull request stays a draft and `status` says so. `conflict` in the state file has the number of
+  the round, the pull request stays as it is and `status` says so. `conflict` in the state file has the number of
   conflict rounds and the head of the last one.
 - The engine does not decide whether the merge needs a new review. The session asks for one unless the review carried
   its verdict to the new head. The shared review of [pcold/actions](https://github.com/pcold/actions) does not carry
@@ -431,8 +431,9 @@ the session say which one it was: `base`, `labels`, `comments`, `ready`, `approv
 | Threads | A person resolved a review thread. |
 | Blocker | The ticket in `blocked-by:` is finished, by the same rules as for a [`Blocked by:` line](#queue-a-ticket). |
 
-- What a bot or a GitHub app does is not an input, and neither is a comment that starts with `🤖 dispatch:` from the account
-  of the engine. A workflow that uses the token of a person counts as that person.
+- A label change, a comment, a mark as ready, an approval or a resolved thread of a bot or a GitHub app is not an input. A
+  comment that starts with `🤖 dispatch:` from the account of the engine is none either. A workflow that uses the token of
+  a person counts as that person. For the base and the blocker, it does not matter who changed them.
 - The author of a comment or an approval must be the owner, a member or a collaborator of the repository, so a stranger
   cannot start sessions.
 - Each pass checks one parked ticket, in turn, for its inputs and for a merge. The number of parked tickets therefore does

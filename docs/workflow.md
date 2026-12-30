@@ -107,7 +107,8 @@ flowchart TD
   SHA. The table in [Ready check](../README.md#ready-check) shows what it then does to the pull request, also before it
   queues or starts a session.
 - **Draft or ready.** If a person marked the pull request ready, no step makes it a draft until somebody pushes to its
-  branch. "Becomes a draft" in the diagram does not apply then. [Ready check](../README.md#ready-check) has the rules.
+  branch. "Becomes a draft" and "stays a draft" in the diagram do not apply then.
+  [Ready check](../README.md#ready-check) has the rules.
 - **Findings gate.** This part of the ready check holds back a pull request while a finding of the AI review that blocks
   is not addressed. [Review findings](../README.md#review-findings) says when it is. A NIT blocks only if the project
   wants that.

@@ -411,7 +411,7 @@ pr_action() { # <ticket> <ticket column> <pull request> <check> <merge> <pr> <sh
   action=leave reason=""
   log "$1: undeclared pull request action: $2 $3 $4 $5"
 }
-last_mark() { # <ticket> <pr>; prints when and by whom it was last marked ready, and its branch, or nothing if GitHub does not answer
+last_mark() { # <ticket> <pr>; prints when it was last marked ready, by whom, and its branch, or nothing without an answer
   local since=""
   # The engine can have the GitHub account of a person. Its own mark is the only one since the time that set_draft saved.
   [[ "$(sget "$1" marked)" != "$2 "* ]] || since="$(sget "$1" marked)"
@@ -427,7 +427,7 @@ last_mark() { # <ticket> <pr>; prints when and by whom it was last marked ready,
       elif $since != "" and ([$marks[] | select(.createdAt > $since)] | length) == 1 then "engine"
       else "person" end) \(.headRefName)"' 2>> "$DISPATCH_HOME/dispatch.log"
 }
-stays_ready() { # <ticket> <pr>; 0 if a person marked it ready and nobody has pushed since, 1 if not, 2 if GitHub does not answer
+stays_ready() { # <ticket> <pr>; 0 if a person marked it ready and nobody has pushed since, 1 if not, 2 without an answer
   local at by branch pushed
   read -r at by branch <<< "$(last_mark "$1" "$2")"
   [ -n "$branch" ] || return 2
@@ -712,7 +712,8 @@ check_pr() { # <ticket>; its session reported a ready pull request
     *) because "$t" "$reason" ;;
   esac
 }
-# What a parked ticket waits for, as "<base> <label> <comment> <merged> <closed> <ready> <approval> <resolved>", each 0 if there is none:
+# What a parked ticket waits for, as "<base> <label> <comment> <merged> <closed> <ready> <approval> <resolved>",
+# each 0 if there is none:
 #   base     the commit of BASE_BRANCH that its pull request is based on; a merge into BASE_BRANCH alone does not change it
 #   label    the time at which a person last added or removed a label; not the labels, because workflows change them too
 #   comment  the time of the last comment, review comment or answer in a thread by a person who can decide something
