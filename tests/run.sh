@@ -2467,8 +2467,17 @@ test_new_input_keeps_the_caps_of_another_reason() {
   inputs '.[0].comments.nodes += [owner(2; "Go on.")]'; dispatch once; eventually started 2
   eq "$(state 1 round) $(cat "$T/d/push-guard/ABC-1/pushes")" "3 $FIX $SHA"
 }
+test_reason_of_the_session_counts_after_a_refused_push() {
+  webhook
+  over_ci_cap
+  finish 1 0 "DISPATCH_RESULT: parked size-limit"; dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "parked size-limit"
+  eventually test -s "$T/notified"
+  eq "$(cat "$T/notified")" "parked ABC-1 size-limit"
+  eq "$(sent .note)" "size-limit "
+}
 test_two_pushes_at_once_cannot_both_use_the_last_push() {
-  local n
+  local n head
   config CI_CAP=1
   # Each push waits in the project's hook until the other one is there too, so both have passed the first look at the cap.
   mkdir "$T/there"
@@ -2482,8 +2491,8 @@ END
   queue 1
   dispatch once; eventually started 1
   for n in 1 2; do
-    commit "$n"
-    { session_git push -q origin "$(git -C "$T/wt/abc-1" rev-parse HEAD):refs/heads/dispatch/at-once-$n" 2> "$T/err$n"; echo "$?" > "$T/code$n"; } &
+    commit "$n"; head="$(git -C "$T/wt/abc-1" rev-parse HEAD)"
+    { session_git push -q origin "$head:refs/heads/dispatch/at-once-$n" 2> "$T/err$n"; echo "$?" > "$T/code$n"; } &
   done
   wait
   eq "$(find "$T/there" -type f | wc -l | tr -d ' ')" 2
@@ -2628,10 +2637,14 @@ test_build_in_a_self_review_uses_the_lock_of_the_project() {
   eventually gone "$limit"
   eq "$(cat "$T/built" 2> /dev/null)" "built under $T/build.lock"
 }
+test_prompt_offers_interrogate_by_default() {
+  queue 1; dispatch once; eventually started 1
+  has "$STUB/calls/ABC-1/stdin" 'you can run "$DISPATCH_ENGINE/self-review.sh" interrogate in the background'
+}
 test_empty_high_risk_paths_turn_interrogate_off() {
   config "HIGH_RISK_PATHS=''"
   self_review_session
-  ! grep -qF "self-review.sh interrogate" "$STUB/calls/ABC-1/stdin" || fail "offers a review that is always refused"
+  ! grep -qF 'self-review.sh" interrogate' "$STUB/calls/ABC-1/stdin" || fail "offers a review that is always refused"
   change src/auth/login.sh
   refused_self_review "the diff is not high-risk" interrogate
 }

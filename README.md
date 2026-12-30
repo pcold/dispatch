@@ -352,7 +352,8 @@ A ticket may use its caps fully. It is parked as `review-cap` when it needs more
 - A finding that blocks would start another fix round, and `REVIEW_CAP` or `CI_CAP` is used up.
 - A merge conflict would start another conflict round, and `CI_CAP` is used up. If a finding that blocks is open too, a
   used-up `REVIEW_CAP` also parks the ticket, because the conflict round would fix that finding.
-- The hook has refused a push because of `CI_CAP`, and the session then ends without a ready pull request.
+- The hook has refused a push because of `CI_CAP`, and the session then ends without a ready pull request. If it reports
+  another [reason](#parked-tickets) to park, that one counts.
 - The [local review](#local-review) parks the ticket.
 - The session itself reports `parked review-cap`, for example because of a limit in your prompt.
 

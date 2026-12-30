@@ -1087,7 +1087,7 @@ if the first found something that blocks and your fix changed the diff. If it re
 END
   fi
   [ -z "$HIGH_RISK_PATHS" ] || cat << 'END'
-If the diff is high-risk, you can run "$DISPATCH_ENGINE/self-review.sh interrogate" in the background before the push. This
+If the diff is high-risk, you can run "$DISPATCH_ENGINE/self-review.sh" interrogate in the background before the push. This
 is a review by several models. It counts as one review, and the script refuses it if the diff is not high-risk.
 
 END
@@ -1158,7 +1158,7 @@ launch() { # <ticket>
   log "$t: launched attempt $n, pid $!, $flag $session"
 }
 finish_job() { # <ticket> [why the engine stopped it]
-  local t="$1" file code result session block why n defects detail=""
+  local t="$1" file code result session block why n defects capped="" detail=""
   file="$(sget "$t" log)"
   code="$(cat "$STATE/$t.exit" 2>/dev/null)"
   result="$(jq -rR 'fromjson? | objects | select(.type == "result") | .result // empty' "$file" 2>/dev/null |
@@ -1175,7 +1175,10 @@ finish_job() { # <ticket> [why the engine stopped it]
   sset "$t" exit_code "${code:-unknown}"
   sset "$t" result "$result"
   block="$(rule_block "$result")"
-  [ ! -e "$DISPATCH_HOME/push-guard/$t/refused" ] || detail="a push was refused because of CI_CAP=$CI_CAP"
+  # After a push over CI_CAP, another session could not push either.
+  if [ -e "$DISPATCH_HOME/push-guard/$t/refused" ] && [ "${block:-review-cap}" = review-cap ]; then
+    capped=review-cap detail="a push was refused because of CI_CAP=$CI_CAP"
+  fi
   # local-review.sh decides when the fix attempts are used up. That counts, whatever the session reported.
   defects="$(tail -n 1 "$STATE/$t.reviews" 2>/dev/null | jq -r 'select(.parks) |
     [.findings[] | select(.severity == "DEFECT") | "\(.path):\(.line)"] | join(", ") | gsub("[[:cntrl:]]"; " ")')"
@@ -1188,9 +1191,8 @@ finish_job() { # <ticket> [why the engine stopped it]
     sset "$t" unparked ""
     set_status "$t" "done"
     log "$t: done: $result"
-  # After a push over CI_CAP, another session could not push either.
-  elif [ -n "$block" ] || [ -e "$DISPATCH_HOME/push-guard/$t/refused" ]; then
-    block="${block:-review-cap}"
+  elif [ -n "$block$capped" ]; then
+    block="${block:-$capped}"
     # Another attempt would fail the same way, so this uses no resume. If a step fails, the next pass comes here again.
     if ! { [ "$block" != review-cap ] || draft_before "$t" parking "$block"; } ||
       ! park "$t" "$block" "$detail"; then
