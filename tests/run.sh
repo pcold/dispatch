@@ -2795,7 +2795,7 @@ test_install_next_to_another_loop() {
   eventually test -f "$T/d/dispatch.pid"
   LINEAR_API_KEY=k dispatch install > "$T/out"
   has "$T/out" "Another loop runs as pid $loop"
-  has "$T/out" "does not get these variables of this shell: LINEAR_API_KEY"
+  has "$T/out" "does not get these variables of this shell: LINEAR_API_KEY. See"
   # A second copy must exit before it asks claude for its skills, because the service tries again every minute.
   echo other > "$STUB/commands"
   dispatch run > /dev/null 2> "$T/out" && fail "a second loop started"
@@ -2830,6 +2830,17 @@ test_install_checks_the_config_without_the_shell() {
   cat "$dir"/*.plist > "$T/plist"
   has "$T/plist" "<string>$T/d/dispatch.log</string>"
   ! grep -rq hidden "$HOME/Library" "$T/out" "$T/d" || fail "wrote the secret to a file"
+}
+test_install_gives_the_check_what_the_kind_of_service_gets() {
+  export XDG_RUNTIME_DIR="$T/runtime"
+  config 'BUILD_LOCK="$XDG_RUNTIME_DIR/lock"' 'install -d "$DISPATCH_HOME/made-by-the-config"'
+  service_on Linux none
+  dispatch install > "$T/out" 2>&1 && fail "cron does not set XDG_RUNTIME_DIR"
+  has "$T/out" "XDG_RUNTIME_DIR: unbound variable"
+  [ ! -e "$STUB/crontab" ] || fail "registered it"
+  rm "${STUB:?}/no-systemd"
+  dispatch install > "$T/out" 2>&1 || fail "a unit gets XDG_RUNTIME_DIR: $(cat "$T/out")"
+  has "$T/out" "installed: systemd"
 }
 test_stale_pid_file_does_not_stop_the_loop_after_a_reboot() {
   # The pid now belongs to the loop of another config.

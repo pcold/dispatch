@@ -1416,15 +1416,16 @@ stop_service() { # also stops its loop, but not the sessions
   esac
 }
 in_service_env() { # <command...>; runs a command of the engine with only the variables that an installed loop gets
-  local user
+  local user runtime="" bus=""
   user="$(id -un)"
-  # The last two are for systemctl. A unit gets them too.
+  # A systemd unit gets these two as well, and systemctl needs them.
+  if [ "$SERVICE_KIND" = systemd ]; then runtime="${XDG_RUNTIME_DIR:-}" bus="${DBUS_SESSION_BUS_ADDRESS:-}"; fi
   env -i HOME="$HOME" PATH="$PATH" SHELL="${SHELL:-/bin/sh}" USER="$user" LOGNAME="$user" \
-    ${XDG_RUNTIME_DIR:+"XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"} \
-    ${DBUS_SESSION_BUS_ADDRESS:+"DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS"} \
+    ${runtime:+"XDG_RUNTIME_DIR=$runtime"} ${bus:+"DBUS_SESSION_BUS_ADDRESS=$bus"} \
     "$BASH" "$ENGINE/dispatch.sh" "$CONFIG_FILE" "$@"
 }
-install() {
+install_loop() { # not "install", because a config can call the command of that name
+  find_service
   # The config can read any variable of this shell, so what it says here can differ from what the installed loop sees.
   in_service_env service-check ||
     die "not installed, because the loop could not start. It gets only PATH, HOME, SHELL, USER and LOGNAME from this shell"
@@ -1467,7 +1468,7 @@ install_service() { # <names of the variables that the loop would use in the she
   if [ -n "$pid" ] && [ "$SERVICE_KIND" != cron ]; then
     echo "Another loop runs as pid $pid. After 'kill $pid', the installed one takes over within a minute."
   fi
-  [ -z "$missing" ] || echo "The installed loop does not get these variables of this shell: $missing. See the README."
+  [ -z "$missing" ] || echo "The installed loop does not get these variables of this shell: ${missing% }. See the README."
 }
 uninstall_service() {
   local pid
@@ -1492,7 +1493,7 @@ load_config "$1"
 case "$2" in
   run | once) run "$2" ;;
   status) status ;;
-  install) install ;;
+  install) install_loop ;;
   service-check) check_requirements ;; # these two are only for install
   service-install) install_service "${3:-}" ;;
   uninstall) uninstall_service ;;
