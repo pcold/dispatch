@@ -784,13 +784,13 @@ test_each_key_has_only_one_file() {
   local line
   cp "$T/config.sh" "$T/whole.sh"; cp "$T/machine.sh" "$T/whole-machine.sh"
   # What the project sets, a key that it does not set, and a key that does not exist.
-  for line in MAX_JOBS=2 LOCAL_REVIEW=review.yml "GATES='make test'" MAX_JOB=2; do
+  for line in MAX_JOBS=2 LOCAL_REVIEW=review.yml "GATES='make test'" MAX_JOB=2 $'MAX_JOBS=2\nreturn 0'; do
     cp -f "$T/whole-machine.sh" "$T/machine.sh"; echo "$line" >> "$T/machine.sh"
     ! dispatch once 2> "$T/err" || fail "accepted $line in the machine file"
     has "$T/err" "machine.sh cannot set ${line%%=*}"
   done
   cp -f "$T/whole-machine.sh" "$T/machine.sh"
-  for line in MAX_JOB=2 "export MAX_JOB=2"; do
+  for line in MAX_JOB=2 "export MAX_JOB=2" $'MAX_JOB=2\nreturn 0'; do
     cp -f "$T/whole.sh" "$T/config.sh"; echo "$line" >> "$T/config.sh"
     ! dispatch once 2> "$T/err" || fail "accepted $line in the project"
     line="${line#export }"

@@ -20,11 +20,12 @@ PROJECT_KEYS="LINEAR_TEAM GH_REPO PROMPT_FILE GATES LOCAL_REVIEW BASE_BRANCH BRA
 MACHINE_KEYS="REPO_DIR DISPATCH_HOME WORKTREE_ROOT DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET"
 
 machine_values() { local key; for key in $MACHINE_KEYS; do printf '%s=%q\n' "$key" "${!key-}"; done; }
+eval_text() { eval "$1"; } # a function of its own, so that a "return" in the text ends only the text
 load_keys() { # <file name for messages> <its text> <keys that it can set>
   local key before=""
   : # bash sets PIPESTATUS only after a first command
   before="$(compgen -v)"
-  eval "$2" || die "could not load config: $1"
+  eval_text "$2" || die "could not load config: $1"
   [ -z "${LINEAR_API_KEY+x}" ] || die "config: LINEAR_API_KEY must come from the environment"
   for key in $(compgen -v | grep -vxF -e "$before"); do
     case " ${3//[[:space:]]/ } " in *" $key "*) ;; *) die "config: $1 cannot set $key" ;; esac
