@@ -104,13 +104,17 @@ flowchart TD
   limit of the local review counts whatever the result says. The review verdict `BLOCK` at a head that has had its
   rounds also parks the ticket, as `review-cap`. So does a round or a push that `REVIEW_CAP` or `CI_CAP` does not allow,
   unless the session gives another reason. The engine then reports the reason once and records the ticket's
-  inputs: the base of its pull request, the last change of a label and the last comment by a person, and whether the
-  blocker is finished. It compares them later, for one parked ticket in each pass, and the ticket becomes `waiting` when
-  one is new. [Parked tickets](../README.md#parked-tickets) says what counts. The queue and a restart of `run` leave the
-  ticket alone. `cleanup` and a merge of its pull request also end the status.
+  inputs: the base of its pull request, whether the blocker is finished, and the last decisions of a person. These are a
+  change of a label, a comment, a mark as ready, an approval and the resolved review threads. It compares them later, for
+  one parked ticket in each pass, and the ticket becomes `waiting` when one is new.
+  [Parked tickets](../README.md#parked-tickets) says what counts. The queue and a restart of `run` leave the ticket alone.
+  `cleanup` and a merge of its pull request also end the status.
 - **Ready check.** In every pass the engine checks the pull request that the session reported, at the reported head
   SHA. The table in [Ready check](../README.md#ready-check) shows what it then does to the pull request, also before it
   queues or starts a session.
+- **Draft or ready.** If a person marked the pull request ready, no step makes it a draft until somebody pushes to its
+  branch. "Becomes a draft" and "stays a draft" in the diagram do not apply then.
+  [Ready check](../README.md#ready-check) has the rules.
 - **Findings gate.** This part of the ready check holds back a pull request while a finding of the AI review that blocks
   is not addressed. [Review findings](../README.md#review-findings) says when it is. A NIT blocks only if the project
   wants that.

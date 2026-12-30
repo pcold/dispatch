@@ -3,17 +3,22 @@
 # $STUB/merged.json (default base: main) that GitHub would find: "text" in the title or the body, or a branch that
 # starts with head:text. A search without either returns the entries that are not marked as old.
 # Fails while $STUB/gh-down exists. $STUB/search-down makes only a search fail, after its output.
-# "pr ready" records the change in $STUB/flips and in the files, and fails while $STUB/flip-down exists. "api graphql"
+# "pr ready" records the change in $STUB/flips and in the files, and fails while $STUB/flip-down exists.
+# While $STUB/flip-kills exists, it kills the engine instead. While $STUB/flip-late exists, it says that
+# somebody else has already marked the pull request ready, and succeeds without a change. "api graphql"
 # answers from $STUB/pr.json, which tests/run.sh writes, with one thread on each page, or only the first page
 # without --paginate and a cursor. A thread is an object, or true or false for an ordinary one that is resolved or not.
 # It fails without that file. A mutation is recorded in $STUB/answers and in the thread, and fails while $STUB/answer-down
-# exists. $STUB/gh-calls has the command of every call.
+# exists. $STUB/marked.json has the events that marked a pull request ready, by default none, and $STUB/pushed the time of
+# the last push. $STUB/gh-calls has the command of every call.
 # shellcheck disable=SC2016
 echo "$1 $2" >> "$STUB/gh-calls"
 [ ! -f "$STUB/gh-down" ] || exit 1
 case "$1 $2" in
   "pr ready")
     [ ! -f "$STUB/flip-down" ] || { echo "stub: no change" >&2; exit 1; }
+    [ ! -f "$STUB/flip-kills" ] || { kill -9 "$(cat "$STUB/../d/dispatch.pid")"; exit 1; }
+    [ ! -f "$STUB/flip-late" ] || { echo '! Pull request o/r#7 is already "ready for review"' >&2; exit; }
     draft=false
     case " $* " in *" --undo "*) draft=true ;; esac
     echo "$3 draft=$draft" >> "$STUB/flips"
@@ -28,6 +33,10 @@ case "$1 $2" in
     case "$*" in *'headRefName: $branch'*)
       [ -f "$STUB/inputs.json" ] || { echo '{"data":{"repository":{"pullRequests":{"nodes":[]}}}}'; exit; }
       exec jq '{data: {repository: {pullRequests: {nodes: .}}}}' "$STUB/inputs.json" ;;
+    *'headRefName timelineItems(last: 20, itemTypes: [READY_FOR_REVIEW_EVENT])'*)
+      [ ! -f "$STUB/marks-down" ] || exit 1
+      [ -f "$STUB/marked.json" ] || { echo '{"data":{"repository":{"pullRequest":{"headRefName":"b","timelineItems":{"nodes":[]}}}}}'; exit; }
+      exec jq -s '{data: {repository: {pullRequest: {headRefName: "b", timelineItems: {nodes: .}}}}}' "$STUB/marked.json" ;;
     *'mutation($thread: ID!'*)
       [ ! -f "$STUB/answer-down" ] || { echo "stub: no answer" >&2; exit 1; }
       for arg in "$@"; do case "$arg" in thread=*) id="${arg#*=}" ;; reply=*) reply="${arg#*=}" ;; body=*) body="${arg#*=}" ;; esac; done
@@ -49,6 +58,11 @@ case "$1 $2" in
         + {fixes: {nodes: [($pr.commits // [])[] | {commit: .}]}, reviewThreads: {nodes: $page}})}}}' "$STUB/pr.json" ;;
   "api repos/"*/compare/*) # $STUB/base is the commit that the branch is based on
     exec cat "$STUB/base" ;;
+  "api -X") # GET repos/.../activity
+    case "$*" in *"/activity -f ref=refs/heads/b -F per_page=1") ;; *) exit 1 ;; esac
+    [ ! -f "$STUB/pushes-down" ] || { echo '{"message": "Not Found"}'; exit 1; }
+    [ -f "$STUB/pushed" ] || { echo '[]'; exit; }
+    exec jq -R '[{timestamp: .}]' "$STUB/pushed" ;;
 esac
 file=prs.json filter=.
 case "$*" in
