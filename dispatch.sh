@@ -19,40 +19,59 @@ PROJECT_KEYS="LINEAR_TEAM GH_REPO PROMPT_FILE GATES LOCAL_REVIEW BASE_BRANCH BRA
   REVIEW_CAP CI_CAP REVIEW_CONTRACT HIGH_RISK_PATHS AUTO_COMPACT_WINDOW PULL_LABEL PULL_STATE PULL_OWNER TICKET_TEMPLATE"
 MACHINE_KEYS="REPO_DIR DISPATCH_HOME WORKTREE_ROOT DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET"
 
-variables() { # prints each variable with its value on one line, except those that bash changes by itself
-  local key
-  for key in $(compgen -v); do
-    case "$key" in
-      before | _ | PIPESTATUS | LINENO | RANDOM | SRANDOM | SECONDS | EPOCH* | COLUMNS | LINES | BASHPID | BASH_ARG[CV] | \
-        BASH_COMMAND | BASH_LINENO | BASH_MONOSECONDS | BASH_REMATCH | BASH_SUBSHELL) ;;
-      *) printf '%s=%q\n' "$key" "${!key-}" ;;
+# Both files are data. The engine never runs them, so all that a line can do is set one key of its file.
+parse_value() { # <text after "KEY=">; sets value, and fails if the text does not have one of the forms in the README
+  local rest="$1" part
+  value=""
+  case "$rest" in
+    \'*\')
+      value="${rest#?}" value="${value%?}"
+      [[ "$value" != *\'* ]]
+      return
+      ;;
+    \"*\") rest="${rest#?}" rest="${rest%?}" ;;
+    *[!A-Za-z0-9_./:@%+,-]*) return 1 ;;
+    *) value="$rest"; return ;;
+  esac
+  while [ -n "$rest" ]; do
+    case "$rest" in
+      '\n'*) value="$value"$'\n' rest="${rest#??}" ;;
+      \\[\\\"\$\`]*) value="$value${rest:1:1}" rest="${rest#??}" ;;
+      \$*)
+        part="${rest#?}" part="${part%%[!A-Za-z0-9_]*}"
+        case "$part" in HOME | REPO_DIR | DISPATCH_HOME) ;; *) return 1 ;; esac
+        [ -n "${!part:-}" ] || return 1
+        value="$value${!part}" rest="${rest#?"$part"}"
+        ;;
+      [\\\"\`]*) return 1 ;;
+      *) part="${rest%%[\\\"\$\`]*}" value="$value$part" rest="${rest#"$part"}" ;;
     esac
   done
 }
-eval_text() { eval "$1"; } # a function of its own, so that a "return" in the text ends only the text
 load_keys() { # <file name for messages> <its text> <keys that it can set>
-  local key before
-  before="$(variables)"
-  eval_text "$2" || die "could not load config: $1"
-  [ -z "${LINEAR_API_KEY+x}" ] || die "config: LINEAR_API_KEY must come from the environment"
-  # Before the check below, which splits lines with it.
-  [ "${IFS-}" = $' \t\n' ] || die "config: $1 cannot set IFS"
-  # Not with the values as arguments, because ps shows those and some are secret.
-  for key in $(variables | LC_ALL=C grep -vxF -f <(printf '%s\n' "$before") | LC_ALL=C cut -d = -f 1); do
-    case " ${3//[[:space:]]/ } " in *" $key "*) ;; *) die "config: $1 cannot set $key" ;; esac
-  done
+  local line key value n=0
+  while IFS= read -r line; do
+    n=$((n + 1))
+    [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+    key="${line%%=*}"
+    case "$key" in "$line" | '' | *[!A-Z_]*) die "config: $1 line $n is not KEY=value" ;; esac
+    case " ${3//[[:space:]]/ } " in *" $key "*) ;; *) die "config: $1 line $n cannot set $key" ;; esac
+    # The message does not have the value, because that can be secret.
+    parse_value "${line#*=}" || die "config: $1 line $n: cannot read the value of $key. See \"File format\" in the README"
+    printf -v "$key" '%s' "$value"
+  done < <(printf '%s\n' "$2")
 }
 load_config() { # <machine file> <command>
-  local key linear_key="${LINEAR_API_KEY:-}" file=.dispatch/config.sh
+  local key file=.dispatch/config.sh
   # Clear the keys first so that only the two files can set them.
   # shellcheck disable=SC2086
-  unset $PROJECT_KEYS REPO_DIR DISPATCH_HOME WORKTREE_ROOT LINEAR_API_KEY
-  [ -f "$1" ] || die "machine file not found: $1"
+  unset $PROJECT_KEYS REPO_DIR DISPATCH_HOME WORKTREE_ROOT
+  # Only the engine uses these. Its sessions and the other commands that it starts, such as a git hook, must not inherit
+  # them, and no message may contain them. The machine file can set the last two.
+  : "${LINEAR_API_KEY:=}" "${DISPATCH_WEBHOOK_URL:=}" "${DISPATCH_WEBHOOK_SECRET:=}"
+  export -n LINEAR_API_KEY DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET
+  if [ ! -f "$1" ] || [ ! -r "$1" ]; then die "cannot read the machine file: $1"; fi
   load_keys "$1" "$(cat "$1")" "$MACHINE_KEYS"
-  # These two can come from this file or the environment. No other command, such as a git hook, may inherit them, and no
-  # message may contain them.
-  : "${DISPATCH_WEBHOOK_URL:=}" "${DISPATCH_WEBHOOK_SECRET:=}"
-  export -n DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET
   for key in REPO_DIR DISPATCH_HOME WORKTREE_ROOT; do
     [ -n "${!key:-}" ] || die "config: $key is required in $1"
     [[ "${!key}" = /* ]] || die "config: $key must be an absolute path"
@@ -67,16 +86,13 @@ load_config() { # <machine file> <command>
       fi
       ;;
     # The loop goes on with the config of its start, so a later one must not change or break these commands.
-    *) [ ! -f "$LOADED_CONFIG" ] || CONFIG_TEXT="$(cat "$LOADED_CONFIG")" ;;
+    *) [ ! -f "$LOADED_CONFIG" ] || { CONFIG_TEXT="$(cat "$LOADED_CONFIG")" file="$LOADED_CONFIG"; } ;;
   esac
   [ -n "$CONFIG_TEXT" ] || CONFIG_TEXT="$(git -C "$REPO_DIR" cat-file blob "refs/remotes/origin/HEAD:$file" 2> /dev/null)" ||
     die "config: no $file on the default branch of origin in $REPO_DIR. If it is there now, run install"
   load_keys "$file" "$CONFIG_TEXT" "$PROJECT_KEYS"
   # Without this, bash 3.2 expands the braces of a quoted "$(jq '{q: "f {a, b}"}')", and passes on several broken arguments.
   set +B
-  # Only the engine uses this key. Its sessions and the other commands that it starts must not inherit it.
-  LINEAR_API_KEY="$linear_key"
-  export -n LINEAR_API_KEY
 
   for key in LINEAR_TEAM GH_REPO PROMPT_FILE GATES; do
     [ -n "${!key:-}" ] || die "config: $key is required"

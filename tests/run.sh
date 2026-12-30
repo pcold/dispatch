@@ -729,7 +729,7 @@ test_config_is_validated() { # with install, because status does not fetch a cha
   has "$T/err" "MACHINE_MAX_JOBS must be a positive integer"
   config MACHINE_MAX_JOBS=3
   dispatch install > /dev/null || fail "refused MACHINE_MAX_JOBS=3"
-  for value in my-mode "'/my-mode now'" "\$'/my-mode\\nmore'" /; do
+  for value in my-mode "'/my-mode now'" '"/my-mode\nmore"' /; do
     config "MODE=$value"
     ! dispatch install 2> "$T/err" || fail "accepted MODE=$value"
     has "$T/err" "MODE must be one slash command"
@@ -744,7 +744,7 @@ test_config_is_validated() { # with install, because status does not fetch a cha
   config TICKET_TEMPLATE=
   config LINEAR_API_KEY=lin_secret
   ! dispatch install 2> "$T/err" || fail "accepted LINEAR_API_KEY in the config"
-  has "$T/err" "LINEAR_API_KEY must come from the environment"
+  has "$T/err" "cannot set LINEAR_API_KEY"
   ! LINEAR_API_KEY=lin_secret dispatch install 2> /dev/null || fail "accepted the key of the environment in the config"
 }
 test_config_comes_from_the_default_branch() {
@@ -796,26 +796,67 @@ test_each_key_has_only_one_file() {
   local line
   cp "$T/config.sh" "$T/whole.sh"; cp "$T/machine.sh" "$T/whole-machine.sh"
   # What the project sets, a key that it does not set, and a key that does not exist.
-  for line in MAX_JOBS=2 LOCAL_REVIEW=review.yml "GATES='make test'" MAX_JOB=2 $'MAX_JOBS=2\nreturn 0'; do
+  for line in MAX_JOBS=2 LOCAL_REVIEW=review.yml "GATES='make test'" MAX_JOB=2; do
     cp -f "$T/whole-machine.sh" "$T/machine.sh"; echo "$line" >> "$T/machine.sh"
     ! dispatch once 2> "$T/err" || fail "accepted $line in the machine file"
-    has "$T/err" "machine.sh cannot set ${line%%=*}"
+    has "$T/err" "machine.sh line 4 cannot set ${line%%=*}"
   done
   cp -f "$T/whole-machine.sh" "$T/machine.sh"
-  # Also variables that exist already, in the environment or in the engine.
-  for line in MAX_JOB=2 "export MAX_JOB=2" $'MAX_JOB=2\nreturn 0' 'PATH="$HOME/bin:$PATH"' ENGINE=/tmp "IFS=," \
-    "export ANTHROPIC_API_KEY=x" "DISPATCH_HOME='$T/d3'" "REPO_DIR='$T/other'" DISPATCH_WEBHOOK_SECRET=private; do
-    cp -f "$T/whole.sh" "$T/config.sh"; echo "$line" >> "$T/config.sh"
-    ! ANTHROPIC_API_KEY=y DISPATCH_WEBHOOK_SECRET=ambient dispatch once 2> "$T/err" || fail "accepted $line in the project"
-    line="${line#export }"
-    has "$T/err" ".dispatch/config.sh cannot set ${line%%=*}"
-    ! grep -qF -e private -e ambient "$T/err" || fail "printed a private value"
+  # Also variables of the shell and of the engine.
+  for line in MAX_JOB=2 "IFS=," PATH=/bin ENGINE=/tmp "DISPATCH_HOME='$T/d3'" "REPO_DIR='$T/other'" DISPATCH_WEBHOOK_SECRET=private; do
+    { echo "$line"; cat "$T/whole.sh"; } > "$T/config.sh"
+    ! dispatch once 2> "$T/err" || fail "accepted $line in the project"
+    has "$T/err" ".dispatch/config.sh line 1 cannot set ${line%%=*}"
+    ! grep -qF private "$T/err" || fail "printed a private value"
   done
+}
+test_config_is_never_run() {
+  local line
+  export RAN="$T/ran"
+  cp "$T/config.sh" "$T/whole.sh"; cp "$T/machine.sh" "$T/whole-machine.sh"
+  for line in 'return 0' '[ x = y ] || return 0' 'touch "$RAN"' 'f() { touch "$RAN"; }' 'function f {' '}' \
+    'export WORKTREE_ROOT=/x' 'unset WORKTREE_ROOT' 'WORKTREE_ROOT+=/x' 'WORKTREE_ROOT = /x' ' WORKTREE_ROOT=/x' '=/x'; do
+    { cat "$T/whole-machine.sh"; echo "$line"; } > "$T/machine.sh"
+    ! dispatch once 2> "$T/err" || fail "accepted $line"
+    has "$T/err" "machine.sh line 4 is not KEY=value"
+  done
+  for line in '$(touch "$RAN")' '"$(touch "$RAN")"' '`touch "$RAN"`' '"`touch $RAN`"' '/x; touch "$RAN"' '/x # comment' '"/x" # comment' \
+    '"/x" "y"' "'/x' 'y'" '"/x' "'/x" '"' '"/x\"' '"/x\y"' '$HOME' '"$RAN"' '"${HOME}"' '"$HOMES"' '"$"' '/~x' '/x*' '/x ' $'/x\r' $'"/x"\r' '(/x)'; do
+    { cat "$T/whole-machine.sh"; echo "WORKTREE_ROOT=$line"; } > "$T/machine.sh"
+    ! dispatch once 2> "$T/err" || fail "accepted the value $line"
+    has "$T/err" "machine.sh line 4: cannot read the value of WORKTREE_ROOT"
+  done
+  cp -f "$T/whole-machine.sh" "$T/machine.sh"
+  # The file of the project goes the same way.
+  for line in 'return 0' 'MAX_JOBS=$(touch "$RAN")'; do
+    { echo "# comment"; echo; echo "$line"; cat "$T/whole.sh"; } > "$T/config.sh"
+    ! dispatch once 2> "$T/err" || fail "accepted $line in the project"
+    has "$T/err" ".dispatch/config.sh line 3"
+  done
+  [ ! -e "$RAN" ] || fail "ran a line of a config"
+}
+test_values_can_be_quoted() {
+  local home="$T/a \$HOME \"b\" \\n"
+  mkdir -p "$home/tickets"; echo "Fix: one" > "$home/tickets/ABC-1.md"; echo "Fix: two" > "$home/tickets/ABC-2.md"
+  # Single quotes keep every character. A value that a variable adds is not read again.
+  config MAX_JOBS=2 "DISPATCH_HOME='$home'" 'WORKTREE_ROOT="$DISPATCH_HOME/wt"' \
+    "GATES='a \"\$HOME\" \$(b) \`c\` \\n \\\\ # d; e'" "" "  # comment" 'BRANCH_PREFIX=x_1/y.z-2'
+  printf 'MODEL="other-model"' >> "$T/config.sh" # without a line break at the end
+  echo 1 > "$home/queue.txt"; dispatch once; eventually test -s "$STUB/calls/ABC-1/stdin"
+  has "$STUB/calls/ABC-1/stdin" 'on x_1/y.z-2/abc-1-fix-one. Gate: a "$HOME" $(b) `c` \n \\ # d; e'
+  has "$STUB/calls/ABC-1/args" other-model
+  [ -d "$home/wt/abc-1" ] || fail "did not use WORKTREE_ROOT"
+  # Double quotes have three variables and a few escapes. The last line of a key counts.
+  config "" 'GATES="$HOME/x $REPO_DIR. '"'q'"' \"r\" \$HOME \\n \`s\` # t\nnext"'
+  echo 2 > "$home/queue.txt"; dispatch once; eventually test -s "$STUB/calls/ABC-2/stdin"
+  has "$STUB/calls/ABC-2/stdin" "Gate: $HOME/x $T/repo. 'q' \"r\" \$HOME \\n \`s\` # t"
+  grep -qx next "$STUB/calls/ABC-2/stdin" || fail "no line break"
 }
 test_committed_configs_are_accepted() {
   local file
   for file in .dispatch/config.sh example/config.sh; do
-    cp -f "$ROOT/$file" "$T/config.sh"
+    # Also with the keys that are commented out.
+    sed -E 's/^#([A-Z_]+=)/\1/' "$ROOT/$file" > "$T/config.sh"
     dispatch install || fail "the engine refuses $file"
   done
   cp -f "$ROOT/example/machine.sh" "$T/machine.sh"
@@ -975,7 +1016,7 @@ test_auto_compact_window() {
     ! dispatch install 2> "$T/err" || fail "accepted AUTO_COMPACT_WINDOW=$value"
     has "$T/err" "config: AUTO_COMPACT_WINDOW must be a number of tokens from 100000 to 1000000"
   done
-  for value in "unset AUTO_COMPACT_WINDOW" AUTO_COMPACT_WINDOW=100000 AUTO_COMPACT_WINDOW=1000000; do
+  for value in AUTO_COMPACT_WINDOW=100000 AUTO_COMPACT_WINDOW=1000000; do
     config "$value"
     dispatch install > /dev/null || fail "refused $value"
   done
@@ -2531,8 +2572,7 @@ test_unreadable_pull_request_changes_nothing() {
 }
 test_review_checks_are_required_if_configured() {
   local review='{name: "review / AI review", status: "COMPLETED", conclusion: "SUCCESS"}' missing="review checks without a success at the head"
-  config "REVIEW_CHECKS='review / AI review
-second'"
+  config 'REVIEW_CHECKS="review / AI review\nsecond"'
   reported
   checked . in_review "$missing: review / AI review, second" ""
   checked ".checks += [$review, ($review | .name = \"second\" | .conclusion = \"SKIPPED\")]" in_review "$missing: second" ""
@@ -2554,9 +2594,7 @@ FINDINGS="def by(\$who; \$body): {author: {login: \$who}, viewerDidAuthor: (\$wh
     {oid: \"$EARLY\", committedDate: \"2026-01-01T00:00:00Z\", parents: {totalCount: 1}},
     {oid: \"$MERGE\", committedDate: \"2026-01-03T00:00:00Z\", parents: {totalCount: 2}}]"
 # A project that requires zero findings.
-ALL_LABELS="FINDING_LABELS='DEFECT
-NEEDS JUSTIFICATION
-NIT'"
+ALL_LABELS='FINDING_LABELS="DEFECT\nNEEDS JUSTIFICATION\nNIT"'
 FIXED="🤖 dispatch: Fixed in ${FIX:0:7}: it is right now."
 test_findings_block_until_they_are_addressed() {
   local link="https://github.com/o/r/pull/7#issuecomment-12" defect='(outside | .body |= sub("NIT"; "DEFECT"))'
@@ -3072,8 +3110,7 @@ test_second_self_review_needs_a_blocking_finding_and_a_changed_diff() {
   eq "$(self_reviews)" 2
 }
 test_third_self_review_is_refused_after_two_that_block() {
-  config "HIGH_RISK_PATHS='x/**
-a.sh'"
+  config 'HIGH_RISK_PATHS="x/**\na.sh"'
   self_review_session
   self_finds DEFECT blocking; self_review 0 interrogate
   change a.sh; self_review 0
@@ -3227,8 +3264,7 @@ test_unreadable_findings_do_not_pass() {
   checked "$FINDINGS | .comments = [counts(0)]" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
 }
 test_finding_labels_are_configurable() {
-  config "FINDING_LABELS='Bug (sure)
-NIT'"
+  config 'FINDING_LABELS="Bug (sure)\nNIT"'
   reported; round_done
   checked "$FINDINGS | .threads = [found(\"Bug (sure)\"), found(\"NIT\")]" in_review \
     "$LEFT Bug (sure) at a.sh:5, NIT at a.sh:5" ""
@@ -3531,7 +3567,7 @@ test_config_of_checks_and_webhook_is_validated() {
   for url in http://private.example "'https://private.example/ x'" "'https://private.example/\"x'" "'https://private.example/\\x'"; do
     refuses "DISPATCH_WEBHOOK_URL must be" DISPATCH_WEBHOOK_SECRET=x "DISPATCH_WEBHOOK_URL=$url"
   done
-  refuses "DISPATCH_WEBHOOK_SECRET must be" DISPATCH_WEBHOOK_URL=https://private.example "DISPATCH_WEBHOOK_SECRET=\$'private\\nx'"
+  refuses "DISPATCH_WEBHOOK_SECRET must be" DISPATCH_WEBHOOK_URL=https://private.example 'DISPATCH_WEBHOOK_SECRET="private\nx"'
   # The other commands work in a shell without the secret.
   dispatch status > /dev/null || fail "status needs the webhook"
 }
@@ -3642,10 +3678,7 @@ test_current_text_is_pulled_after_a_hold() {
   has "$T/d/tickets/ABC-1.md" "New text"
 }
 test_ticket_template_comes_from_the_config() {
-  pull_on "TICKET_TEMPLATE='@@TITLE@@ (@@TICKET@@)
-Rules first.
-@@DESCRIPTION@@
-The end.'"
+  pull_on 'TICKET_TEMPLATE="@@TITLE@@ (@@TICKET@@)\nRules first.\n@@DESCRIPTION@@\nThe end."'
   # Text of an issue is neither run nor used as a template.
   board '{n: 1, title: "A \"b\"\n$(touch pwned) & \\1 @@DESCRIPTION@@ @@TICKET@@",
     description: "`touch pwned` @@TITLE@@ @@TICKET@@ $HOME\n\\2 é"}, {n: 2, description: null}'

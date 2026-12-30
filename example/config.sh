@@ -1,30 +1,47 @@
 # shellcheck shell=bash disable=SC2016,SC2034
 # Example project config. Copy it to .dispatch/config.sh in your own repository and change every value.
+# The engine reads it as data and does not run it. Each line is KEY=value, and a comment needs a line of its own.
 LINEAR_TEAM="ABC"
 GH_REPO="example-owner/example-repo"
 PROMPT_FILE="$REPO_DIR/.dispatch/prompt.md"
 GATES='"$DISPATCH_ENGINE/build-lock.sh" make test'
-LOCAL_REVIEW="" # or ".github/workflows/claude-review.yml", to run the review of the CI before each push
+# Or ".github/workflows/claude-review.yml", to run the review of the CI before each push.
+LOCAL_REVIEW=""
 
 MAX_JOBS=2
-# SLOT_DIR="$HOME/.dispatch-slots" # shares MACHINE_MAX_JOBS slots with the other projects on this machine
-# MACHINE_MAX_JOBS=3
+# Shares MACHINE_MAX_JOBS slots with the other projects on this machine.
+#SLOT_DIR="$HOME/.dispatch-slots"
+#MACHINE_MAX_JOBS=3
 MODEL="opus"
-# MODE="/poteto-mode"  # skill that every session starts in, "" for none
+# Skill that every session starts in, "" for none.
+#MODE="/poteto-mode"
 BUILD_LOCK="/tmp/example-build.lock"
-JOB_BUDGET=3600       # seconds that one session attempt may run
-PROGRESS_TIMEOUT=2400 # seconds without a new commit
-# AUTO_COMPACT_WINDOW=200000 # tokens of context near which a session compacts it, 100000 to 1000000
-# MAX_TURNS=300       # no limit if unset
-# REVIEW_CAP=3        # fix rounds of a ticket before it is parked
-# CI_CAP=10           # pushes of a ticket, which each start CI, before it is parked
-# REVIEW_CONTRACT=".github/review-contract.md" # rules for self-reviews
-# HIGH_RISK_PATHS="**/migrations/** **/auth/**" # only these can have an interrogate review, without LOCAL_REVIEW
-# FINDING_LABELS=$'DEFECT\nNEEDS JUSTIFICATION\nNIT' # the last one requires zero findings, also no NITs
-# DEFER_NITS=1        # a session may defer a NIT to a follow-up ticket
-# RULE_AFTER_DEFECTS=2 # pull requests with a finding of the same category that lead to a ticket for a rule, 0 for never
-# RULE_AFTER_NITS=3    # the same for NITs
-# PULL_LABEL="dispatch-ready" # queue the Linear issues with this label, needs LINEAR_API_KEY in the environment
-# PULL_STATE="Todo"    # and in this state
-# PULL_OWNER="agent"   # and with the line "Owner: agent" in the description
-# TICKET_TEMPLATE=$'@@TITLE@@\n\nTicket: @@TICKET@@\n\n@@DESCRIPTION@@'
+# Seconds that one session attempt may run.
+JOB_BUDGET=3600
+# Seconds without a new commit.
+PROGRESS_TIMEOUT=2400
+# Tokens of context near which a session compacts it, 100000 to 1000000.
+#AUTO_COMPACT_WINDOW=200000
+# No limit if unset.
+#MAX_TURNS=300
+# Fix rounds of a ticket before it is parked.
+#REVIEW_CAP=3
+# Pushes of a ticket, which each start CI, before it is parked.
+#CI_CAP=10
+# Rules for self-reviews.
+#REVIEW_CONTRACT=".github/review-contract.md"
+# Only these can have an interrogate review, without LOCAL_REVIEW.
+#HIGH_RISK_PATHS="**/migrations/** **/auth/**"
+# The last one requires zero findings, also no NITs.
+#FINDING_LABELS="DEFECT\nNEEDS JUSTIFICATION\nNIT"
+# A session may defer a NIT to a follow-up ticket.
+#DEFER_NITS=1
+# Pull requests with a finding of the same category that lead to a ticket for a rule, 0 for never. Then the same for NITs.
+#RULE_AFTER_DEFECTS=2
+#RULE_AFTER_NITS=3
+# Queue the Linear issues with this label, in this state and with the line "Owner: agent" in the description. Needs
+# LINEAR_API_KEY in the environment.
+#PULL_LABEL="dispatch-ready"
+#PULL_STATE="Todo"
+#PULL_OWNER="agent"
+#TICKET_TEMPLATE="@@TITLE@@\n\nTicket: @@TICKET@@\n\n@@DESCRIPTION@@"

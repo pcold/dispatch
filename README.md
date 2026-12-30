@@ -298,7 +298,7 @@ pull request and each failed one, with the reason and the SHA. A failed change i
   resolves the threads of [NITs that do not block](#review-findings). So do not let your CI or review workflow start on
   `ready_for_review`, `converted_to_draft` or an event for review comments.
 
-**Review checks.** `REVIEW_CHECKS` has one check name per line, for example `review / AI review`. `gh pr checks` lists
+**Review checks.** `REVIEW_CHECKS` has check names such as `review / AI review`, with `\n` between them. `gh pr checks` lists
 the names. The page of the pull request can also show the name of the workflow and the event, which do not belong to
 it. Name a check that succeeds only if the review is clean at the head, and that also runs on drafts.
 
@@ -597,11 +597,26 @@ and applies after the loop is stopped and started again. If `origin` does not an
 uses the config of its last fetch. `status`, `cleanup`, `hold` and `release` use the config that the last `run` or `once`
 started with.
 
-The engine runs the file as bash code, so only use a project whose default branch you trust. Never put a secret into it.
-Settings do not come from the environment, except for the [Linear API key](#linear-api-key) and the [webhook](#webhook).
+Only use a project whose default branch you trust, because its sessions run the code of the project and some keys name
+commands. Never put a secret into the config. Settings do not come from the environment, except for the
+[Linear API key](#linear-api-key) and the [webhook](#webhook).
 
-The engine refuses to start if the config sets a variable that is not in this table, such as a misspelled key or `PATH`.
-Paths must be absolute, and can use `$HOME`, `$REPO_DIR` and `$DISPATCH_HOME`.
+### File format
+
+The config and the [machine file](#machine-file) look like bash, but the engine reads them as data and never runs them.
+Each line is blank, a comment that starts with `#`, or `KEY=value` without spaces around the `=`. Nothing can follow the
+value, also no comment. If a key is there twice, the last line counts. The engine refuses any other line and any key that
+is not in the table of the file, and says which file and line it is. A value has one of these forms:
+
+| Form | Meaning |
+| --- | --- |
+| `KEY=3` | Letters, digits and `_ . / : @ % + , -`. The value can also be empty. |
+| `KEY='text'` | The text as it is. It cannot contain a `'`. |
+| `KEY="text"` | `$HOME`, `$REPO_DIR` and `$DISPATCH_HOME` stand for their values. In the machine file, a line can only use a key that is set above it. `\n` is a line break. Write `\"`, `\\`, `\$` and `` \` `` for the characters themselves. No other `$` or `\` is allowed. |
+
+### Keys of the project
+
+Paths must be absolute.
 
 | Key | Required or default | Meaning |
 | --- | --- | --- |
@@ -628,9 +643,9 @@ Paths must be absolute, and can use `$HOME`, `$REPO_DIR` and `$DISPATCH_HOME`.
 | `REVIEW_CAP` | `3` | How many fix rounds a ticket gets before it is parked. See [Caps](#caps). |
 | `CI_CAP` | `10` | How many pushes a ticket gets before it is parked. See [Caps](#caps). |
 | `REVIEW_CONTRACT` | `.github/review-contract.md` | File in the project with the rules for [self-reviews](#self-reviews). |
-| `HIGH_RISK_PATHS` | paths of migrations, authentication, security, Terraform and workflows | Globs, separated by spaces or line breaks. Only a diff that changes a matching file can have an `interrogate` review, and only without `LOCAL_REVIEW`. `""` turns it off. |
-| `REVIEW_CHECKS` | unset | Names of the review checks that must succeed, one per line. See [Ready check](#ready-check). |
-| `FINDING_LABELS` | `DEFECT`, `NEEDS JUSTIFICATION` | Labels of the AI review findings that block, one per line. Add `NIT` to require zero findings. See [Review findings](#review-findings). |
+| `HIGH_RISK_PATHS` | paths of migrations, authentication, security, Terraform and workflows | Globs, separated by spaces or `\n`. Only a diff that changes a matching file can have an `interrogate` review, and only without `LOCAL_REVIEW`. `""` turns it off. |
+| `REVIEW_CHECKS` | unset | Names of the review checks that must succeed, separated by `\n`. See [Ready check](#ready-check). |
+| `FINDING_LABELS` | `DEFECT`, `NEEDS JUSTIFICATION` | Labels of the AI review findings that block, separated by `\n`. Add `NIT` to require zero findings. See [Review findings](#review-findings). |
 | `DEFER_NITS` | unset | `1` lets a session defer a NIT to a follow-up ticket. See [Review findings](#review-findings). |
 | `RULE_AFTER_DEFECTS` | `2` | Number of pull requests with a finding of the same category, not counting NITs, after which the engine files a ticket for a rule. `0` turns this off. See [Rules against recurring findings](#rules-against-recurring-findings). |
 | `RULE_AFTER_NITS` | `3` | The same for NITs. |
@@ -652,8 +667,9 @@ session's job ends for any reason, `build-lock.sh` stops the command and release
 
 ### Machine file
 
-The file that you pass to `dispatch.sh` has only what differs between machines. The engine refuses it if it sets any
-other key, so it cannot override the config of the project. The project cannot set these keys either.
+The file that you pass to `dispatch.sh` has only what differs between machines, in the same [format](#file-format). The
+engine refuses it if it sets any other key, so it cannot override the config of the project. The project cannot set these
+keys either.
 
 | Key | Required or default | Meaning |
 | --- | --- | --- |
@@ -766,8 +782,8 @@ A test starts a loop only with `start_loop`, which stops the loop and all its de
 interrupted. The run fails if a process with the temporary directory of the run in its command line is still alive after
 the last test. It lists these processes and stops those in its own process group.
 
-The tests load `.dispatch/config.sh` and the examples with the engine, which refuses unknown keys and a config without
-`LOCAL_REVIEW`.
+The tests load `.dispatch/config.sh` and the examples with the engine, which refuses unknown keys, bash code and a config
+without `LOCAL_REVIEW`.
 
 ## Tickets of this repository
 
