@@ -166,7 +166,7 @@ pull request and each failed one, with the reason and the SHA. A failed change i
   - `branch-none`: none is open or merged.
   - `branch-unknown`: GitHub did not answer. No session starts then.
 - **Check** is the first problem at the head, in the order of the table, or `pass` if there is none. It is `unreviewed` if
-  a push skipped the [local review](#local-review), and `unknown` if the engine could not read the checks. A merge
+  a push skipped the [local review](#local-review), unless the verdict of the AI review makes it `blocked`, and `unknown` if the engine could not read the checks. A merge
   conflict is not part of it, but of the merge state.
 - **Merge state** is `mergeStateStatus/mergeable`, as GitHub reports them. The engine adds `/again` to a conflict if the
   head has had its [conflict round](#conflict-rounds).
@@ -233,7 +233,8 @@ pull request and each failed one, with the reason and the SHA. A failed change i
 - Branch protection can keep a draft `BLOCKED`, so that does not prevent the action `ready`. If the protection requires
   an approval, the `ready` event goes out only after somebody approves. The event does not ask for that approval.
 - The repository must support draft pull requests.
-- Only the actions `round` and `conflict` start a session. For any other problem, run `cleanup` and queue the ticket again.
+- Only the actions `round` and `conflict` start a session. After `park`, a new [input](#parked-tickets) does. For any other
+  problem, run `cleanup` and queue the ticket again.
 - The engine never pushes, adds a label or edits the description. It changes between draft and ready, and it answers and
   resolves the threads of [NITs that do not block](#review-findings). So do not let your CI or review workflow start on
   `ready_for_review`, `converted_to_draft` or an event for review comments.
@@ -284,8 +285,9 @@ the verdict at the head is `BLOCK`, it counts as an open finding of its own, and
 2. If the head has had no [fix round](#fix-rounds), the ticket gets one.
 3. The ticket becomes `parked` as `review-cap`.
 
-If GitHub does not answer or a check is still running when the session ends, the ticket becomes `done`. The ready check
-then does the same in a later pass, if the session reported the head.
+The ticket still becomes `done` if a check is running when the session ends, if GitHub does not answer or refuses the change
+to a draft, or if the engine cannot save the findings. The ready check then does the same in a later pass, if the session
+reported the head.
 
 A thread of the review with another label must be resolved, as any other thread. If the summary of the review counts
 findings that block, but the engine recognizes none of them, the action is `wait`.
@@ -321,7 +323,8 @@ lint, a formatter, a test or a harness rule. This needs a [Linear API key](#line
 
 If a finding that blocks is open once at least one check has run at the head and none is still running, and GitHub reports
 no merge conflict, the engine makes the pull request a draft and resumes the session for a fix round. With a conflict, the
-rules of [conflict rounds](#conflict-rounds) apply instead. The prompt lists all open findings at the head, also
+rules of [conflict rounds](#conflict-rounds) apply instead, unless the head has had one and the [verdict](#review-findings)
+is `BLOCK`. The prompt lists all open findings at the head, also
 the NITs. It tells the session to put every fix, including those for failed checks, into one push, and to ask for a new
 review only after that push. If answers are enough, the session pushes nothing and reports the same head, and the next
 pass checks that head again.
@@ -342,7 +345,8 @@ fixes go into the same push.
 
 - The rules of a fix round for slots, holds, blockers and resumes apply here too.
 - Each head gets one conflict round, also if it had a fix round. If GitHub still reports conflicts at that head after
-  the round, the pull request stays a draft and `status` says so. `conflict` in the state file has the number of
+  the round, the pull request stays a draft and `status` says so. With the verdict `BLOCK` at that head,
+  [another order](#review-findings) applies. `conflict` in the state file has the number of
   conflict rounds and the head of the last one.
 - The engine does not decide whether the merge needs a new review. The session asks for one unless the review carried
   its verdict to the new head. The shared review of [pcold/actions](https://github.com/pcold/actions) does not carry
@@ -446,7 +450,8 @@ the session say which one it was: `base`, `labels`, `comments` or `blocker`.
   not change how many requests the engine sends. With 10 of them and the default `LOOP_SLEEP`, each is checked about
   every 5 minutes.
 - Pushes that do not change the base, edited comments, approvals and resolved threads are not inputs.
-- The engine records the inputs when it collects the result of the session. A change before that, for example while the
+- The engine records the inputs when it parks the ticket, usually when it collects the result of the session. A change
+  before that, for example while the
   loop is stopped, does not count. Add another comment then.
 - If GitHub does not answer, the ticket stays parked. If that happens when it is parked, or if an older engine parked it,
   the next check that gets an answer records the inputs.

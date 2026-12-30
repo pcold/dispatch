@@ -630,6 +630,7 @@ refuse_ready() { # <ticket> <pr>; true if the verdict at the head is BLOCK. Queu
   [ "$draft" = true ] || set_draft "$1" draft "$2" "$head" "$reason" || return 1
   if [ "$action" = park ]; then
     block=review-cap
+    rm -f "${STATE:?}/$1.round" # the round has ended
     log "$1: $reason"
   else start_round "$1" "$action" "$head" "$info" "$reason"; fi
 }

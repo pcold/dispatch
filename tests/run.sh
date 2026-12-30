@@ -2340,6 +2340,7 @@ test_ready_is_refused_while_the_verdict_is_block() {
   has "$log" "ABC-1: the review verdict is BLOCK after a fix round at this head: ${left#*: }"
   eventually grep -qxF "parked ABC-1 review-cap" "$T/notified"
   started 2 || fail "started a second round at the same head"
+  [ ! -e "$T/d/state/ABC-1.round" ] || fail "kept the tasks of a round that has ended"
   ! grep -qF "ABC-1: done" "$log" || fail "accepted the result"
   eq "$(jq -r .at "$T/d/findings.jsonl")" "a.sh:5"
 }
@@ -2368,6 +2369,13 @@ test_only_a_final_verdict_at_the_head_refuses_ready() {
   pr "$FINDINGS | .headRefOid = \"89abcdef$SHA\" | .oid = .headRefOid | .comments = [verdicts(\"BLOCK at 89abcde\")]"
   finish 1; dispatch once
   eq "$(state 1 status) $(state 1 reason)" "waiting fix round 2: unaddressed review findings: verdict BLOCK at 89abcde"
+}
+test_verdict_counts_at_a_head_without_a_local_review() {
+  workflow; config LOCAL_REVIEW=review.yml
+  reported; dispatch hold 1
+  echo '{"head":"other","defects":0}' > "$T/d/state/ABC-1.reviews"
+  checked "$FINDINGS | .comments = [verdicts(\"BLOCK at 0123456\")]" waiting \
+    "fix round 1: unaddressed review findings: verdict BLOCK at 0123456" ""
 }
 test_late_verdict_after_the_round_parks() {
   queue 1; dispatch once; eventually started 1; round_done

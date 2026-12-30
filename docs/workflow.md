@@ -114,8 +114,8 @@ flowchart TD
   is not addressed. [Review findings](../README.md#review-findings) says when it is. A NIT blocks only if the project
   wants that.
 - **Verdict.** Before the engine accepts `ready`, it reads the verdict of the AI review at the head. With `BLOCK` and no
-  running check, the ticket gets a round or is parked, and never becomes `done`. The ready check does the same with a
-  verdict that arrives later. [Review findings](../README.md#review-findings) has the order.
+  running check, the ticket gets a round or is parked, and does not become `done`. The ready check does the same with a
+  verdict that arrives later. [Review findings](../README.md#review-findings) has the order and the exceptions.
 - **Fix round.** The ticket goes through `waiting` and `running` like a resume. [Fix rounds](../README.md#fix-rounds) has
   the rules.
 - **Ticket for a rule.** It is a new ticket, and the one with the finding goes on as before.
