@@ -111,28 +111,39 @@ issue first.
 ## Pushes
 
 The engine sets the upstream and the push remote of each ticket branch to the branch of the same name on `origin`. In a
-session it also sets `push.default` to `simple`. A plain `git push` therefore ignores `branch.autoSetupMerge`,
-`push.default` and `remote.pushDefault` of the machine. Do not set `remote.origin.push`, which git uses first.
+session and in the ticket's worktree it also sets `push.default` to `simple`. A plain `git push` therefore ignores
+`branch.autoSetupMerge`, `push.default` and `remote.pushDefault` of the machine. Do not set `remote.origin.push`, which
+git uses first.
 
 In a session, a git hook refuses every push to `BASE_BRANCH` or to the default branch of the remote, and prints
 `dispatch: refused to push to <branch>`. It also refuses every push after the [cap](#caps). This applies to the clone in
-`REPO_DIR` and its other worktrees too, but only in the session. Other repositories, such as test fixtures and
-submodules, are not affected. The project's own git hooks still run. A session without the hook does not start, and its
-attempt ends with exit code 98.
+`REPO_DIR` and its other worktrees too, but only in the session. In the ticket's own worktree, the hook also runs [outside
+the session](#sessions-that-you-start-yourself). Other repositories, such as test fixtures and submodules, are not
+affected. The project's own git hooks still run. A session without the hook does not start, and its attempt ends with
+exit code 98.
 
 The hook prevents mistakes. `git push --no-verify` skips it, so protect the branch on GitHub too. The hook works through
-`core.hooksPath`, so install the project's git hooks in the clone and not in a session. An installer that
-replaces `pre-push` in a session turns the refusal off for that ticket until its next launch. In a session,
-`git rev-parse --git-path hooks` prints the engine's directory, also inside a project hook. The hooks
-`post-index-change` and `reference-transaction` run only if the project had them at a launch.
+`core.hooksPath`, so install the project's git hooks in the clone, and not in a session or in the worktree of a ticket.
+There, an installer that replaces `pre-push` turns the refusal off for that ticket until its next launch, and `cleanup`
+deletes the hooks that it installed. In a session and in that worktree, `git rev-parse --git-path hooks` prints the
+engine's directory, also inside a project hook. The hooks `post-index-change` and `reference-transaction` run only if the
+project had them at a launch.
 
 ### Local review
 
-If the CI of your project uses the shared review of [pcold/actions](https://github.com/pcold/actions), the engine can
-run the same review before each push, so that no pull request opens with a DEFECT that it finds. Set `LOCAL_REVIEW` to the
-path of the workflow in the repository, such as `.github/workflows/claude-review.yml`.
+The CI of your project should use the shared review of [pcold/actions](https://github.com/pcold/actions). The engine runs
+the same review before each push, so that no pull request opens with a DEFECT that it finds.
 
-The same git hook then reviews the pushed commit against `origin/<BASE_BRANCH>`, after the project's own `pre-push` hook. It
+You do not need a setting for this. The engine looks for the workflow `.github/workflows/*review*.yml` that uses
+`pcold/actions/.github/workflows/claude-review.yml`, on `origin/<BASE_BRANCH>` as the clone last fetched it. `status` prints
+the one that it uses. If there is none, or more than one, `run`, `once` and `status` fail. Then do one of these:
+
+- Set `LOCAL_REVIEW` to the path of the workflow in the repository. The engine does not check this path, but without a
+  review there, every push is refused.
+- Set `LOCAL_REVIEW=off` and `LOCAL_REVIEW_OFF_REASON="..."`, if the project has no such review. `status` prints the
+  reason. Without a reason, the three commands fail too.
+
+The git hook reviews the pushed commit against `origin/<BASE_BRANCH>`, after the project's own `pre-push` hook. It
 takes the inputs, such as the contract and the models, from the workflow in that commit. It fetches the version of
 `pcold/actions` that the workflow names and uses its prompt, model choice and verdict. The review runs through `claude -p` on
 the subscription, also if the CI pays for its own with API credits.
@@ -162,6 +173,21 @@ the subscription, also if the CI pays for its own with API credits.
 `state/ABC-12.reviews` has one line of JSON for each review, with the fields `ticket`, `time`, `head`, `round`, `verdict`,
 `defects`, `model`, `findings` and `parks`. `cleanup` moves the lines to `local-reviews.jsonl`. Compare them with
 [`findings.jsonl`](#review-findings) to see what only the CI found.
+
+### Sessions that you start yourself
+
+The hook stays active in the worktree of a ticket, through an `includeIf` entry in the git config of the clone. So a session
+that you resume there by hand, for example with `claude --resume`, gets the local review before its push too, and so does
+your own push. The hook uses the settings of the last launch of the ticket. A ticket that an older engine launched gets
+the entry at its next launch, and `cleanup` removes it.
+
+- `CI_CAP` does not limit these pushes, but they count for the next session of the engine. The limit of two reviewed
+  commits with a DEFECT does not apply either, so you can go on with a parked ticket. A DEFECT still refuses the push.
+- These reviews have the `round` 0 in `state/ABC-12.reviews`. After one, the next session of the engine has its fix
+  attempt again.
+- Run `hold ABC-12` before you start, and `release ABC-12` when you are done. Otherwise a new [input](#parked-tickets) can
+  make the engine start a session in the same worktree.
+- Start such a session with `BASH_MAX_TIMEOUT_MS=1800000`, because Claude otherwise stops a command after 10 minutes.
 
 ## Ready check
 
@@ -445,7 +471,7 @@ session on Opus that reviews the diff to `origin/<BASE_BRANCH>` with the rules i
 only read, unless your Claude settings allow more. The engine tells sessions to use nothing else for this, and your
 prompt says whether they must review.
 
-With [`LOCAL_REVIEW`](#local-review), the script refuses every review, also `interrogate`, because each push already runs
+With the [local review](#local-review), the script refuses every review, also `interrogate`, because each push already runs
 one, with the same limit of two before a push. Otherwise, it enforces these limits:
 
 - The first review before each push always runs.
@@ -613,7 +639,7 @@ key](#linear-api-key) and the [webhook](#webhook), settings come only from this 
 | `REVIEW_CAP` | `3` | How many fix rounds a ticket gets before it is parked. See [Caps](#caps). |
 | `CI_CAP` | `10` | How many pushes a ticket gets before it is parked. See [Caps](#caps). |
 | `REVIEW_CONTRACT` | `.github/review-contract.md` | File in the project with the rules for [self-reviews](#self-reviews). |
-| `HIGH_RISK_PATHS` | paths of migrations, authentication, security, Terraform and workflows | Globs, separated by spaces or line breaks. Only a diff that changes a matching file can have an `interrogate` review, and only without `LOCAL_REVIEW`. `""` turns it off. |
+| `HIGH_RISK_PATHS` | paths of migrations, authentication, security, Terraform and workflows | Globs, separated by spaces or line breaks. Only a diff that changes a matching file can have an `interrogate` review, and only with `LOCAL_REVIEW=off`. `""` turns it off. |
 | `REVIEW_CHECKS` | unset | Names of the review checks that must succeed, one per line. See [Ready check](#ready-check). |
 | `FINDING_LABELS` | `DEFECT`, `NEEDS JUSTIFICATION` | Labels of the AI review findings that block, one per line. Add `NIT` to require zero findings. See [Review findings](#review-findings). |
 | `DEFER_NITS` | unset | `1` lets a session defer a NIT to a follow-up ticket. See [Review findings](#review-findings). |
@@ -624,7 +650,8 @@ key](#linear-api-key) and the [webhook](#webhook), settings come only from this 
 | `PULL_OWNER` | unset | Name that the `Owner:` line of these issues must have. |
 | `TICKET_TEMPLATE` | title, blank line, description | Text of the ticket file for such an issue. It must contain `@@TITLE@@` and `@@DESCRIPTION@@`, and can use `@@TICKET@@`. Start it with the title, because the first line names the branch. |
 | `FINDINGS_GATE` | unset | Executable with more rules for review findings. See [Ready check](#ready-check). |
-| `LOCAL_REVIEW` | unset | Path of the project's review workflow in the repository, to run its review before each push. See [Local review](#local-review). |
+| `LOCAL_REVIEW` | the review workflow of the project | Path of the workflow in the repository whose review runs before each push, or `off`. See [Local review](#local-review). |
+| `LOCAL_REVIEW_OFF_REASON` | required with `LOCAL_REVIEW=off` | Why the project has no local review. `status` prints it. |
 | `DISPATCH_WEBHOOK_URL`, `DISPATCH_WEBHOOK_SECRET` | unset | Where to send events, and the key that signs them. See [Webhook](#webhook). |
 | `NOTIFY_CMD` | unset | Executable to run when a ticket becomes `stuck` or `parked`. |
 
@@ -714,8 +741,9 @@ resumes a session, so it does not try a failed move again then. Without the key,
 - `events/` has the webhook events, `.json` until they are sent and `.sent` after that. Keep the `.sent` files,
   because they prevent a second delivery.
 - `push-guard/ABC-12/` has the git hooks and the git config for the ticket's sessions, which each launch restores. It also
-  has `pushes` and `refused` for the [caps](#caps), and `self-reviews` and `self-review.lock` for the
-  [self-reviews](#self-reviews). `cleanup` removes all of it.
+  has `env` for [your own sessions](#sessions-that-you-start-yourself), `pushes` and `refused` for the
+  [caps](#caps), and `self-reviews` and `self-review.lock` for the [self-reviews](#self-reviews). `cleanup` removes all
+  of it.
 - `dispatch.log` has launches, results and errors. Each start logs the checksum of `dispatch.sh`.
 
 ## Tests

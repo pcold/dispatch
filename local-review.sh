@@ -6,6 +6,9 @@ set -u
 umask 077
 sha="$1" branch="$2" engine="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fix_attempts=1 # a DEFECT after these parks the ticket, so no push gets a third review
+# A person started the session, often to go on after a park. So this limit does not apply, and the review gets the round 0,
+# which gives the next session of the engine its fix attempts again.
+by_hand="${DISPATCH_BY_HAND:-}"
 refuse() { echo "dispatch: refused to push $branch: $*" >&2; exit 1; }
 
 plain_git() { # git in a repository of its own, so that no setting of the clone, the user or the session applies
@@ -37,7 +40,8 @@ review() { # prints the result as JSON
 }
 
 # A head keeps its result, so that a push that failed afterwards does not pay for another review.
-record="$(jq -sc --arg head "$sha" '(last | select(.parks)) // ([.[] | select(.head == $head)] | last) // empty' \
+record="$(jq -sc --arg head "$sha" --arg by_hand "$by_hand" '
+    (last | select(.parks and $by_hand == "")) // ([.[] | select(.head == $head)] | last) // empty' \
   "$DISPATCH_REVIEWS" 2> /dev/null)"
 if [ -z "$record" ]; then
   # Even if the review does not finish, the engine must see that the ticket needs one.
@@ -49,9 +53,9 @@ if [ -z "$record" ]; then
   last="$(tail -n 1 "$DISPATCH_REVIEWS" 2> /dev/null)"
   # The same head twice in a row is one round. Two pushes of it can run at once.
   record="$(printf '%s' "$result" | jq -c --arg ticket "$(basename "$DISPATCH_REVIEWS" .reviews)" --arg head "$sha" \
-    --argjson last "${last:-null}" --argjson fix_attempts "$fix_attempts" '
-      {ticket: $ticket, time: (now | floor), head: $head, round: (if ($last.defects // 0) == 0 then 1
-        elif $last.head == $head then $last.round else $last.round + 1 end)} + . |
+    --argjson last "${last:-null}" --argjson fix_attempts "$fix_attempts" --arg by_hand "$by_hand" '
+      {ticket: $ticket, time: (now | floor), head: $head, round: (if $by_hand != "" then 0
+        elif ($last.defects // 0) == 0 then 1 elif $last.head == $head then $last.round else $last.round + 1 end)} + . |
       .parks = (.defects > 0 and .round > $fix_attempts)')"
   if [ -z "$record" ] || ! printf '%s\n' "$record" >> "$DISPATCH_REVIEWS"; then
     refuse "could not save the local review"
@@ -62,8 +66,10 @@ read -r reviewed defects round parks verdict <<< "$(printf '%s' "$record" |
 echo "dispatch: local review of $reviewed: $verdict, $defects DEFECT" >&2
 printf '%s' "$record" | jq -r '.findings[] | "- \(.severity) at \(.path):\(.line): \(.body)"' >&2
 [ "$defects" != 0 ] || exit 0
+why="the local review found a DEFECT. Fix the findings, commit and push again."
+# A head that already has a review can have it from the other kind of session.
+if [ -n "$by_hand" ] || [ "$round" = 0 ]; then refuse "$why"; fi
 [ "$parks" != true ] ||
   refuse "a DEFECT is left after fix attempt $fix_attempts of $fix_attempts, so the engine parks the ticket." \
     "End with DISPATCH_RESULT: parked review-cap"
-refuse "the local review found a DEFECT. Fix the findings, commit and push again." \
-  "This is fix attempt $round of $fix_attempts."
+refuse "$why This is fix attempt $round of $fix_attempts."

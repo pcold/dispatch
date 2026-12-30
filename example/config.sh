@@ -21,7 +21,7 @@ PROGRESS_TIMEOUT=2400 # seconds without a new commit
 # REVIEW_CAP=3        # fix rounds of a ticket before it is parked
 # CI_CAP=10           # pushes of a ticket, which each start CI, before it is parked
 # REVIEW_CONTRACT=".github/review-contract.md" # rules for self-reviews
-# HIGH_RISK_PATHS="**/migrations/** **/auth/**" # only these can have an interrogate review, without LOCAL_REVIEW
+# HIGH_RISK_PATHS="**/migrations/** **/auth/**" # only these can have an interrogate review, with LOCAL_REVIEW=off
 # FINDING_LABELS=$'DEFECT\nNEEDS JUSTIFICATION\nNIT' # the last one requires zero findings, also no NITs
 # DEFER_NITS=1        # a session may defer a NIT to a follow-up ticket
 # RULE_AFTER_DEFECTS=2 # pull requests with a finding of the same category that lead to a ticket for a rule, 0 for never
@@ -30,4 +30,6 @@ PROGRESS_TIMEOUT=2400 # seconds without a new commit
 # PULL_STATE="Todo"    # and in this state
 # PULL_OWNER="agent"   # and with the line "Owner: agent" in the description
 # TICKET_TEMPLATE=$'@@TITLE@@\n\nTicket: @@TICKET@@\n\n@@DESCRIPTION@@'
-# LOCAL_REVIEW=".github/workflows/claude-review.yml" # run the review of the CI before each push
+# LOCAL_REVIEW=".github/workflows/claude-review.yml" # the review to run before each push, found by itself if unset
+# LOCAL_REVIEW="off"   # needs a reason:
+# LOCAL_REVIEW_OFF_REASON="this repository has no AI review"

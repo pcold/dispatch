@@ -1,11 +1,21 @@
 #!/usr/bin/env bash
-# Runs as the git hooks of a session in the ticket's repository, under the name of each hook. dispatch.sh and job.sh
-# set it up. It refuses a push to the base branch or to the default branch of the remote, and every push after CI_CAP. Then
-# it runs the project's own hook. The local review, if the project has one, comes last, because it takes the longest.
+# Runs as the git hooks of a session in the ticket's repository, and of everything in the ticket's worktree, under the
+# name of each hook. dispatch.sh and job.sh set it up. It refuses a push to the base branch or to the default branch of
+# the remote, and every push after CI_CAP. Then it runs the project's own hook. The local review, if the project has one,
+# comes last, because it takes the longest.
 set -u
-name="${0##*/}"
-# The hooks directory without the git settings that job.sh added.
-hook="$(GIT_CONFIG_COUNT="$DISPATCH_GIT_CONFIG_COUNT" git rev-parse --git-path hooks)/$name"
+name="${0##*/}" own="${0%/*}"
+if [ "${DISPATCH_PUSH_GUARD:-}" != "${own%/hooks}" ]; then # not in a session of the engine
+  set -a
+  # shellcheck source=/dev/null
+  . "${own%/hooks}/env" || exit 1
+  set +a
+fi
+# The project's hooks directory, without the settings that job.sh and dispatch.sh added. A session can also work in the
+# worktree of another ticket, so the directory of no ticket counts.
+hook="$(GIT_CONFIG_COUNT="${DISPATCH_GIT_CONFIG_COUNT:-${GIT_CONFIG_COUNT:-0}}" \
+  git config --get-all --type=path core.hooksPath | grep -vF "${own%/*/hooks}/" | tail -n 1)"
+hook="${hook:-$(git rev-parse --git-common-dir)/hooks}/$name"
 if [ "$name" != pre-push ]; then
   [ -x "$hook" ] || exit 0
   exec "$hook" "$@"
