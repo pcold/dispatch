@@ -231,7 +231,9 @@ resume-queued branch-open * * draft a resume is queued: <detail>
 retry-queued branch-open * * draft a retry is queued
 session-starting branch-open * * draft a session is about to start
 parking branch-open * * draft the ticket is about to be parked: <detail>
+stuck,parked branch-open running * leave checks are still running
 stuck,parked branch-open * */CONFLICTING conflict PR #<pr> has merge conflicts
+stuck branch-open * */CONFLICTING/capped park PR #<pr> has merge conflicts, and no round is left under <detail>
 stuck branch-open * */CONFLICTING/again park-conflict PR #<pr> still has merge conflicts after a conflict round at this head
 parked branch-open * */CONFLICTING/again tell PR #<pr> still has merge conflicts after a conflict round at this head
 parked branch-open * */CONFLICTING/capped tell PR #<pr> has merge conflicts, and no round is left under <detail>
@@ -263,6 +265,10 @@ set_status() { # <ticket> <status>
 tickets_with_state() {
   local f
   for f in "$STATE"/*.state; do [ ! -f "$f" ] || basename "$f" .state; done
+}
+public_text() { # <text> <length>; cuts it, and removes what looks like a token, because it can be from a session
+  jq -rn --arg text "$1" --argjson length "$2" \
+    '$text | gsub("(sk-ant-|gh[a-z]_|github_pat_)[A-Za-z0-9_-]+"; "[redacted]") | .[0:$length]'
 }
 because() { # <ticket> <reason>; says why a ticket waits, and logs it only when it changes
   [ "$(sget "$1" reason)" != "$2" ] || return 0
@@ -622,6 +628,7 @@ tell_conflict() { # <ticket> <pr> <sha> <reason>; says on the pull request, once
   note="${note:-$(sget "$1" reason)}" # an older engine saved no note
   note="The ticket is parked: ${note%.}."
   [[ "$note" = *"$4"* ]] || note="$4. $note"
+  note="$(public_text "$note" 1000)" && [ -n "$note" ] || return 0
   if gh pr comment "$2" -R "$GH_REPO" --body "🤖 dispatch: $note A comment of a person lets it run again." \
     < /dev/null > /dev/null 2>> "$DISPATCH_HOME/dispatch.log"; then
     sset "$1" told "$told"
@@ -640,6 +647,9 @@ check_branch() { # <ticket>; looks by the branch for a merge, or for an open pul
   read -r found pr sha merge <<< "$(branch_pr "$branch")"
   case "$status $merge" in "stuck "*/CONFLICTING | "parked "*/CONFLICTING)
     info="$(pr_info "$pr")" || return 0
+    read -r check detail <<< "$(ready_check "$info" "$sha")"
+    # As in check_pr, a round waits until the checks have ended. What the engine cannot read can still be running.
+    case "$check" in "" | other-head | unlisted | too-many) check=running ;; esac
     had_round "$1" "$sha"
     ;;
   esac
@@ -650,13 +660,14 @@ check_branch() { # <ticket>; looks by the branch for a merge, or for an open pul
     conflict)
       if [ "$status" = parked ]; then
         # A new input comes first, because the next park would record it as an old one.
-        check_inputs "$1"
+        check_inputs "$1" || return 0
         [ "$(sget "$1" status)" = parked ] || return 0
       fi
       sset "$1" unparked "This ticket was $status: $(sget "$1" reason). Since then its pull request has merge conflicts. \
 Settle them first. If the ticket still cannot go on after that, end with the same result as before."
       start_round "$1" conflict "$sha" "$info" "$reason"
       ;;
+    park) ! draft_before "$1" parking "$reason" || park "$1" review-cap "$reason: $(sget "$1" reason)" ;;
     park-conflict)
       # A session that only crashed did not judge the conflict. A restart of the loop tries it again.
       [[ "$(sget "$1" result)" != "stuck "* ]] || park "$1" merge-conflict "$reason: $(sget "$1" reason)"
@@ -997,10 +1008,10 @@ park_inputs() { # <ticket> <reason>; fails if GitHub does not answer
   fi
   echo "$base $label $comment $merged $closed $ready $approval $resolved"
 }
-check_inputs() { # <ticket>; lets a parked ticket run again if one of its inputs is new
+check_inputs() { # <ticket>; lets a parked ticket run again if one of its inputs is new; fails if it could not find out
   local now base label comment merged closed ready approval resolved head changed="" reviews="$STATE/$1.reviews"
   local old_base old_label old_comment old_merged old_closed old_ready old_approval old_resolved
-  now="$(park_inputs "$1" "$(sget "$1" reason)")" || return 0
+  now="$(park_inputs "$1" "$(sget "$1" reason)")" || return 1
   read -r base label comment merged closed ready approval resolved <<< "$now"
   read -r old_base old_label old_comment old_merged old_closed old_ready old_approval old_resolved <<< "$(sget "$1" inputs)"
   if [ -z "$old_base" ]; then sset "$1" inputs "$now"; return 0; fi
@@ -1027,7 +1038,7 @@ check_inputs() { # <ticket>; lets a parked ticket run again if one of its inputs
   if [ -s "$reviews" ]; then
     # local-review.sh refuses every push after a record that parks, so the ticket gets its fix attempts again.
     if ! jq -sc 'if .[-1].parks then .[-1] += {parks: false, round: 0} else . end | .[]' "$reviews" > "$reviews.tmp" ||
-      ! mv -f "$reviews.tmp" "$reviews"; then log "$1: could not reset its local reviews; will retry"; return 0; fi
+      ! mv -f "$reviews.tmp" "$reviews"; then log "$1: could not reset its local reviews; will retry"; return 1; fi
   fi
   if [ "$(sget "$1" reason)" = review-cap ]; then
     # Without this, the next push or finding would park it again. A head still has only one round, so its SHA stays.
@@ -1224,10 +1235,9 @@ place_tickets() { # moves the files that write_ticket wrote into place, or remov
 queue_event() { # <event> <ticket> <pr> <sha> <note> <key>; the same event and key are sent only once
   local id="$2-$1-$6"
   if [ -z "$DISPATCH_WEBHOOK_URL" ] || [ -e "$EVENTS/$id.json" ] || [ -e "$EVENTS/$id.sent" ]; then return 0; fi
-  # The note can contain text of a session, so remove what looks like a token.
-  if ! jq -cn --arg id "$id" --arg event "$1" --arg ticket "$2" --arg pr "$3" --arg sha "$4" --arg note "$5" '
-    {id: $id, time: (now | floor), event: $event, ticket: $ticket, pr: $pr, sha: $sha,
-      note: ($note | gsub("(sk-ant-|gh[a-z]_|github_pat_)[A-Za-z0-9_-]+"; "[redacted]") | .[0:300])}' \
+  if ! jq -cn --arg id "$id" --arg event "$1" --arg ticket "$2" --arg pr "$3" --arg sha "$4" \
+    --arg note "$(public_text "$5" 300)" \
+    '{id: $id, time: (now | floor), event: $event, ticket: $ticket, pr: $pr, sha: $sha, note: $note}' \
     > "$EVENTS/$id.tmp" || ! mv -f "$EVENTS/$id.tmp" "$EVENTS/$id.json"; then
     log "$2: could not save the event $1"
     return 1
@@ -1440,7 +1450,7 @@ Use parked if a rule stops you and another attempt would fail the same way. <rul
 - awaiting-human: a person must decide or do something first
 - merge-conflict: <reason>: a person must say how to resolve a merge conflict; the engine posts the reason on the pull request
 - blocked-by:<ticket>: another ticket must be finished first
-Use stuck for every other problem.
+Use stuck for every other problem. The engine can post a reason on the pull request, so put nothing private in it.
 END
 }
 new_uuid() {
@@ -1485,7 +1495,7 @@ launch() { # <ticket>
   log "$t: launched attempt $n, pid $!, $flag $session, auto-compact window $AUTO_COMPACT_WINDOW"
 }
 finish_job() { # <ticket> [why the engine stopped it]
-  local t="$1" file code result session block why n defects capped="" detail=""
+  local t="$1" file code result session block why n defects capped="" detail="" after='^[^-]*-[[:alpha:]]+[.]?[[:space:],;:]*(.*)$'
   file="$(sget "$t" log)"
   code="$(cat "$STATE/$t.exit" 2>/dev/null)"
   result="$(jq -rR 'fromjson? | objects | select(.type == "result") | .result // empty' "$file" 2>/dev/null |
@@ -1502,7 +1512,8 @@ finish_job() { # <ticket> [why the engine stopped it]
   sset "$t" exit_code "${code:-unknown}"
   sset "$t" result "$result"
   block="$(rule_block "$result")"
-  [ "$block" != merge-conflict ] || [[ "$result" != *:* ]] || { detail="${result#*:}"; detail="${detail# }"; }
+  # The first "-" of such a result is the one in "merge-conflict".
+  if [ "$block" = merge-conflict ] && [[ "$result" =~ $after ]]; then detail="${BASH_REMATCH[1]}"; fi
   # After a push over CI_CAP, another session could not push either.
   if [ -e "$DISPATCH_HOME/push-guard/$t/refused" ] && [ "${block:-review-cap}" = review-cap ]; then
     capped=review-cap detail="a push was refused because of CI_CAP=$CI_CAP"

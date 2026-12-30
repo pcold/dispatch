@@ -2556,11 +2556,15 @@ test_every_pull_request_action_is_exercised() {
   has "$T/d/dispatch.log" "ABC-5: PR #7 -> draft at $SHA: the ticket is about to be parked: review-cap"
   # The rows for a conflict of a ticket that has stopped.
   finish 4 0 "DISPATCH_RESULT: stuck x"; dispatch once; dispatch hold 4
+  branch_is DIRTY CONFLICTING "$RUNNING"; dispatch once; eq "$(state 4 status)" stuck
   branch_is DIRTY CONFLICTING; dispatch once; dispatch once
   eq "$(state 4 status) $(state 5 status) $(cat "$STUB/comments")" "waiting parked 7 🤖 dispatch: PR #7 has merge conflicts, and no round is left under review-cap. The ticket is parked: review-cap. A comment of a person lets it run again."
   dispatch release 4; dispatch once; eventually started 7
   finish 4 0 "DISPATCH_RESULT: stuck y"; dispatch once; dispatch once; dispatch once; dispatch once
   eq "$(state 4 status) $(state 4 reason) $(tail -n 1 "$STUB/comments")" "parked merge-conflict 7 🤖 dispatch: The ticket is parked: merge-conflict: PR #7 still has merge conflicts after a conflict round at this head: y. A comment of a person lets it run again."
+  sed -e 's/^status=.*/status=stuck/' -e '/^conflict=/d' "$T/d/state/ABC-4.state" > "$T/state"; cp "$T/state" "$T/d/state/ABC-4.state"
+  config CI_CAP=1; echo x > "$T/d/push-guard/ABC-4/pushes"; dispatch once
+  eq "$(state 4 status) $(state 4 reason)" "parked review-cap"
   eq "$(sort -u "$STUB/rows")" \
     "$(sed -n '/^PR_ACTIONS="$/,/^"$/p' "$engine/dispatch.sh" | awk 'NF > 1 { print $1, $2, $3, $4 }' | sort)"
 }
@@ -2854,6 +2858,7 @@ test_each_head_gets_only_one_fix_round() {
   eq "$(state 1 round)" "2 $head"
 }
 CONFLICT='.mergeStateStatus = "DIRTY" | .mergeable = "CONFLICTING"'
+RUNNING='.checks += [.checks[0] | .name = "review" | .status = "IN_PROGRESS" | .conclusion = null]'
 test_merge_conflict_starts_a_conflict_round() {
   local prompt="$STUB/calls/ABC-1/stdin" head="${SHA%7}8" session
   reported
@@ -2889,8 +2894,8 @@ test_each_head_gets_only_one_conflict_round() {
   says_why "The ticket is parked: merge-conflict: PR #7 still has merge conflicts after a conflict round at this head."
   started 2 || fail "started a second conflict round at the same head"
 }
-branch_is() { # <mergeStateStatus> <mergeable>; an open draft from the branch of the ticket, as a search and a query find it
-  pr ".mergeStateStatus = \"$1\" | .mergeable = \"$2\""
+branch_is() { # <mergeStateStatus> <mergeable> [jq filter]; an open draft from the branch of the ticket, as a search and a query find it
+  pr ".mergeStateStatus = \"$1\" | .mergeable = \"$2\" | ${3:-.}"
   jq '[{number: 7, state, isDraft, headRefOid, mergeStateStatus, mergeable}]' "$STUB/pr.json" > "$STUB/prs.json"
 }
 says_why() { # <text>; the parked ABC-1 says it on the pull request, once, also if GitHub fails first
@@ -2936,6 +2941,29 @@ test_new_input_comes_before_a_conflict() {
   branch_is DIRTY CONFLICTING; unparks size-limit comments
   eq "$(state 1 conflict)" ""
 }
+test_conflict_waits_until_the_inputs_are_known() {
+  parked_with_inputs size-limit
+  inputs '.[0].comments.nodes += [owner(2; "Go on.")]'
+  rm "${STUB:?}/base"
+  branch_is DIRTY CONFLICTING; dispatch once; dispatch once
+  eq "$(state 1 status) $(state 1 conflict)" "parked "
+  echo "$BASE1" > "$STUB/base"; unparks size-limit comments
+}
+test_conflict_of_a_stopped_ticket_waits_for_running_checks() {
+  local result filter
+  for result in "stuck x" "parked size-limit"; do
+    queue 1; dispatch once; eventually started 1
+    finish 1 0 "DISPATCH_RESULT: $result"; pr .; dispatch once
+    # The engine cannot read the checks of the last two, so one can still be running.
+    for filter in "$RUNNING" '.total = 101' '.oid = "x"'; do
+      branch_is DIRTY CONFLICTING "$filter"; dispatch once; dispatch once
+      eq "$result, $filter: $(state 1 status) $(state 1 conflict)" "$result, $filter: ${result%% *} "
+    done
+    branch_is DIRTY CONFLICTING; dispatch once; eventually started 2
+    finish 1; dispatch once
+    dispatch cleanup 1 > /dev/null; rm -f "${STUB:?}/order" "${STUB:?}/prs.json" "${STUB:?}/release/ABC-1"
+  done
+}
 test_conflict_of_a_stuck_ticket_starts_a_conflict_round() {
   config MAX_RESUMES=0
   queue 1; dispatch once; eventually started 1
@@ -2967,6 +2995,35 @@ test_conflict_that_leaves_a_session_stuck_parks_with_the_reason() {
   finish 1 0 "DISPATCH_RESULT: stuck both sides rewrote a.sh"; dispatch once; dispatch once
   eq "$(state 1 status) $(state 1 reason)" "parked merge-conflict"
   says_why "The ticket is parked: merge-conflict: PR #7 still has merge conflicts after a conflict round at this head: both sides rewrote a.sh."
+}
+test_comment_on_a_conflict_is_safe_to_publish() {
+  reported
+  checked "$CONFLICT" running "" ""; eventually started 2
+  has "$STUB/calls/ABC-1/stdin" "The engine can post a reason on the pull request, so put nothing private in it."
+  branch_is DIRTY CONFLICTING
+  finish 1 0 "DISPATCH_RESULT: stuck https://x:ghp_abc123@example.com $(printf '%02000d' 0)"
+  dispatch once; dispatch once; dispatch once
+  has "$STUB/comments" "at this head: https://x:[redacted]@example.com 000"
+  ! grep -qF abc123 "$STUB/comments" || fail "published a token"
+  [ "$(wc -c < "$STUB/comments")" -lt 1200 ] || fail "the comment is too long"
+}
+test_reason_of_a_conflict_is_what_follows_the_rule() {
+  local result n=0
+  for result in "parked merge-conflict: a.sh: x" "parked merge-conflict a.sh: x" "Parked: Merge-Conflict. a.sh: x" "stuck merge-conflict, a.sh: x"; do
+    n=$((n + 1))
+    queue "$n"; dispatch once; eventually started "$n"
+    finish "$n" 0 "DISPATCH_RESULT: $result"; dispatch once
+    eq "$result: $(state "$n" status) $(state "$n" note)" "$result: parked merge-conflict: a.sh: x"
+  done
+}
+test_conflict_of_a_stuck_ticket_over_a_cap_parks_it() {
+  queue 1; dispatch once; eventually started 1
+  finish 1 0 "DISPATCH_RESULT: stuck x"; dispatch once
+  config CI_CAP=1; echo "$SHA" > "$T/d/push-guard/ABC-1/pushes"
+  branch_is DIRTY CONFLICTING ".isDraft = false"; dispatch once
+  eq "$(state 1 status) $(state 1 reason) $(cat "$STUB/flips")" "parked review-cap 7 draft=true"
+  says_why "The ticket is parked: review-cap: PR #7 has merge conflicts, and no round is left under CI_CAP=1: x."
+  started 1 || fail "started a session over the cap"
 }
 test_conflict_of_a_capped_ticket_starts_no_round() {
   local capped says

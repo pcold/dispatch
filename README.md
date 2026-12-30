@@ -272,7 +272,9 @@ pull request and each failed one, with the reason and the SHA. A failed change i
 | `retry-queued` | `branch-open` | any | any | `draft` | `a retry is queued` |
 | `session-starting` | `branch-open` | any | any | `draft` | `a session is about to start` |
 | `parking` | `branch-open` | any | any | `draft` | `the ticket is about to be parked: <detail>` |
+| `stuck`, `parked` | `branch-open` | `running` | any | `leave` | `checks are still running` |
 | `stuck`, `parked` | `branch-open` | any | `*/CONFLICTING` | `conflict` | `PR #<pr> has merge conflicts` |
+| `stuck` | `branch-open` | any | `*/CONFLICTING/capped` | `park` | `PR #<pr> has merge conflicts, and no round is left under <detail>` |
 | `stuck` | `branch-open` | any | `*/CONFLICTING/again` | `park-conflict` | `PR #<pr> still has merge conflicts after a conflict round at this head` |
 | `parked` | `branch-open` | any | `*/CONFLICTING/again` | `tell` | `PR #<pr> still has merge conflicts after a conflict round at this head` |
 | `parked` | `branch-open` | any | `*/CONFLICTING/capped` | `tell` | `PR #<pr> has merge conflicts, and no round is left under <detail>` |
@@ -431,7 +433,8 @@ fixes go into the same push.
   conflict, the ticket is parked in the same way. After a crash it stays `stuck`, so that a restart of `run` can try
   again.
 - If a parked ticket has a conflict that no round will settle, the engine writes the reason on the pull request. Either
-  the head has had its round, or a [cap](#caps) leaves none. The comment can contain text from the session.
+  the head has had its round, or a [cap](#caps) leaves none. The comment can contain text from the session. It has at
+  most about 1000 characters, and `[redacted]` for what looks like a token.
 - The engine does not decide whether the merge needs a new review. The session asks for one unless the review carried
   its verdict to the new head. The shared review of [pcold/actions](https://github.com/pcold/actions) does not carry
   it across a merge that had a conflict.

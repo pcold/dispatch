@@ -53,6 +53,7 @@ flowchart TD
   stuck -->|restart of run, unless held| waiting
   stuck -->|merge conflicts, first time at this head| conflict_round
   stuck -->|the session of a conflict round reported stuck, and the conflict is still there| parked
+  stuck -->|merge conflicts, and REVIEW_CAP or CI_CAP does not allow a round| parked
   stuck -->|merge detected| merged
   stuck -->|cleanup| removed
   parked -->|an input changed| waiting
