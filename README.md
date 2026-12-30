@@ -623,8 +623,9 @@ bash tests/run.sh
 
 After a change to `PR_ACTIONS` in `dispatch.sh`, run `./update-docs.sh`. The tests fail if the README differs from it.
 
-The tests replace `claude`, `gh`, `curl` and the clock with stubs. CI runs them under the runner's bash and
-under bash 3.2.
+The tests replace `claude`, `gh`, `curl` and the clock with stubs. At the end, a real GraphQL parser reads every
+request that the stubs got, and checks those to Linear against [tests/linear.graphql](tests/linear.graphql). The first
+run installs the parser from npm into `tests/node_modules`. CI runs the tests under the runner's bash and under bash 3.2.
 
 ## Tickets of this repository
 

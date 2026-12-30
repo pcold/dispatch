@@ -10,6 +10,7 @@
 # is refused with the HTTP status in $STUB/read-only if that exists, and its answer is lost while $STUB/answer-lost exists.
 # The type "deleted" makes an issue unknown again.
 # It records each move of an issue to another state in $STUB/moved, or refuses it like a creation.
+# $STUB/requests/linear.* has the exact body of each request, also of one that it refuses.
 printf '%s\n' "$@" >> "$STUB/curl-args"
 env | cut -d= -f1 > "$STUB/curl-env"
 case "$*" in *--data-binary*)
@@ -33,9 +34,12 @@ answer() { # [HTTP status]; prints the body from stdin and what -w asks for, and
 }
 case " $* " in *" --fail "*) fail=1 ;; esac
 case " $* " in *' -w \n%{http_code} '*) format='\n%{http_code}' ;; esac
+while [ "$#" -gt 0 ] && [ "$1" != --data ]; do shift; done
+mkdir -p "$STUB/requests"
+request="$(mktemp "$STUB/requests/.linear.XXXXXX")"
+printf '%s' "$2" > "$request" && mv -f "$request" "${request/.linear/linear}"
 [ ! -f "$STUB/linear-down" ] || answer 500 <<< "<html>down</html>"
 [ ! -f "$STUB/linear-error" ] || answer <<< '{"errors":[{"message":"Internal error"}],"data":null}'
-while [ "$#" -gt 0 ] && [ "$1" != --data ]; do shift; done
 touch "$STUB/issues"
 case "$2" in
   *issueCreate*)

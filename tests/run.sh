@@ -3090,6 +3090,18 @@ formatter, test or harness rule"
   eq "$(jq -r .description "$STUB/created")" "$(tail -n +3 "$ticket")"
   ! grep -rqF lin_secret "$T/d" "$STUB/curl-args" || fail "the key was logged or passed as an argument"
 }
+test_linear_gets_every_request_with_its_variables() {
+  # One pass sends each request of the engine once: the state of a blocker, the move of an issue, and a rule ticket.
+  linear_on
+  blocked_ticket; echo completed > "$STUB/linear/ABC-12"; echo unstarted > "$STUB/linear/ABC-1"
+  found DEFECT naming 5 6
+  filed naming; eventually started 1
+  eq "$(cat "$STUB/requests"/linear.* | jq -c '.variables | if .input then .input |= (.title |= length > 0 | .description |= length > 0) else . end' | LC_ALL=C sort)" \
+    "$(sed 's/ .*//' "$STUB/issues" | jq -cR '{id: "ABC-1", state: "progress-uuid"}, {id: "ABC-1"}, {id: ., team: "ABC"},
+      {input: {id: ., teamId: "team-uuid", priority: 1, title: true, description: true}}, null' | LC_ALL=C sort)"
+  # A new request must be added here, so that a parser reads it.
+  eq "$(grep -cE '\(linear ' "$ROOT/dispatch.sh")" "$(find "$STUB/requests" -name 'linear.*' | wc -l | tr -d ' ')"
+}
 test_rule_ticket_links_the_latest_findings() {
   linear_on
   # shellcheck disable=SC2046 # one word for each pull request
@@ -3193,13 +3205,19 @@ test_lost_answer_of_linear_does_not_file_twice() {
 }
 
 echo "bash $BASH_VERSION"
-failed=0
+# npm writes node_modules/.package-lock.json at the end of an installation.
+[ "$ROOT/tests/node_modules/.package-lock.json" -nt "$ROOT/tests/package-lock.json" ] ||
+  (cd "$ROOT/tests" && npm ci --ignore-scripts --no-audit --no-fund) || exit 1
+failed=0 requests="$(mktemp -d)"
 for name in $(declare -F | awk '{ print $3 }' | grep '^test_' | grep -e "${1:-.}"); do
   T="$(cd "$(mktemp -d)" && pwd -P)"
   if (setup && "$name" && only_declared_transitions); then echo "ok   $name"; else echo "FAIL $name"; failed=1; fi
   # Let every remaining stub session exit before its directory is removed.
   for n in 1 2 3 4 5; do printf '0\n\n' > "$T/stub/release/ABC-$n"; done
   sleep 0.5
+  [ ! -d "$T/stub/requests" ] || mv "$T/stub/requests" "$requests/$name"
   rm -rf "${T:?}"
 done
+node "$ROOT/tests/graphql.mjs" "$requests" || failed=1 # only once, because each start of node takes time
+rm -rf "${requests:?}"
 exit "$failed"
