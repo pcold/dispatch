@@ -3154,11 +3154,12 @@ Rules first.
 @@DESCRIPTION@@
 The end.'"
   # Text of an issue is neither run nor used as a template.
-  board '{n: 1, title: "A \"b\"\n$(touch pwned) & \\1", description: "`touch pwned` @@TITLE@@ $HOME\n\\2 é"}, {n: 2, description: null}'
+  board '{n: 1, title: "A \"b\"\n$(touch pwned) & \\1 @@DESCRIPTION@@ @@TICKET@@",
+    description: "`touch pwned` @@TITLE@@ @@TICKET@@ $HOME\n\\2 é"}, {n: 2, description: null}'
   (cd "$T" && pulls ABC-1 ABC-2) || exit 1
-  eq "$(cat "$T/d/tickets/ABC-1.md")" 'A "b" $(touch pwned) & \1 (ABC-1)
+  eq "$(cat "$T/d/tickets/ABC-1.md")" 'A "b" $(touch pwned) & \1 @@DESCRIPTION@@ @@TICKET@@ (ABC-1)
 Rules first.
-`touch pwned` @@TITLE@@ $HOME
+`touch pwned` @@TITLE@@ @@TICKET@@ $HOME
 \2 é
 The end.'
   eq "$(cat "$T/d/tickets/ABC-2.md")" "Title 2 (ABC-2)
@@ -3175,6 +3176,13 @@ test_pulled_ticket_waits_for_what_blocks_its_issue() {
   pulls ABC-1
   eq "$(tail -n 1 "$T/d/tickets/ABC-1.md")" "Blocked by: ABC-12, ABC-16"
   eq "$(state 1 reason)" "blocked by ABC-12"
+}
+test_pulled_ticket_waits_if_its_issue_has_too_many_relations() {
+  pull_on
+  rm "$T/d/state/ABC-1.held"
+  board '{n: 1, blocks: [range(12; 18) | {type: "related", issue: {identifier: "ABC-\(.)", state: {type: "started"}}}]}'
+  pulls ABC-1
+  eq "$(state 1 reason)" "blocked by 'more relations than the engine reads', which is not a ABC ticket"
 }
 test_ready_issue_is_not_queued_twice() {
   local status
@@ -3208,11 +3216,14 @@ test_nothing_is_queued_without_every_answer() {
   local down
   pull_on
   board '{n: 1}, {n: 2}, {n: 3}'
-  for down in linear-down linear-error second-page-down gh-down relations-down; do
+  for down in linear-down linear-error second-page-down gh-down; do
     touch "$STUB/$down"; pulls; rm "$STUB/$down"
     [ -z "$(find "$T/d/tickets" -name '*.md')" ] || fail "$down: wrote a ticket"
   done
   has "$T/d/dispatch.log" "could not ask Linear which issues are ready: Internal error"
+  # Only one of the issues has no answer. The others wait for it, so that the order stays the same.
+  echo ABC-2 > "$STUB/relations-down"; pulls; rm "$STUB/relations-down"
+  has "$T/d/dispatch.log" "ABC-2: could not write its file or ask Linear what blocks it: No relations"
   pulls ABC-1 ABC-2 ABC-3
 }
 test_pull_is_off_by_default_and_needs_the_key() {

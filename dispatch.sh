@@ -1019,22 +1019,27 @@ ready_issues() { # prints each issue that is ready as a line of JSON, the most u
     sort_by((if .priority == 0 then 5 else .priority end), .createdAt)[]'
 }
 write_ticket() { # <ticket> <issue>; writes its file from TICKET_TEMPLATE and the issues that block it in Linear
-  local answer
+  local answer why
   # shellcheck disable=SC2016
   answer="$(linear "$(jq -cn --arg id "$1" '{variables: {id: $id}, query: "query($id: String!) { issue(id: $id) {
-    inverseRelations(first: 100) { nodes { type issue { identifier state { type } } } } } }"}')")"
+    inverseRelations(first: 250) { nodes { type issue { identifier state { type } } } pageInfo { hasNextPage } } } }"}')")"
   # Through stdin, because a description can be longer than an argument may be.
   printf '%s\n' "$2" "$answer" | jq -rs --arg ticket "$1" --arg template "$TICKET_TEMPLATE" '
-    def put($mark; $text): split($mark) | join($text);
-    .[0] as $issue | (.[1].data.issue.inverseRelations.nodes // error("no answer")) |
-    map(select(.type == "blocks").issue | select(.state.type | . != "completed" and . != "canceled").identifier) as $blockers |
-    $template | put("@@TICKET@@"; $ticket) | put("@@TITLE@@"; $issue.title | gsub("[[:cntrl:]]"; " ")) |
-    put("@@DESCRIPTION@@"; $issue.description // "") |
+    .[0] as $issue | (.[1].data.issue.inverseRelations // error("no answer")) |
+    # The last text is not a ticket, so it blocks until a person has looked.
+    [(.nodes[] | select(.type == "blocks").issue | select(.state.type | . != "completed" and . != "canceled").identifier),
+      if .pageInfo.hasNextPage then "more relations than the engine reads" else empty end] as $blockers |
+    # Split at every mark before the text of the issue is in, because that can contain a mark.
+    [$template | split("@@TITLE@@")[] | [split("@@DESCRIPTION@@")[] | split("@@TICKET@@") | join($ticket)] |
+      join($issue.description // "")] | join($issue.title | gsub("[[:cntrl:]]"; " ")) |
     if $blockers == [] then . else . + "\n\nBlocked by: " + ($blockers | join(", ")) end' \
-    > "$TICKETS/$1.tmp" 2>/dev/null && mv -f "$TICKETS/$1.tmp" "$TICKETS/$1.md"
+    > "$TICKETS/$1.tmp" 2>/dev/null && mv -f "$TICKETS/$1.tmp" "$TICKETS/$1.md" && return 0
+  why="$(linear_error "$answer")"
+  log "$1: could not write its file or ask Linear what blocks it${why:+: $why}"
+  return 1
 }
-pull_tickets() { # queues each ready issue, unless the queue, a status or an open pull request already has it
-  local issues issue line t known=" " prs=""
+pull_tickets() { # queues each ready issue, unless the queue, a status or an open pull request already has it; without every answer, none
+  local issues issue line t known=" " prs="" new=""
   [ -n "$PULL_LABEL" ] || return 0
   issues="$(ready_issues)" || return 0
   while IFS= read -r line; do known="$known$(norm_ticket "$line") "; done <<< "$(queue_lines)"
@@ -1045,15 +1050,15 @@ pull_tickets() { # queues each ready issue, unless the queue, a status or an ope
       < /dev/null 2>> "$DISPATCH_HOME/dispatch.log")" || return 0
     if printf '%s' "$prs" | has_pr_of "$t"; then continue; fi
     # A person can have written the file already.
-    if [ ! -s "$TICKETS/$t.md" ] && ! write_ticket "$t" "$issue"; then
-      log "$t: not queued, because its file could not be written or Linear did not say what blocks it"
-      continue
-    fi
-    # The last line of a queue that was edited by hand can lack its newline.
-    { [ ! -s "$QUEUE" ] || [ -z "$(tail -c 1 "$QUEUE")" ] || echo >> "$QUEUE"; } && echo "$t" >> "$QUEUE" || return 0
-    known="$known$t "
-    log "$t: queued, because its Linear issue is ready"
+    [ -s "$TICKETS/$t.md" ] || write_ticket "$t" "$issue" || return 0
+    known="$known$t " new="$new $t"
   done 3<<< "$issues"
+  # The last line of a queue that was edited by hand can lack its newline.
+  [ -z "$new" ] || [ ! -s "$QUEUE" ] || [ -z "$(tail -c 1 "$QUEUE")" ] || echo >> "$QUEUE" || return 0
+  for t in $new; do
+    echo "$t" >> "$QUEUE" || return 0
+    log "$t: queued, because its Linear issue is ready"
+  done
 }
 
 # ---------- webhook ----------

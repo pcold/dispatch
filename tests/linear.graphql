@@ -30,6 +30,7 @@ type IssueRelation {
 }
 type IssueRelationConnection {
   nodes: [IssueRelation!]!
+  pageInfo: PageInfo!
 }
 type PageInfo {
   endCursor: String

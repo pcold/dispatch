@@ -12,7 +12,8 @@
 # It records each move of an issue to another state in $STUB/moved, or refuses it like a creation.
 # $STUB/board.json has the issues to list, as {identifier, title, description, priority, createdAt, state, label, blocks},
 # where "blocks" has the relations to this issue. A page has two issues. While $STUB/second-page-down exists, the second
-# page is an error. An issue that was moved is not in its old state any more.
+# page is an error. An issue that was moved is not in its old state any more. It gives the first five relations of an
+# issue, or an error for the issue that $STUB/relations-down names.
 # $STUB/requests/linear.* has the exact body of each request, also of one that it refuses.
 printf '%s\n' "$@" >> "$STUB/curl-args"
 env | cut -d= -f1 > "$STUB/curl-env"
@@ -56,9 +57,10 @@ case "$2" in
       {data: {issues: {nodes: .[$from:$from + 2] | map(del(.state, .label, .blocks)),
         pageInfo: {hasNextPage: (length > $from + 2), endCursor: "\($from + 2)"}}}}' "$STUB/board.json")" ;;
   *inverseRelations*)
-    [ ! -f "$STUB/relations-down" ] || answer <<< '{"errors":[{"message":"Internal error"}],"data":null}'
-    answer <<< "$(jq --argjson body "$2" '{data: {issue: {inverseRelations: {nodes:
-      (.[] | select(.identifier == $body.variables.id) | .blocks // [])}}}}' "$STUB/board.json")" ;;
+    [ "$(cat "$STUB/relations-down" 2>/dev/null)" != "$(printf '%s' "$2" | jq -r .variables.id)" ] ||
+      answer <<< '{"errors":[{"message":"No relations"}],"data":null}'
+    answer <<< "$(jq --argjson body "$2" '.[] | select(.identifier == $body.variables.id) | .blocks // [] |
+      {data: {issue: {inverseRelations: {nodes: .[:5], pageInfo: {hasNextPage: (length > 5)}}}}}' "$STUB/board.json")" ;;
   *issueCreate*)
     [ ! -f "$STUB/read-only" ] || answer "$(cat "$STUB/read-only")" <<< '{"errors":[{"message":"Invalid scope: write required"}],"data":null}'
     id="$(printf '%s' "$2" | jq -r .variables.input.id)"

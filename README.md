@@ -101,8 +101,9 @@ issue first.
   issue, delete the file and the line in the queue.
 - To stop a queued ticket, remove the label and then the line in the queue, or use `hold`. If you only remove the line,
   the next pass adds it again.
-- An issue of another team that blocks this one blocks the ticket until you remove it from the ticket file.
-- If Linear or GitHub does not answer, the next pass tries again.
+- An issue of another team that blocks this one blocks the ticket until you remove it from the ticket file. The same
+  applies to the text `more relations than the engine reads`, which stands for the relations after the first 250.
+- If Linear or GitHub does not answer one of the requests, the pass queues no issue, and the next pass tries again.
 
 ## Pushes
 
