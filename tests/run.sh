@@ -3254,6 +3254,17 @@ test_loop_of_a_failed_test_is_stopped() {
   gone "$(cut -d ' ' -f 1 "$T/pid")" || fail "the loop still runs"
   gone "$(cut -d ' ' -f 2 "$T/pid")" || fail "the job of the loop still runs"
 }
+test_unset_variable_fails_the_suite() { # the EXIT traps must not hide it
+  local suite
+  suite="$(suite_with 'test_copy() { local loop; start_loop; true; echo "$not_set"; }')"
+  ! TMPDIR="$T" "$BASH" "$suite" '^test_copy$' > "$T/out" 2>&1 || fail "the suite passed"
+  has "$T/out" "FAIL test_copy"
+  rm -r "${T:?}/copy"
+  # In the shell that runs the tests, instead of the check of the requests.
+  suite="$(suite_with 'test_copy() { :; }; node() { echo "$not_set"; }')"
+  ! TMPDIR="$T" "$BASH" "$suite" '^test_copy$' > "$T/out" 2>&1 || fail "the suite passed after an error of its own"
+  has "$T/out" "ok   test_copy"
+}
 test_loop_of_an_interrupted_suite_is_stopped() {
   local suite signal pid
   suite="$(suite_with 'test_copy() {
