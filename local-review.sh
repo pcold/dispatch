@@ -68,7 +68,7 @@ printf '%s' "$record" | jq -r '.findings[] | "- \(.severity) at \(.path):\(.line
 [ "$defects" != 0 ] || exit 0
 why="the local review found a DEFECT. Fix the findings, commit and push again."
 # A head that already has a review can have it from the other kind of session.
-[ -z "$by_hand" ] && [ "$round" != 0 ] || refuse "$why"
+if [ -n "$by_hand" ] || [ "$round" = 0 ]; then refuse "$why"; fi
 [ "$parks" != true ] ||
   refuse "a DEFECT is left after fix attempt $fix_attempts of $fix_attempts, so the engine parks the ticket." \
     "End with DISPATCH_RESULT: parked review-cap"

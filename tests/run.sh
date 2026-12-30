@@ -2244,6 +2244,18 @@ test_defect_in_a_session_started_by_hand_uses_no_fix_attempt() {
   work fourth; push_refused "This is fix attempt 1 of 1."
   finds; work fixed; push_passes
 }
+test_push_from_the_worktree_of_another_ticket_runs_only_the_hook_of_the_session() {
+  workflow
+  config LOCAL_REVIEW=review.yml MAX_JOBS=2
+  queue 1 2
+  dispatch once; eventually started 1; eventually started 2
+  git -C "$T/wt/abc-2" commit -q --allow-empty -m work
+  finds
+  session_git -C "$T/wt/abc-2" push -q 2> "$T/err" || fail "the push failed: $(cat "$T/err")"
+  eq "$(reviews) $(rounds)" "1 1 CLEAN 0"
+  [ ! -e "$T/d/state/ABC-2.reviews" ] || fail "reviewed for the other ticket too"
+  [ ! -e "$T/d/push-guard/ABC-2/pushes" ] || fail "counted for the other ticket too"
+}
 test_hooks_of_the_project_run_once_for_a_session_started_by_hand() {
   local hooks="$T/repo/.git/hooks"
   mkdir -p "$hooks"

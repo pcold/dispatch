@@ -111,8 +111,9 @@ issue first.
 ## Pushes
 
 The engine sets the upstream and the push remote of each ticket branch to the branch of the same name on `origin`. In a
-session it also sets `push.default` to `simple`. A plain `git push` therefore ignores `branch.autoSetupMerge`,
-`push.default` and `remote.pushDefault` of the machine. Do not set `remote.origin.push`, which git uses first.
+session and in the ticket's worktree it also sets `push.default` to `simple`. A plain `git push` therefore ignores
+`branch.autoSetupMerge`, `push.default` and `remote.pushDefault` of the machine. Do not set `remote.origin.push`, which
+git uses first.
 
 In a session, a git hook refuses every push to `BASE_BRANCH` or to the default branch of the remote, and prints
 `dispatch: refused to push to <branch>`. It also refuses every push after the [cap](#caps). This applies to the clone in

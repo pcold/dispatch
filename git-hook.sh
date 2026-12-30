@@ -11,9 +11,10 @@ if [ "${DISPATCH_PUSH_GUARD:-}" != "${own%/hooks}" ]; then # not in a session of
   . "${own%/hooks}/env" || exit 1
   set +a
 fi
-# The project's hooks directory, without the settings that job.sh and dispatch.sh added.
+# The project's hooks directory, without the settings that job.sh and dispatch.sh added. A session can also work in the
+# worktree of another ticket, so the directory of no ticket counts.
 hook="$(GIT_CONFIG_COUNT="${DISPATCH_GIT_CONFIG_COUNT:-${GIT_CONFIG_COUNT:-0}}" \
-  git config --get-all --type=path core.hooksPath | grep -vxF "$own" | tail -n 1)"
+  git config --get-all --type=path core.hooksPath | grep -vF "${own%/*/hooks}/" | tail -n 1)"
 hook="${hook:-$(git rev-parse --git-common-dir)/hooks}/$name"
 if [ "$name" != pre-push ]; then
   [ -x "$hook" ] || exit 0
