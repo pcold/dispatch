@@ -1108,7 +1108,7 @@ DISPATCH_RESULT: parked <rule>
 DISPATCH_RESULT: stuck <short reason>
 
 Use parked if a rule stops you and another attempt would fail the same way. <rule> is exactly one of:
-- review-cap: the ticket has used all the reviews or review rounds that it may have
+- review-cap: the ticket has used all the reviews, review rounds or pushes that it may have
 - size-limit: the change is larger than the project allows
 - nit-hold: only minor review findings are left, and the project does not let you go on
 - awaiting-human: a person must decide or do something first

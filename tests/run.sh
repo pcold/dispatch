@@ -2467,6 +2467,32 @@ test_new_input_keeps_the_caps_of_another_reason() {
   inputs '.[0].comments.nodes += [owner(2; "Go on.")]'; dispatch once; eventually started 2
   eq "$(state 1 round) $(cat "$T/d/push-guard/ABC-1/pushes")" "3 $FIX $SHA"
 }
+test_two_pushes_at_once_cannot_both_use_the_last_push() {
+  local n
+  config CI_CAP=1
+  # Each push waits in the project's hook until the other one is there too, so both have passed the first look at the cap.
+  mkdir "$T/there"
+  cat > "$T/repo/.git/hooks/pre-push" << END
+#!/bin/sh
+: > "$T/there/\$\$"
+n=0
+while [ "\$(ls "$T/there" | wc -l)" -lt 2 ]; do n=\$((n + 1)); [ "\$n" -lt 100 ] || exit 1; sleep 0.1; done
+END
+  chmod +x "$T/repo/.git/hooks/pre-push"
+  queue 1
+  dispatch once; eventually started 1
+  for n in 1 2; do
+    commit "$n"
+    { session_git push -q origin "$(git -C "$T/wt/abc-1" rev-parse HEAD):refs/heads/dispatch/at-once-$n" 2> "$T/err$n"; echo "$?" > "$T/code$n"; } &
+  done
+  wait
+  eq "$(find "$T/there" -type f | wc -l | tr -d ' ')" 2
+  eq "$(sort "$T/code1" "$T/code2" | tr '\n' ' ')" "0 1 "
+  eq "$(git -C "$T/origin.git" for-each-ref 'refs/heads/dispatch/at-once-*' | wc -l | tr -d ' ')" 1
+  eq "$(grep -c . "$T/d/push-guard/ABC-1/pushes")" 1
+  has <(cat "$T/err1" "$T/err2") "the ticket has used its 1 pushes (CI_CAP)"
+  [ -e "$T/d/push-guard/ABC-1/refused" ] || fail "did not tell the engine about the refused push"
+}
 test_ci_cap_alone_parks_instead_of_a_round() {
   webhook
   over_ci_cap

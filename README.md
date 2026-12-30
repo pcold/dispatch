@@ -382,8 +382,9 @@ prompt says whether they must review. The script enforces these limits:
   without it you can get a review by only one model.
 
 `dispatch.log` has each review and each refusal with its reason. A review that fails, reports no result, or takes longer
-than 25 minutes does not count. Uncommitted changes to tracked files stop a review before it starts. The script cannot
-stop a session that reviews the diff in another way.
+than 25 minutes does not count. The session has no output while it waits for a review, so keep `STALL_TIMEOUT` above 25
+minutes. Reviews also count toward `PROGRESS_TIMEOUT` and `JOB_BUDGET`, so raise these if needed. Uncommitted changes to
+tracked files stop a review before it starts. The script cannot stop a session that reviews the diff in another way.
 
 ## Webhook
 
