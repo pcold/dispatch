@@ -85,9 +85,6 @@ only_declared_transitions() {
   found="$(find "$T" -name dispatch.log -exec grep -F -e "undeclared transition" -e "undeclared pull request action" {} +)"
   [ -z "$found" ] || fail "add it to TRANSITIONS or PR_ACTIONS in dispatch.sh: $found"
 }
-only_valid_graphql() { # every request to Linear and GitHub that the test made
-  [ ! -d "$STUB/requests" ] || node "$ROOT/tests/graphql.mjs" "$STUB/requests"/* || fail "sent GraphQL that a server refuses"
-}
 finish() { release "$@"; eventually test -f "$T/d/state/ABC-$1.exit"; }
 
 workflow_problems() { # <dispatch.sh> <workflow.md>; prints each difference between TRANSITIONS and the diagram
@@ -3185,13 +3182,16 @@ echo "bash $BASH_VERSION"
 # npm writes node_modules/.package-lock.json at the end of an installation.
 [ "$ROOT/tests/node_modules/.package-lock.json" -nt "$ROOT/tests/package-lock.json" ] ||
   (cd "$ROOT/tests" && npm ci --ignore-scripts --no-audit --no-fund) || exit 1
-failed=0
+failed=0 requests="$(mktemp -d)"
 for name in $(declare -F | awk '{ print $3 }' | grep '^test_' | grep -e "${1:-.}"); do
   T="$(cd "$(mktemp -d)" && pwd -P)"
-  if (setup && "$name" && only_declared_transitions && only_valid_graphql); then echo "ok   $name"; else echo "FAIL $name"; failed=1; fi
+  if (setup && "$name" && only_declared_transitions); then echo "ok   $name"; else echo "FAIL $name"; failed=1; fi
   # Let every remaining stub session exit before its directory is removed.
   for n in 1 2 3 4 5; do printf '0\n\n' > "$T/stub/release/ABC-$n"; done
   sleep 0.5
+  [ ! -d "$T/stub/requests" ] || mv "$T/stub/requests" "$requests/$name"
   rm -rf "${T:?}"
 done
+node "$ROOT/tests/graphql.mjs" "$requests" || failed=1 # only once, because each start of node takes time
+rm -rf "${requests:?}"
 exit "$failed"
