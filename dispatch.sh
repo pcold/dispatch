@@ -734,16 +734,18 @@ edge_tests() { # reads a description, prints each test that its edge-case table 
     function refuse(why) { print why; refused = 1; exit 1 }
     { gsub(/[[:cntrl:]]/, " ") } # also the CR that GitHub puts at the end of each line that a person edits
     # GitHub shows no table in a comment or in a code block.
-    !fence && /^ ? ? ?<!--/ { comment = 1; table = 0 }
+    !fence && /^ ? ? ?<!--/ { comment = 1; table = 0; header = "" }
     comment { if (/-->/) comment = 0; next }
     match($0, /^ ? ? ?(```+|~~~+)/) {
       mark = substr($0, 1, RLENGTH); rest = substr($0, RLENGTH + 1); gsub(/ /, "", mark)
-      if (!fence && (mark ~ /~/ || rest !~ /`/)) { fence = mark; table = 0; next }
+      if (!fence && (mark ~ /~/ || rest !~ /`/)) { fence = mark; table = 0; header = ""; next }
       if (fence && index(mark, fence) == 1 && rest ~ /^ *$/) { fence = ""; next }
     }
     fence { next }
-    /^ ? ? ?##?( |$)/ { section = (tolower($0) ~ /^ *## +edge cases *#* *$/); found = found || section; table = 0; next }
+    /^ ? ? ?##?( |$)/ { section = (tolower($0) ~ /^ *## +edge cases *#* *$/); found = found || section; table = 0; header = ""; next }
     !section { next }
+    # A line of text with "---" or "===" below it is a heading of level 2 or 1 too.
+    !table && /^ ? ? ?(=+|-+) *$/ && !ends_table(tolower(header)) { section = 0; next }
     ends_table(tolower($0)) { table = 0 }
     /^ *None: *[^ ]/ { none = 1 }
     table {

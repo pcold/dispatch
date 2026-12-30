@@ -2209,7 +2209,7 @@ described() { # <description> [problem]; whether the ready check accepts the edg
 NO_HEADING='the description has no heading "## Edge cases"'
 NO_TABLE='no table with rows and a column "Test" under "## Edge cases"'
 test_missing_edge_case_table_is_refused() {
-  local row='| a | empty | b | `test_empty` |'
+  local row='| a | empty | b | `test_empty` |' line
   reported
   described "" "$NO_HEADING"
   described "#${EDGE_CASES}
@@ -2237,6 +2237,16 @@ $row" "$NO_TABLE"
 ## Tests
 ${EDGE_CASES#*cases}
 $row" "$NO_TABLE"
+  for line in --- ===; do
+    described "## Edge cases
+
+Some text.
+
+Verification
+$line
+
+None: not run." "$NO_TABLE"
+  done
   checked '.isDraft = false | .body = ""' in_review "the edge-case table is not complete: $NO_HEADING" "7 draft=true"
 }
 test_complete_edge_case_table_passes() {
@@ -2258,6 +2268,15 @@ $EDGE_CASES
   # As a person can write it in the browser, which also sends other line ends.
   described "$(printf '%s\r\n' '## Edge Cases ##' 'Text with a | in it.' '' 'Input | Tests | Notes' ':-- | :-: | --' 'a | `test_empty` | none' \
     '### More' '|Test|' '|-|' '|`test_a`|')"
+  # These lines are no headings.
+  described "## Edge cases
+---
+- A list
+---
+
+---
+$(printf '%s\n' "$EDGE_CASES" | tail -n 2)
+| a | empty | b | \`test_empty\` |"
   # Each of these ends a table on GitHub.
   for line in '- A note.' '* A note.' '1. A note.' '> A note.' '***' '</details>' '<p>A note.</p>' '<!-- A note. -->' \
     $'~~~\nA note.\n~~~' '    A note.' '#### A note.'; do
