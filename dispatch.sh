@@ -18,7 +18,8 @@ load_config() { # <file>
     BASE_BRANCH BRANCH_PREFIX MAX_JOBS MODEL MODE PERMISSION_MODE BUILD_LOCK LOOP_SLEEP \
     STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT MAX_TURNS MAX_RESUMES NOTIFY_CMD LINEAR_API_KEY \
     REVIEW_CHECKS FINDINGS_GATE FINDING_LABELS DEFER_NITS LOCAL_REVIEW RULE_AFTER_DEFECTS RULE_AFTER_NITS \
-    SLOT_DIR MACHINE_MAX_JOBS REVIEW_CAP CI_CAP REVIEW_CONTRACT HIGH_RISK_PATHS AUTO_COMPACT_WINDOW
+    SLOT_DIR MACHINE_MAX_JOBS REVIEW_CAP CI_CAP REVIEW_CONTRACT HIGH_RISK_PATHS AUTO_COMPACT_WINDOW \
+    PULL_LABEL PULL_STATE PULL_OWNER TICKET_TEMPLATE
   [ -f "$1" ] || die "config file not found: $1"
   CONFIG_DIR="$(cd "$(dirname "$1")" && pwd)"
   # shellcheck source=/dev/null
@@ -48,6 +49,9 @@ NEEDS JUSTIFICATION}"
   : "${HIGH_RISK_PATHS=**/migration/** **/migrations/** **/auth/** **/authentication/** **/authorization/** **/crypto/** \
 **/security/** **/*.tf .github/actions/** .github/workflows/**}"
   : "${RULE_AFTER_DEFECTS:=2}" "${RULE_AFTER_NITS:=3}"
+  : "${PULL_LABEL:=}" "${PULL_STATE:=Todo}" "${PULL_OWNER:=}" "${TICKET_TEMPLATE:=@@TITLE@@
+
+@@DESCRIPTION@@}"
   : "${MODE=/poteto-mode}" # without a colon, because an empty value turns it off
   : "${AUTO_COMPACT_WINDOW=200000}" # the same, but an empty value is an error
   [[ "$AUTO_COMPACT_WINDOW" =~ ^([1-9][0-9]{5}|1000000)$ ]] ||
@@ -67,6 +71,8 @@ NEEDS JUSTIFICATION}"
   [[ "$LINEAR_TEAM" =~ ^[A-Z][A-Z0-9]*$ ]] || die "config: LINEAR_TEAM must be an uppercase team key"
   [[ "$DEFER_NITS" =~ ^1?$ ]] || die "config: DEFER_NITS must be 1 or empty"
   [[ "$LOCAL_REVIEW" != /* ]] || die "config: LOCAL_REVIEW must be the path of a workflow in the repository"
+  [[ "$TICKET_TEMPLATE" = *@@TITLE@@* && "$TICKET_TEMPLATE" = *@@DESCRIPTION@@* ]] ||
+    die "config: TICKET_TEMPLATE must contain @@TITLE@@ and @@DESCRIPTION@@"
   [ -z "$FINDINGS_GATE" ] || [ -x "$FINDINGS_GATE" ] || die "config: FINDINGS_GATE is not executable"
   [ -r "$PROMPT_FILE" ] || die "config: cannot read PROMPT_FILE $PROMPT_FILE"
   git -C "$REPO_DIR" rev-parse --git-dir > /dev/null 2>&1 || die "config: REPO_DIR is not a git repository"
@@ -264,6 +270,9 @@ norm_ticket() { # "ABC-12", "abc-12" or "12" -> ABC-12; prints nothing if invali
   if [[ "$t" =~ ^[1-9][0-9]*$ ]]; then echo "$LINEAR_TEAM-$t"; fi
 }
 queue_lines() { [ ! -f "$QUEUE" ] || LC_ALL=C awk '!/^[[:space:]]*(#|$)/' "$QUEUE"; }
+queued_tickets() { # prints them on one line
+  queue_lines | while IFS= read -r line; do norm_ticket "$line"; done | tr '\n' ' '
+}
 drop_line() { # removes the first line equal to <line>
   LINE="$1" LC_ALL=C awk '!done && $0 == ENVIRON["LINE"] { done = 1; next } { print }' "$QUEUE" > "$QUEUE.tmp" &&
     mv -f "$QUEUE.tmp" "$QUEUE"
@@ -1022,6 +1031,86 @@ file_rules() {
   done
 }
 
+# ---------- ready issues in Linear ----------
+ready_issues() { # prints each issue that is ready as a line of JSON, the most urgent and then the oldest first; fails without all pages
+  local after=null answer why issues=""
+  while [ "$after" != '""' ]; do
+    # shellcheck disable=SC2016
+    answer="$(linear "$(jq -cn --arg team "$LINEAR_TEAM" --arg state "$PULL_STATE" --arg ready "$PULL_LABEL" --argjson after "$after" '{
+      variables: {team: $team, state: $state, label: $ready, after: $after},
+      query: "query($team: String!, $state: String!, $label: String!, $after: String) { issues(first: 100, after: $after, filter: {
+        team: {key: {eq: $team}}, state: {name: {eq: $state}}, labels: {some: {name: {eq: $label}}}}) {
+          nodes { identifier title description priority createdAt } pageInfo { hasNextPage endCursor } } }"}')")"
+    after="$(printf '%s' "$answer" | jq -c '.data.issues | select(.nodes) | .pageInfo |
+      if .hasNextPage then .endCursor // empty else "" end' 2>/dev/null)"
+    if [ -z "$after" ]; then
+      why="$(linear_error "$answer")"
+      log "could not ask Linear which issues are ready${why:+: $why}"
+      return 1
+    fi
+    issues="$issues$(printf '%s' "$answer" | jq -c '.data.issues.nodes[]')"$'\n'
+  done
+  # The priority 0 means that the issue has none.
+  printf '%s' "$issues" | jq -cs --arg owner "$PULL_OWNER" '
+    def name: until(test("\\([^()]*\\)") | not; gsub("\\([^()]*\\)"; "")) | gsub("^[\\s*_]+|[\\s*_]+$"; "") | ascii_downcase;
+    def owner: [split("\n")[] | capture("^[-+*_>#\\s]*owner[*_\\s]*:(?<name>.*)$"; "i").name][0] // "" | name;
+    map(select($owner == "" or (.description // "" | owner) == ($owner | name))) |
+    sort_by((if .priority == 0 then 5 else .priority end), .createdAt)[]'
+}
+write_ticket() { # <ticket> <issue>; writes its text for place_tickets, from TICKET_TEMPLATE and the issues that block it in Linear
+  local answer why
+  # shellcheck disable=SC2016
+  answer="$(linear "$(jq -cn --arg id "$1" '{variables: {id: $id}, query: "query($id: String!) { issue(id: $id) {
+    inverseRelations(first: 250) { nodes { type issue { identifier state { type } } } pageInfo { hasNextPage } } } }"}')")"
+  # Through stdin, because a description can be longer than an argument may be.
+  printf '%s\n' "$2" "$answer" | jq -rs --arg ticket "$1" --arg template "$TICKET_TEMPLATE" '
+    .[0] as $issue | (.[1].data.issue.inverseRelations // error("no answer")) |
+    # The last text is not a ticket, so it blocks until a person has looked.
+    [(.nodes[] | select(.type == "blocks").issue | select(.state.type | . != "completed" and . != "canceled").identifier),
+      if .pageInfo.hasNextPage then "more relations than the engine reads" else empty end] as $blockers |
+    # Split at every mark before the text of the issue is in, because that can contain a mark.
+    [$template | split("@@TITLE@@")[] | [split("@@DESCRIPTION@@")[] | split("@@TICKET@@") | join($ticket)] |
+      join($issue.description // "")] | join($issue.title | gsub("[[:cntrl:]]"; " ")) |
+    if $blockers == [] then . else . + "\n\nBlocked by: " + ($blockers | join(", ")) end' \
+    > "$TICKETS/$1.pulled" 2>/dev/null && return 0
+  why="$(linear_error "$answer")"
+  log "$1: could not write its file or ask Linear what blocks it${why:+: $why}"
+  return 1
+}
+pull_tickets() { # queues each ready issue, unless the queue, a status or an open pull request already has it; without every answer, none
+  local issues issue t known prs="" new=""
+  [ -n "$PULL_LABEL" ] || return 0
+  issues="$(ready_issues)" || return 0
+  known=" $(queued_tickets) "
+  while IFS= read -r issue <&3; do
+    t="$(norm_ticket "$(printf '%s' "$issue" | jq -r .identifier)")"
+    if [ -z "$t" ] || [[ "$known" = *" $t "* ]] || [ -n "$(sget "$t" status)" ]; then continue; fi
+    [ -n "$prs" ] || prs="$(gh pr list -R "$GH_REPO" --state open --limit 1000 --json title,headRefName,isCrossRepository \
+      < /dev/null 2>> "$DISPATCH_HOME/dispatch.log")" || return 0
+    # Anybody can open one from a fork, with any title.
+    if printf '%s' "$prs" | jq 'map(select(.isCrossRepository | not))' | has_pr_of "$t"; then continue; fi
+    # A person can have written the file already.
+    [ -s "$TICKETS/$t.md" ] || write_ticket "$t" "$issue" || return 0
+    known="$known$t " new="$new $t"
+  done 3<<< "$issues"
+  # The last line of a queue that was edited by hand can lack its newline.
+  [ -z "$new" ] || [ ! -s "$QUEUE" ] || [ -z "$(tail -c 1 "$QUEUE")" ] || echo >> "$QUEUE" || return 0
+  for t in $new; do
+    echo "$t" >> "$QUEUE" || return 0
+    log "$t: queued, because its Linear issue is ready"
+  done
+}
+place_tickets() { # moves the files that write_ticket wrote into place, or removes them if their pass did not queue the ticket
+  # A pass can end or be killed at any point. The line in the queue decides, so that an old text is never used later.
+  local file t queued=""
+  for file in "$TICKETS"/*.pulled; do
+    [ -f "$file" ] || continue
+    t="$(basename "$file" .pulled)" queued="${queued:- $(queued_tickets) }"
+    # A person can have written the file in the meantime.
+    if [[ "$queued" = *" $t "* ]] && [ ! -s "$TICKETS/$t.md" ]; then mv -f "$file" "$TICKETS/$t.md"; else rm -f "$file"; fi
+  done
+}
+
 # ---------- webhook ----------
 queue_event() { # <event> <ticket> <pr> <sha> <note> <key>; the same event and key are sent only once
   local id="$2-$1-$6"
@@ -1497,6 +1586,7 @@ run() { # <run|once>
     [[ "$DISPATCH_WEBHOOK_SECRET" =~ ^[^[:cntrl:]]+$ ]] || die "DISPATCH_WEBHOOK_SECRET must be one line of text"
     perl -MDigest::SHA -e 1 2> /dev/null || die "the webhook needs the perl module Digest::SHA"
   fi
+  [ -z "$PULL_LABEL" ] || [ -n "$LINEAR_API_KEY" ] || die "PULL_LABEL needs LINEAR_API_KEY in the environment"
   mkdir -p "$TICKETS" "$STATE" "$LOGS" "$EVENTS" "$RULES" "$WORKTREE_ROOT" ${SLOT_DIR:+"$SLOT_DIR"} ||
     die "could not create the state directories"
   check_mode # can take minutes, so it must not come between the search for another dispatcher and the pid file
@@ -1518,6 +1608,8 @@ run() { # <run|once>
       check_prs
       reap
       file_rules
+      pull_tickets
+      place_tickets
       fill_slots
       send_events
     fi
