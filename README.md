@@ -425,9 +425,10 @@ the hook refuses every further push, if one of these is true. The reason of the 
   [pcold/actions](https://github.com/pcold/actions), before each push and when it checks the pull request. That comment
   has the number of reviews. The engine sees only the last review, so one that it missed has no DEFECT count.
 - While GitHub does not answer, no round starts and the hook refuses the push. If the engine cannot read its own record of
-  the reviews, it parks the ticket instead of starting a round.
-- The CI review comments only on a new DEFECT, but counts all that stand. So if it counts more than it has commented on
-  since the last push, one is back.
+  the reviews, it parks the ticket instead of starting a round. A new [input](#parked-tickets) then starts a new record,
+  and the damaged one stays in `state/` with the ending `.damaged` until `cleanup`.
+- The CI review comments only on a new DEFECT, but counts all that stand. So if it counts more than the comments that
+  the engine has not seen before, one is back.
 - If the CI reviews the same head again and still finds a DEFECT, that one still stands.
 - A push starts the review of the CI by itself, and the engine cannot stop that one. So with `LOCAL_REVIEW`, the CI can
   add one more review after the last local one.

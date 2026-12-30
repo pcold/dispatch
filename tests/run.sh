@@ -2902,11 +2902,14 @@ CI_HEADS=(aaaaaaa1111111111111111111111111111111aa ddddddd4444444444444444444444
 ci_finds() { # <number> <open DEFECTs> <new DEFECTs> [head]; the CI has reviewed another head of ABC-1
   local head="${4:-${CI_HEADS[$1 - 1]}}"
   pr "$FINDINGS | .headRefOid = \"$head\" | .oid = \"$head\" | .isDraft = false |
-    .commits = [{oid: \"$head\", committedDate: \"2026-01-0$1T00:00:00Z\", parents: {totalCount: 1}}] |
-    .threads = [range($2) | . as \$n | found(\"DEFECT\") | .line = 10 * $1 + \$n |
-      .first.nodes[0].createdAt = (if \$n < $3 then \"2026-01-0$1T01:00:00Z\" else \"2025-01-01T00:00:00Z\" end)] |
+    .commits = [{oid: \"$head\", committedDate: \"2026-01-01T00:00:00Z\", parents: {totalCount: 1}}] |
+    .threads = [range($2) | . as \$n | found(\"DEFECT\") | .line = 10 * $1 + \$n] |
     .comments = [comment(1; review(\"<!-- claude-review -->\\n<!-- claude-review-head: $head $SHA eA== 0 -->\\n<!-- claude-review-history: $1 1 x -->\\n\" +
+      \"<!-- claude-review-history: 99 1 x -->\\n\" +
       \"**Verdict: \" + (if $2 > 0 then \"BLOCK\" else \"CLEAN\" end) + \"** at \`${head:0:7}\`\\n\\n- DEFECT: $2\\n\"))]"
+  # An earlier comment keeps its URL.
+  jq "(.threads | to_entries) as \$all | .threads = [\$all[] | .key as \$n | .value |
+    .first.nodes[0].url = \"https://r/\(if \$n < $3 then $1 else $1 - 1 end)-\(\$n)\"]" "$STUB/pr.json" > "$STUB/pr.tmp" && mv -f "$STUB/pr.tmp" "$STUB/pr.json"
 }
 ci_review() { # <number> <open DEFECTs> <new DEFECTs>; the session of ABC-1 ends after that review
   ci_finds "$@"
@@ -2943,6 +2946,25 @@ test_second_review_of_a_head_that_still_has_a_defect_parks() {
   commit fixed; refused_by_reviews "a DEFECT that was already reported is back"
   finish 1; dispatch once
   parked_because "a push was refused because a DEFECT that was already reported is back"
+}
+test_new_input_gives_a_ticket_its_reviews_of_the_ci_again() {
+  parked_with_inputs review-cap
+  jq -nc 'range(5) | {ci: (. + 1), time: ., head: "\(.)", defects: (5 - .), findings: []}' > "$T/d/state/ABC-1.ci-reviews"
+  has <(dispatch status) "reviews=5 defects=5,4,3,2,1 "
+  inputs '.[0].comments.nodes += [owner(2; "Go on.")]'; dispatch once; eventually started 2
+  has <(dispatch status) "reviews=0 defects= "
+  ci_finds 6 2 2 "${CI_HEADS[0]}"
+  commit fixed; session_git push -q origin HEAD || fail "refused a push after a new input"
+  has <(dispatch status) "reviews=1 defects=2 "
+}
+test_damaged_record_of_the_reviews_starts_again_after_a_new_input() {
+  parked_with_inputs review-cap
+  echo "no JSON" > "$T/d/state/ABC-1.reviews"
+  commit one; ! session_git push -q origin HEAD 2> "$T/err" || fail "the push was not refused"
+  has "$T/err" "dispatch: refused to push, because the record of the reviews is damaged"
+  inputs '.[0].comments.nodes += [owner(2; "Go on.")]'; dispatch once; eventually started 2
+  eq "$(cat "$T/d/state/ABC-1.reviews.damaged")" "no JSON"
+  session_git push -q origin HEAD || fail "refused a push after a new input"
 }
 test_no_round_starts_before_the_reviews_are_read() {
   queue 1; dispatch once; eventually started 1

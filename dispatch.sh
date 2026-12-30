@@ -628,7 +628,7 @@ findings_gate() {
       tonumber? | select(. > 0)] as $counts |
     $pr | del(.reviewThreads, .comments, .fixes) + {
       open: ([$threads[] | select((.isResolved | not) and ([.first.nodes[0] | finding] == []))] + [$inline[] | select(.minor and .other)] | length),
-      reviews: ([$summary[].line | capture("^<!-- claude-review-history: (?<n>[0-9]+) ") | .n | tonumber] | last // 0),
+      reviews: ([$summary[].line | capture("^<!-- claude-review-history: (?<n>[0-9]+) ") | .n | tonumber][0] // 0),
       blocked: ($blocked != []),
       findings: ([$all[] | select(.blocks and (.addressed | not)) | "\(.severity) at \(.at)"] + [$blocked[] | "verdict BLOCK at \(.at)"]),
       round: ([$all[] | select(.addressed | not) | "- \(.severity) at \(.at): \(.url)" | gsub("[[:cntrl:]]"; " ")] +
@@ -1668,7 +1668,7 @@ cleanup() { # <ticket>; removes the worktree and forgets the ticket, never disca
     # Kept outside the state, to compare it with findings.jsonl. If the ticket is queued again, its local reviews start again.
     cat "$STATE/$t.reviews" >> "$DISPATCH_HOME/local-reviews.jsonl" && rm -f "${STATE:?}/$t.reviews"
   fi
-  rm -f "${STATE:?}/${t:?}.state" "${STATE:?}/$t.round" "${STATE:?}/$t.ci-reviews"
+  rm -f "${STATE:?}/${t:?}.state" "${STATE:?}/$t.round" "${STATE:?}/$t.ci-reviews" "${STATE:?}/$t".*reviews.damaged
   log "$t: cleaned up"
 }
 

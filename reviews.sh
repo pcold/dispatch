@@ -35,35 +35,36 @@ stop() {
     else empty end | gsub("[[:cntrl:]]"; " ")'
 }
 fetch() { # <repository> <branch>
-  local answer line
+  local answer line known
+  known="$(cat "$ci" 2> /dev/null | jq -sc '{last: .[-1], urls: [.[].findings[]?.url]}')" || return 0 # "stop" fails for it too
   answer="$(gh api graphql -f owner="${1%%/*}" -f repo="${1#*/}" -f branch="$2" -f query='
     query($owner: String!, $repo: String!, $branch: String!) { repository(owner: $owner, name: $repo) {
       pullRequests(headRefName: $branch, states: OPEN, first: 30) { nodes {
         isCrossRepository
-        comments(last: 100) { nodes { author { login } createdAt body } }
+        comments(last: 100) { nodes { author { login } url body } }
         reviewThreads(last: 100) { nodes { path line originalLine
-          first: comments(first: 1) { nodes { author { login } createdAt body } } } }
-        commits(last: 100) { nodes { commit { oid committedDate } } }
+          first: comments(first: 1) { nodes { author { login } url body } } } }
       } }
     } }' < /dev/null)" || return
   # The format is that of the shared review in pcold/actions. While a review runs, there is no verdict.
-  line="$(printf '%s' "$answer" | jq -c --argjson last "$(tail -n 1 "$ci" 2> /dev/null | grep . || echo null)" '
+  line="$(printf '%s' "$answer" | jq -c --argjson known "$known" '
     def by_review: .author.login == "github-actions";
     [.data.repository.pullRequests.nodes[] | select(.isCrossRepository | not)][0] // empty | . as $pr |
     [.comments.nodes[] | select(by_review and (.body | startswith("<!-- claude-review -->"))) | .body][0] // empty |
-    [splits("\r?\n")] as $lines |
-    def found($regex): [$lines[] | capture($regex) | .x] | last;
-    found("^<!-- claude-review-head: (?<x>[0-9a-f]{40}) ") as $head |
-    found("^\\*\\*Verdict: [A-Z ]+\\*\\* at `(?<x>[0-9a-f]{7})`$") as $at |
-    (found("^<!-- claude-review-history: (?<x>[0-9]+) ") // "1" | tonumber) as $number |
-    (found("^- DEFECT: (?<x>[0-9]+)$") // "0" | tonumber) as $defects |
+    [splits("\r?\n")] as $lines | $known.last as $last |
+    def found($regex): [$lines[] | capture($regex) | .x];
+    # The two records come before the notes of the review, and the verdict and the count after them.
+    found("^<!-- claude-review-head: (?<x>[0-9a-f]{40}) ")[0] as $head |
+    found("^\\*\\*Verdict: [A-Z ]+\\*\\* at `(?<x>[0-9a-f]{7})`$")[-1] as $at |
+    (found("^<!-- claude-review-history: (?<x>[0-9]+) ")[0] // "1" | tonumber) as $number |
+    (found("^- DEFECT: (?<x>[0-9]+)$")[-1] // "0" | tonumber) as $defects |
     select($head and $at and ($head | startswith($at)) and $number > ($last.ci // 0)) |
-    ([$pr.commits.nodes[].commit | select(.oid == $head) | .committedDate][0] // "") as $since |
-    # The review writes a comment only for a new finding, but counts every one that still stands.
+    # The review writes a comment only for a new finding, but counts every one that still stands. Its time says nothing,
+    # because the head can be older than the comments on the one before.
     [($pr.reviewThreads.nodes[] | {path, line: (.line // .originalLine)} + .first.nodes[0]), $pr.comments.nodes[] |
-      select(by_review and .createdAt > $since) | . as $comment | .body |
+      select(by_review) | . as $comment | select($known.urls | index([$comment.url]) | not) | .body |
       capture("^(`(?<path>.+?):(?<line>[0-9]+)` )?\\*\\*DEFECT\\*\\* ") |
-      {severity: "DEFECT", path: ($comment.path // .path), line: ($comment.line // .line), body: $comment.body}] as $new |
+      {severity: "DEFECT", path: ($comment.path // .path), line: ($comment.line // .line), url: $comment.url, body: $comment.body}] as $new |
     {ci: $number, time: (now | floor), head: $head, defects: $defects, findings: $new, again: ($defects > 0 and ($last.old | not) and
       ($last.defects // 0) > 0 and ($defects > ($new | length) or $last.head == $head))}')" || return
   [ -z "$line" ] || printf '%s\n' "$line" >> "$ci"
@@ -73,7 +74,7 @@ case "$2" in
   fetch) fetch "$3" "$4" ;;
   stop) stop ;;
   gate)
-    why="$(stop)" || exit 1
+    why="$(stop)" || { echo "dispatch: refused to push, because the record of the reviews is damaged: $file" >&2; exit 1; }
     [ -n "$why" ] || exit 0
     echo "$why" > "$DISPATCH_PUSH_GUARD/refused"
     echo "dispatch: refused to push, because $why. End with DISPATCH_RESULT: parked review-cap" >&2
@@ -83,7 +84,10 @@ case "$2" in
   status) judge '"reviews=\(.count) defects=\(.reviews[-5:] | map(.defects) | join(","))"' ;;
   reset)
     for name in "$file" "$ci"; do
-      [ ! -s "$name" ] || { jq -c '.old = true' "$name" > "$name.tmp" && mv -f "$name.tmp" "$name"; } || exit 1
+      [ -s "$name" ] || continue
+      # A damaged one is kept under another name, and the empty file still says that the ticket has had local reviews.
+      jq -c '.old = true' "$name" > "$name.tmp" || { mv -f "$name" "$name.damaged" && : > "$name.tmp"; } || exit 1
+      mv -f "$name.tmp" "$name" || exit 1
     done
     ;;
 esac
