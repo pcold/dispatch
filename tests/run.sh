@@ -241,7 +241,7 @@ used_reasons() { # <dispatch.sh>; prints the name of each reason that the code u
     # Without the definition of mark_stuck, which passes its arguments on.
     grep -oE '(mark_stuck +[^ ]+|reason_text) +[^ );]+' "$1" | grep -vxF 'reason_text "${@:2}"' | awk '{ print $NF }'
     # The rules that a session can report, and those that the engine sets itself.
-    sed -n '/^rule_block() /,/^}/p' "$1" | sed -n -e "s/^  local .* rule='\(.*\)'\$/\1/p" -e 's/.*then echo \([a-z-]*\); fi$/\1/p' |
+    sed -n '/^rule_block() /,/^}/p' "$1" | sed -n -e "s/^  local .* rule='\(.*\)'\$/\1/p" -e 's/.*echo \([a-z][a-z-]*\).*/\1/p' |
       tr '|' '\n' | sed 's/:.*//'
     grep -oE '(park "[$]t" |[^a-z_](block|capped)=)[a-z-]+' "$1" | sed -E 's/.*[ =]//'
   } | sort -u
@@ -260,13 +260,24 @@ stop_reason_problems() { # <dispatch.sh> <workflow.md>; prints each reason that 
   used_reasons "$1" | LC_ALL=C sort > "$T/used"
   LC_ALL=C comm -13 "$T/names" "$T/used" | sed 's/^/has no row: /'
   LC_ALL=C comm -23 "$T/names" "$T/used" | sed 's/^/is never used: /'
-  # The names above are only complete if every stop goes through these places, and every text through reason_text.
+  # The names above are only complete if every stop goes through these places.
   for status in stuck parked; do
     [ "$(grep -cE "set_status .* $status( |;|\$)" "$1")" = 1 ] || echo "more than one place sets $status"
   done
-  grep -E '[^a-z_](block|capped)=[a-z]' "$1" | grep -vF -e 'detail="$(reason_text ' -e 'block=review-cap detail="$reason"' |
-    sed 's/^/parks without reason_text: /'
-  sed -n '/^stop_reason() /,/^}/p' "$1" | grep -E '^ *(echo|printf) ' | sed 's/^/stops without reason_text: /'
+  # So remove each form in which the code may give a reason. What is left of the kind can hide one from the check.
+  sed -E -e '/^ *#/d' -e 's/park "[$]t" (review-cap "[$]reason"|"[$]block" "[$]detail")( |;|$)//' \
+    -e 's/(block|capped)=[a-z-]+ detail="[$][(]reason_text //' -e 's/block=review-cap detail="[$]reason"$//' \
+    -e 's/block="[$][(]rule_block "[$]result"[)]"$//' -e 's/block="[$][{]block:-[$]capped[}]"$//' -e 's/ capped="" detail=""$//' \
+    -e 's/mark_stuck "[$]t" (session "[$][{]result#stuck [}]"|no-resumes "[$]why" )//' \
+    -e 's/why=("[$][{]2:-[$][(]reason_text |""$|"[$][(]stop_reason "[$]t"[)]"$)//' -e 's/finish_job "[$]t" "[$]why"$//' \
+    -e "s/^  local result ticket rule='[^']*'\$//" -e 's/^  rule="\^[(]parked[|]stuck[)][[][^$]*[(][$]rule[)]//' \
+    -e 's/echo ([a-z-]+|"[$][{]BASH_REMATCH[[]2[]][}]"|"blocked-by:[$]ticket")(;|$)/\2/' "$1" > "$T/rest"
+  {
+    grep -E '(^|[^a-z_])((block|capped)=|park +["$\\]|mark_stuck +[^ ]+ +(session|no-resumes)|finish_job +["$\\])' "$T/rest"
+    sed -n '/^finish_job() /,/^}/p; /^reap() /,/^}/p' "$T/rest" | grep -E '(^|[^a-z_])(why|detail)='
+    sed -n '/^rule_block() /,/^}/p' "$T/rest" | grep -E '(^|[^a-z_])(echo|rule=)'
+    sed -n '/^stop_reason() /,/^}/p' "$1" | grep -E '(^|[^a-z_])(echo|printf) '
+  } | sed 's/^/cannot check the reason: /'
 }
 test_workflow_doc_has_every_stop_reason() {
   eq "$(stop_reason_problems "$ROOT/dispatch.sh" "$ROOT/docs/workflow.md")" ""
@@ -296,8 +307,20 @@ test_stop_reason_check_finds_differences() {
   problem "has no row: no-luck" "$engine" 'park "$t" review-cap' '&@  park "$t" no-luck'
   problem "is never used: no-worktree" "$engine" 'mark_stuck "$t" no-worktree' ''
   problem "more than one place sets stuck" "$engine" 'set_status "$1" stuck' '&@&'
-  problem "parks without reason_text: " "$engine" 'capped=review-cap' '    capped=review-cap detail="no luck"'
-  problem "stops without reason_text: " "$engine" 'reason_text over-budget' '&@    echo "no luck"'
+  unchecked() { problem "cannot check the reason: " "$engine" "$1" "&@$2"; } # <pattern of a line> <line to add after it>
+  unchecked 'mark_stuck "$t" no-worktree' '  park "$t" review-cap "the disk is full"'
+  unchecked 'mark_stuck "$t" no-worktree' '  park "$1" no-luck'
+  unchecked 'mark_stuck "$t" no-worktree' '  park "$t" "$why"'
+  unchecked 'mark_stuck "$t" no-worktree' '  mark_stuck "$t" session "no luck"'
+  unchecked 'block="$(rule_block' '  block="no-luck"'
+  unchecked 'block="$(rule_block' '  block="$why"'
+  unchecked 'block="$(rule_block' '  capped=review-cap detail="no luck"'
+  unchecked 'block="$(rule_block' '  detail="no luck"'
+  unchecked 'why="${2:-' '    why="no luck"'
+  unchecked 'why="$(stop_reason' '        why="no luck"'
+  unchecked 'ticket="${BASH_REMATCH[3]}"' '    echo "no-luck"'
+  unchecked 'reason_text over-budget' '    [ -z "$now" ] || echo "no luck"'
+  problem "has no row: no-luck" "$engine" 'capped=review-cap' '    capped=no-luck detail="$(reason_text push-refused "$CI_CAP")"'
   problem "has no row: no-luck" "$engine" 'then echo awaiting-human; fi' '  if true; then echo no-luck; fi'
   : > "$T/dispatch.sh"
   stop_reason_problems "$T/dispatch.sh" "$doc" > "$T/out"
