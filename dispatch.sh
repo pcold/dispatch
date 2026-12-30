@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dispatch.sh <machine file> install|run|once|status|cleanup|hold|release <ticket>
+# dispatch.sh <machine file> install|check|run|once|status|cleanup|hold|release <ticket>
 # Runs queued tickets as headless Claude sessions, one git worktree each. See README.md.
 # Must work under macOS bash 3.2 and with BSD tools.
 set -u
@@ -69,7 +69,8 @@ load_config() { # <machine file> <command>
   # Only the engine uses these. Its sessions and the other commands that it starts, such as a git hook, must not inherit
   # them, and no message may contain them. The machine file can set the last two.
   : "${LINEAR_API_KEY:=}" "${DISPATCH_WEBHOOK_URL:=}" "${DISPATCH_WEBHOOK_SECRET:=}"
-  export -n LINEAR_API_KEY DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET
+  MACHINE_FILE="$1" GIVEN_WEBHOOK_URL="$DISPATCH_WEBHOOK_URL" GIVEN_WEBHOOK_SECRET="$DISPATCH_WEBHOOK_SECRET"
+  export -n LINEAR_API_KEY DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET GIVEN_WEBHOOK_URL GIVEN_WEBHOOK_SECRET
   if [ ! -f "$1" ] || [ ! -r "$1" ]; then die "cannot read the machine file: $1"; fi
   load_keys "$1" "$(cat "$1")" "$MACHINE_KEYS"
   for key in REPO_DIR DISPATCH_HOME WORKTREE_ROOT; do
@@ -79,7 +80,7 @@ load_config() { # <machine file> <command>
   git -C "$REPO_DIR" rev-parse --git-dir > /dev/null 2>&1 || die "config: REPO_DIR is not a git repository"
   LOADED_CONFIG="$DISPATCH_HOME/loaded-config.sh" CONFIG_TEXT=""
   case "$2" in
-    install | run | once)
+    install | check | run | once)
       if ! { git -C "$REPO_DIR" fetch -q origin && git -C "$REPO_DIR" remote set-head origin --auto > /dev/null; }; then
         echo "dispatch: could not update $REPO_DIR, so this uses $file as of its last fetch" >&2
         [ ! -d "$DISPATCH_HOME" ] || log "$2: could not update $REPO_DIR, so this uses $file as of its last fetch"
@@ -1580,6 +1581,74 @@ cleanup_is_running() {
   return 1
 }
 
+# ---------- updates of the engine ----------
+# A loop uses its own copy of the engine, in engine-versions/<commit>. Several loops can be started from one clone, so an
+# update of the clone must not change the files of another loop or of a running session.
+is_updatable() { # <directory>; true for a clone on the default branch of origin whose tracked files have no changes
+  # Not for a linked worktree, where .git is a file, because somebody works on a branch there.
+  [ -d "$1/.git" ] && [ -z "$(git -C "$1" status --porcelain --untracked-files=no 2>&1)" ] &&
+    [ "$(git -C "$1" rev-parse --abbrev-ref origin/HEAD 2> /dev/null)" = "origin/$(git -C "$1" symbolic-ref -q --short HEAD)" ]
+}
+add_version() { # <commit>; copies the engine at this commit from CLONE, if there is no complete copy yet
+  local dir="$DISPATCH_HOME/engine-versions/$1"
+  if [ ! -d "$dir" ]; then
+    rm -rf "${dir:?}.tmp"
+    { mkdir -p "$dir.tmp" && git -C "$CLONE" archive -o "$dir.tmp.tar" "$1" && tar -xf "$dir.tmp.tar" -C "$dir.tmp" &&
+      rm -f "${dir:?}.tmp.tar" && mv -f "$dir.tmp" "$dir"; } 2>> "$DISPATCH_HOME/dispatch.log" || return 1
+  fi
+  printf '%s\n' "$CLONE" > "$dir/.clone"
+}
+use_own_version() { # sets CLONE and COMMIT, and points ENGINE at the copy; without a CLONE, the loop does not update itself
+  local dir
+  CLONE="" COMMIT=""
+  if [[ "$ENGINE" =~ /engine-versions/([0-9a-f]{40})$ ]]; then
+    COMMIT="${BASH_REMATCH[1]}" CLONE="$(cat "$ENGINE/.clone")"
+  elif is_updatable "$ENGINE" && CLONE="$ENGINE" COMMIT="$(git -C "$ENGINE" rev-parse HEAD)" && add_version "$COMMIT"; then
+    ENGINE="$DISPATCH_HOME/engine-versions/$COMMIT"
+  else
+    CLONE="" COMMIT=""
+    log "the engine does not update itself: $ENGINE is no clone, has changes or another branch, or could not be copied"
+  fi
+  [ "$(running_count)" = 0 ] || return 0 # a session can still use an older copy
+  for dir in "$DISPATCH_HOME"/engine-versions/*; do [ "${dir##*/}" = "$COMMIT" ] || rm -rf "${dir:?}"; done
+}
+start_version() { # <commit> <command>; replaces this process with the copy of that commit
+  # Not as arguments, because ps shows those. The machine file can have other webhook values by now.
+  DISPATCH_WEBHOOK_URL="$GIVEN_WEBHOOK_URL" DISPATCH_WEBHOOK_SECRET="$GIVEN_WEBHOOK_SECRET"
+  export LINEAR_API_KEY DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET
+  exec "$BASH" "$DISPATCH_HOME/engine-versions/$1/dispatch.sh" "$MACHINE_FILE" "$2"
+}
+update_engine() { # restarts the loop with the newest commit of the engine, if that passes its check; only between two passes
+  local new output why
+  [ -n "$CLONE" ] || return 0
+  if ! output="$(perl -e 'alarm shift; exec @ARGV' 60 git -C "$CLONE" fetch -q origin 2>&1)"; then
+    [ -n "$FETCH_FAILED" ] || log "could not look for an update of the engine: ${output//$'\n'/ }"
+    FETCH_FAILED=1
+    return
+  fi
+  FETCH_FAILED=""
+  new="$(git -C "$CLONE" rev-parse -q --verify 'refs/remotes/origin/HEAD^{commit}')" || return 0
+  [ "$new" != "$COMMIT" ] || return 0
+  # The project can fix its config, and claude can answer again. But a check takes seconds, so not in every pass.
+  if [ "$new" = "$REFUSED" ] && [ "$((SECONDS - REFUSED_AT))" -lt 3600 ]; then return 0; fi
+  if ! is_updatable "$CLONE" || ! git -C "$CLONE" merge-base --is-ancestor "$COMMIT" "$new"; then
+    why="$CLONE has changes or another branch, or cannot be fast-forwarded"
+  elif ! add_version "$new"; then
+    why="could not copy it"
+  elif ! output="$(start_version "$new" check 2>&1)"; then
+    why="its check failed: ${output//$'\n'/ }"
+  elif ! output="$(git -C "$CLONE" merge -q --ff-only "$new" 2>&1)"; then
+    why="could not fast-forward $CLONE: ${output//$'\n'/ }"
+  elif [ -n "$stop" ]; then # a signal came meanwhile, and the next version would not know it
+    return 0
+  else
+    log "updating the engine from $COMMIT to $new"
+    start_version "$new" run
+  fi
+  REFUSED="$new" REFUSED_AT="$SECONDS"
+  log "the engine stays at $COMMIT and does not update to $new: $why"
+}
+
 # ---------- commands ----------
 repo_claude() { # <seconds> <args...>; runs claude in REPO_DIR, because a project can have skills and plugins of its own
   (
@@ -1638,8 +1707,8 @@ create_folders() {
   mkdir -p "$TICKETS" "$STATE" "$LOGS" "$EVENTS" "$RULES" "$WORKTREE_ROOT" ${SLOT_DIR:+"$SLOT_DIR"} ||
     die "could not create the state directories"
 }
-run() { # <run|once>
-  local tool pid stop="" retry="$1"
+preflight() { # stops the engine if it cannot run this project on this machine
+  local tool
   for tool in claude gh git jq perl ${LOCAL_REVIEW:+node} ${LINEAR_API_KEY:+curl} ${DISPATCH_WEBHOOK_URL:+curl}; do
     command -v "$tool" > /dev/null || die "$tool is not on PATH"
   done
@@ -1654,17 +1723,34 @@ run() { # <run|once>
   fi
   [ -z "$PULL_LABEL" ] || [ -n "$LINEAR_API_KEY" ] || die "PULL_LABEL needs LINEAR_API_KEY in the environment"
   create_folders
-  check_mode # can take minutes, so it must not come between the search for another dispatcher and the pid file
-  pid="$(loop_pid)"
-  [ -z "$pid" ] || die "already running as pid $pid"
-  rm -f "${PIDFILE:?}"
-  (set -o noclobber; echo "$$" > "$PIDFILE") 2>/dev/null || die "another dispatcher is starting"
+  check_mode
+}
+check() { # what a new version of the engine must pass before a loop restarts with it
+  local file
+  for file in "$ENGINE"/*.sh; do "$BASH" -n "$file" || die "$file has a syntax error"; done
+  [ -z "$LOCAL_REVIEW" ] || node --check "$ENGINE/local-review.mjs" || die "local-review.mjs has a syntax error"
+  preflight
+}
+run() { # <run|once>
+  local pid stop="" retry="$1" FETCH_FAILED="" REFUSED="" REFUSED_AT=0
+  if [ "$(loop_pid)" = "$$" ]; then
+    # update_engine started this version in the same process, right after its check. Only a restart by a person retries
+    # stuck tickets and gives all resumes again.
+    retry=""
+  else
+    preflight # can take minutes, so it must not come between the search for another dispatcher and the pid file
+    pid="$(loop_pid)"
+    [ -z "$pid" ] || die "already running as pid $pid"
+    rm -f "${PIDFILE:?}"
+    (set -o noclobber; echo "$$" > "$PIDFILE") 2>/dev/null || die "another dispatcher is starting"
+  fi
   trap 'rm -f "${PIDFILE:?}"' EXIT
   { printf '%s\n' "$CONFIG_TEXT" > "$LOADED_CONFIG.tmp" && mv -f "$LOADED_CONFIG.tmp" "$LOADED_CONFIG"; } ||
     die "could not save the config"
   # Only a flag: exiting inside launch could lose the pid of a new job.
   trap 'stop=1' TERM INT
   exec < /dev/null
+  [ "$1" != run ] || use_own_version
   log "$1: start, pid $$, max $MAX_JOBS jobs, dispatch.sh cksum $(cksum < "$ENGINE/dispatch.sh")"
   while [ -z "$stop" ]; do
     echo "$$" > "$STATE/busy"
@@ -1682,6 +1768,8 @@ run() { # <run|once>
     fi
     rm -f "${STATE:?}/busy"
     [ "$1" = run ] || break
+    [ -n "$retry" ] || update_engine # not before the retries of this start, because the next version makes none
+    [ -z "$stop" ] || break
     sleep "$LOOP_SLEEP" > /dev/null 2>&1 &
     wait "$!"
   done
@@ -1748,7 +1836,7 @@ set_hold() { # <hold|release> <ticket>
   log "$t: $1"
 }
 
-usage="usage: dispatch.sh <machine file> install|run|once|status|cleanup|hold|release <ticket>"
+usage="usage: dispatch.sh <machine file> install|check|run|once|status|cleanup|hold|release <ticket>"
 [ "$#" -ge 2 ] || die "$usage"
 load_config "$1" "$2"
 case "$2" in
@@ -1756,6 +1844,7 @@ case "$2" in
     create_folders
     : >> "$QUEUE" || die "could not create $QUEUE"
     ;;
+  check) check ;;
   run | once) run "$2" ;;
   status) status ;;
   cleanup) cleanup "${3:-}" ;;

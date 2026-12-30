@@ -4,6 +4,7 @@
 /state/
 /logs/
 /push-guard/
+/engine-versions/
 /worktrees/
 *.log
 *.pid

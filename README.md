@@ -8,7 +8,8 @@ The engine contains no project settings. Each project keeps its [config](#config
 
 ## Requirements
 
-- bash 3.2 or later (macOS or Linux), `git` 2.31 or later, `jq`, `perl`, and `gh` logged in to the project's repository.
+- bash 3.2 or later (macOS or Linux), `git` 2.31 or later, `jq`, `perl`, `tar`, and `gh` logged in to the project's
+  repository.
 - The [skill that sessions start in](#mode). The engine does not ship it.
 - For the [local review](#local-review) and the [tests](#tests) only: Node.js 22.18 or later, and `git` 2.32 or later.
 - `claude` logged in with a Claude subscription. The engine removes `ANTHROPIC_API_KEY` and the other
@@ -19,6 +20,7 @@ The engine contains no project settings. Each project keeps its [config](#config
 
 ```bash
 ./dispatch.sh /path/to/machine.sh install   # create the folders and the queue, then exit
+./dispatch.sh /path/to/machine.sh check     # check that this engine can run the project here, then exit
 ./dispatch.sh /path/to/machine.sh run       # loop until stopped
 ./dispatch.sh /path/to/machine.sh once      # one pass, then exit
 ./dispatch.sh /path/to/machine.sh status    # loop, queue and ticket states
@@ -36,10 +38,36 @@ To set up a project on a machine:
    folders that exist.
 5. If `PROMPT_FILE` is not in the repository, write the prompt.
 
-Only one dispatcher runs per `DISPATCH_HOME`. Stop it with `kill <loop pid>`, using the pid from `status`. Sessions
-keep running, and the next start collects their results. Restart it after you update the engine. To stop one
-session for good, run `hold ABC-12` and then `pkill -P <ticket pid>`. Use `nohup` to keep the loop running after
-you log out.
+Only one dispatcher runs per `DISPATCH_HOME`. Stop it with `kill <loop pid>`, using the pid from `status`. Sessions keep
+running, and the next start collects their results. To stop one session for good, run `hold ABC-12` and then
+`pkill -P <ticket pid>`. Use `nohup` to keep the loop running after you log out.
+
+### Updates of the engine
+
+Each loop of `run` updates itself after a pull request of the engine is merged. After every pass, it fetches the default
+branch of the clone that it was started from. If there is a new commit, the loop does the following:
+
+1. It copies the commit to `engine-versions/<commit>` in `DISPATCH_HOME`.
+2. It runs the `check` command of that copy with its own machine file. This fails if a script has a syntax error, if the
+   new version refuses the config, or if a tool or the skill of [`MODE`](#mode) is missing. It does not run the
+   [tests](#tests), because the CI does so before the merge.
+3. It fast-forwards the clone, and replaces itself with the copy. The pid stays the same.
+
+This never comes in the middle of a pass, so the loop is not launching a session or collecting a result then. It does
+not wait for running sessions. These go on with the scripts of the version that started them, and the new version
+collects their results. Unlike a restart by a person, an update does not [retry `stuck` tickets](#resume-and-retry) or
+give tickets their resumes again. The new version reads the config of the project again.
+
+If the check or the fast-forward fails, the loop stays at its version, and `dispatch.log` says why. It tries the same
+commit again after an hour, and a newer one after the next pass.
+
+Several loops can run from one clone. Each uses its own copy and checks a new version with its own config. If one of
+them refuses the version, only that one stays behind. The clone is then newer than that loop, and so is a command that
+you run from it.
+
+A loop updates itself only if its engine is a clone on the default branch of `origin` without changes to tracked files.
+It does not touch any other engine, such as a worktree, and `dispatch.log` says so at the start. `once` never updates
+the engine.
 
 ## Queue a ticket
 
@@ -593,9 +621,9 @@ the session say which one it was: `base`, `labels`, `comments`, `ready`, `approv
 
 The config of a project is `.dispatch/config.sh` on the default branch of its repository. The engine reads it from
 `origin`, not from the files that are checked out in `REPO_DIR`. A change therefore needs a pull request in the project,
-and applies after the loop is stopped and started again. If `origin` does not answer at the start, the engine says so and
-uses the config of its last fetch. `status`, `cleanup`, `hold` and `release` use the config that the last `run` or `once`
-started with.
+and applies after the loop is stopped and started again, or after the engine [updates itself](#updates-of-the-engine).
+If `origin` does not answer at the start, the engine says so and uses the config of its last fetch. `status`, `cleanup`,
+`hold` and `release` use the config that the last `run` or `once` started with.
 
 Only use a project whose default branch you trust, because its sessions run the code of the project and some keys name
 commands. Never put a secret into the config. Settings do not come from the environment, except for the
@@ -760,6 +788,8 @@ resumes a session, so it does not try a failed move again then. Without the key,
   [self-reviews](#self-reviews). `cleanup` removes all of it.
 - `loaded-config.sh` is a copy of the config that the last `run` or `once` started with. Changes to it have no effect on
   the next start.
+- `engine-versions/<commit>` is the [copy of the engine](#updates-of-the-engine) that the loop and its sessions use. A
+  start or an update removes older copies if no ticket is `running`.
 - `dispatch.log` has launches, results and errors. Each start logs the checksum of `dispatch.sh`.
 
 ## Tests
@@ -778,9 +808,10 @@ run installs the parser from npm into `tests/node_modules`.
 CI runs the tests in two parallel jobs, under the runner's bash and under bash 3.2. The check `test` passes only if both
 do. Each result has the time of the test, and the summary of each job lists the 10 slowest tests.
 
-A test starts a loop only with `start_loop`, which stops the loop and all its descendants when the test ends, fails or is
-interrupted. The run fails if a process with the temporary directory of the run in its command line is still alive after
-the last test. It lists these processes and stops those in its own process group.
+A test starts a loop only with `start_loop`, which stops the loop and all its descendants when the test ends, fails or
+is interrupted. The loop runs from a copy of the engine, so it cannot fast-forward the clone that you test. The run
+fails if a process with the temporary directory of the run in its command line is still alive after the last test. It
+lists these processes and stops those in its own process group.
 
 The tests load `.dispatch/config.sh` and the examples with the engine, which refuses unknown keys, bash code and a config
 without `LOCAL_REVIEW`.
@@ -796,7 +827,7 @@ The engine also runs the tickets of its own repository, with [.dispatch/config.s
 ```
 
 The gate needs `shellcheck`, the [local review](#local-review) needs Node.js, and the engine installs the skill of the
-default [mode](#mode) if it is missing. To update the engine, stop the loop, pull and start it again.
+default [mode](#mode) if it is missing. The loop [updates the clone and itself](#updates-of-the-engine) after a merge.
 
 There is no list of tickets in the repository. A ticket that changes the same files as an earlier one, which is most
 often `dispatch.sh`, gets a `Blocked by:` line that names it. It then starts once the earlier one is merged, and other

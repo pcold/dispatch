@@ -69,11 +69,15 @@ publish_config() { # commits config.sh to main of the origin as .dispatch/config
   } | git -C "$T/origin.git" fast-import --quiet --date-format=now && cp -f "$T/config.sh" "$T/published.sh"
 }
 dispatch() { publish_config; "$BASH" "$ROOT/dispatch.sh" "$T/machine.sh" "$@"; }
-start_loop() { # the only way for a test to start a loop, because the trap stops it however the test ends
+start_loop() { # [engine] [machine file]; the only way for a test to start a loop, because the trap stops it however the test ends
+  local engine="${1:-$T/loop-engine}"
   publish_config
-  "$BASH" "$ROOT/dispatch.sh" "$T/machine.sh" run & loop="$!"
+  # By default a copy without git, because a loop fast-forwards the clone that it runs from, which can be this one.
+  [ -n "${1:-}" ] || { mkdir -p "$engine"; cp -f "$ROOT"/*.sh "$ROOT"/local-review.mjs "$engine"; }
+  "$BASH" "$engine/dispatch.sh" "${2:-$T/machine.sh}" run & loop="$!"
+  loops="${loops:-} $loop"
   # shellcheck disable=SC2064
-  trap "'$ROOT/kill-tree.sh' $loop" EXIT
+  trap "'$ROOT/kill-tree.sh' $loops" EXIT
 }
 clock() { echo "$1" > "$STUB/clock"; }
 branches() { git -C "$T/repo" for-each-ref --format='%(refname:short)' "refs/heads/dispatch/*"; }
@@ -88,7 +92,7 @@ gone() { # <pid>
 stop_loop() {
   local code
   kill "$loop"; wait "$loop"; code="$?"
-  trap - EXIT # another process can get this pid now
+  trap - EXIT; loops="" # another process can get this pid now
   return "$code"
 }
 queue() { # <number...>
@@ -273,6 +277,130 @@ test_queue_order() {
   eq "$(tr '\n' ' ' < "$STUB/order")" "ABC-3 ABC-1 ABC-2 ABC-5 "
   eq "$(grep -v '^#' "$T/d/queue.txt" | tr -d '\n')" ""
   has "$T/d/dispatch.log" "ABC-3 is already"
+}
+engine_clone() { # a clone of an engine repository, in $T/engine
+  git init -q --bare "$T/engine.git"
+  git -C "$T/engine.git" symbolic-ref HEAD refs/heads/main
+  git clone -q "$T/engine.git" "$T/engine-work" 2> /dev/null
+  git -C "$T/engine-work" checkout -q -b main
+  cp "$ROOT"/*.sh "$ROOT"/local-review.mjs "$T/engine-work"
+  engine_version 1 ''
+  git clone -q "$T/engine.git" "$T/engine"
+}
+engine_version() { # <name> <sed script> [file]; merges a new version of the engine, which logs its name at the start
+  local file="$T/engine-work/${3:-dispatch.sh}"
+  sed "$2" "$ROOT/${file##*/}" > "$T/new-file" && cat "$T/new-file" > "$file"
+  sed "s/: start[a-z0-9 ]*, pid/: start of version $1, pid/" "$T/engine-work/dispatch.sh" > "$T/new-file"
+  cat "$T/new-file" > "$T/engine-work/dispatch.sh"
+  git -C "$T/engine-work" add -A; git -C "$T/engine-work" commit -q -m "$1"
+  git -C "$T/engine-work" push -q origin main
+}
+head_of() { git -C "$1" rev-parse HEAD; }
+engine_of() { sed -n 's/^DISPATCH_ENGINE=//p' "$STUB/calls/ABC-$1/git-env"; } # <number>; what its session got
+logged() { grep -qsF -- "$1" "${2:-$T/d}/dispatch.log"; }
+test_loop_updates_itself_between_passes() {
+  local loop loops old job
+  export LINEAR_API_KEY=secret-key
+  config MAX_JOBS=2; engine_clone; old="$(head_of "$T/engine")"
+  queue 3 1
+  dispatch once; eventually started 2
+  finish 3 0 "DISPATCH_RESULT: stuck needs a person"; dispatch once
+  job="$(state 1 pid)"
+  # A person has looked at it since the last start of the loop.
+  dispatch hold 3
+  # The merge comes in the middle of a launch.
+  queue 2; echo unstarted > "$STUB/linear/ABC-2"
+  cat > "$T/repo/.git/hooks/post-checkout" << END
+#!/bin/sh
+[ ! -e "$T/mid-launch" ] || exit 0
+git -C "$T/engine-next" push -q origin HEAD:main; sleep 1.5
+git -C "$T/engine" rev-parse HEAD > "$T/mid-launch"
+END
+  chmod +x "$T/repo/.git/hooks/post-checkout"
+  git clone -q "$T/engine-work" "$T/engine-next"
+  git -C "$T/engine-next" remote set-url origin "$T/engine.git"
+  sed 's/: start of version 1, pid/: start of version 2, pid/' "$T/engine-work/dispatch.sh" > "$T/engine-next/dispatch.sh"
+  echo '# version 2' >> "$T/engine-next/job.sh"
+  git -C "$T/engine-next" commit -q -a -m 2
+  start_loop "$T/engine"; eventually logged "run: start of version 2, pid $loop"
+  dispatch release 3
+  eq "$(cat "$T/mid-launch")" "$old"
+  eq "$(head_of "$T/engine")" "$(head_of "$T/engine-next")"
+  has <(dispatch status) "loop: $loop"
+  # The sessions go on, also with the scripts that they started with.
+  eventually started 3
+  eq "$(state 1 pid) $(state 1 status) $(state 2 status)" "$job running running"
+  cmp "$(engine_of 2)/job.sh" "$ROOT/job.sh" || fail "changed the engine of a running session"
+  # The new version collects their results, and starts the next one with its own scripts and without the key.
+  queue 4; echo unstarted > "$STUB/linear/ABC-4"
+  release 1; release 2; eventually started 4
+  eq "$(state 1 status) $(state 2 status)" "done done"
+  has "$(engine_of 4)/job.sh" "# version 2"
+  has "$STUB/moved" "ABC-4 progress-uuid"
+  ! grep -x LINEAR_API_KEY "$STUB/calls/ABC-4/env" || fail "a session got the key"
+  # Only a restart by a person retries a stuck ticket.
+  eq "$(state 3 status)" stuck
+  stop_loop
+  [ ! -e "$T/d/dispatch.pid" ] || fail "pid file left behind"
+}
+test_engine_stays_at_a_version_that_works() {
+  local loop loops old case script file reason
+  config PULL_OWNER=disp; engine_clone; old="$(head_of "$T/engine")"
+  while IFS='|' read -r case script file reason; do
+    engine_version "$case" "$script" "$file"
+    start_loop "$T/engine"
+    eventually logged "stays at $old and does not update to $(head_of "$T/engine-work"): its check failed"
+    has "$T/d/dispatch.log" "$reason"
+    # It goes on, and does not check the same version in every pass.
+    [ "$case" != syntax ] || { queue 1; eventually started 1; sleep 1.5; }
+    eq "$case: $(head_of "$T/engine") $(grep -c "does not update to $(head_of "$T/engine-work")" "$T/d/dispatch.log")" "$case: $old 1"
+    ! logged "start of version $case" || fail "started the version '$case'"
+    [ "$case" = config ] || stop_loop
+    git -C "$T/engine-work" checkout -q "$old" -- .
+  done << 'END'
+syntax|s/^set -u$/if/|job.sh|has a syntax error
+config|s/ PULL_OWNER / /|dispatch.sh|cannot set PULL_OWNER
+END
+  # The version that repairs it replaces the loop that has refused the last one.
+  engine_version repaired ''
+  eventually logged "run: start of version repaired, pid $loop"
+  eq "$(head_of "$T/engine")" "$(head_of "$T/engine-work")"
+  stop_loop
+}
+test_every_instance_of_a_clone_updates_itself() {
+  local loop loops first old
+  engine_clone; old="$(head_of "$T/engine")"
+  # The second one has another project, with a config that the next version refuses.
+  git clone -q --bare "$T/origin.git" "$T/origin2.git"; git clone -q "$T/origin2.git" "$T/repo2"
+  echo PULL_OWNER=disp >> "$T/repo2/.dispatch/config.sh"
+  git -C "$T/repo2" commit -q -a -m config; git -C "$T/repo2" push -q origin main
+  sed -e "s|$T/repo\"|$T/repo2\"|" -e "s|$T/d\"|$T/d2\"|" -e "s|$T/wt|$T/wt2|" "$T/machine.sh" > "$T/machine2.sh"
+  start_loop "$T/engine"; first="$loop"
+  start_loop "$T/engine" "$T/machine2.sh"
+  eventually logged "start of version 1, pid $first"; eventually logged "start of version 1, pid $loop" "$T/d2"
+  engine_version 2 's/ PULL_OWNER / /'
+  eventually logged "start of version 2, pid $first"
+  eventually logged "stays at $old" "$T/d2"
+  # The clone has the new version now, but the second loop and its sessions still use the old one.
+  eq "$(head_of "$T/engine")" "$(head_of "$T/engine-work")"
+  echo "Fix: it" > "$T/d2/tickets/ABC-2.md"; echo 2 > "$T/d2/queue.txt"
+  eventually started 1
+  cmp "$(engine_of 2)/dispatch.sh" <(git -C "$T/engine" show "$old:dispatch.sh") || fail "mixed two versions"
+  engine_version 3 ''
+  eventually logged "start of version 3, pid $first"; eventually logged "start of version 3, pid $loop" "$T/d2"
+}
+test_engine_with_changes_or_another_branch_is_left_alone() {
+  local loop loops case old
+  engine_clone; old="$(head_of "$T/engine")"
+  engine_version 2 ''
+  for case in changes branch; do
+    if [ "$case" = changes ]; then echo '# mine' >> "$T/engine/job.sh"; else git -C "$T/engine" checkout -q -f -b mine; fi
+    start_loop "$T/engine"; eventually logged "start of version 1, pid $loop"; sleep 1.5; stop_loop
+    has "$T/d/dispatch.log" "the engine does not update itself"
+    eq "$case: $(head_of "$T/engine")" "$case: $old"
+    [ "$case" = branch ] || has "$T/engine/job.sh" "# mine"
+    rm "$T/d/dispatch.log"
+  done
 }
 test_max_jobs() {
   config MAX_JOBS=2
