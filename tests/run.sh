@@ -968,10 +968,11 @@ inputs() { # <jq filter>; changes the pull requests of the parked ticket's branc
     def owner(\$h; \$body): by(\"User\"; \"OWNER\"; \$h; \$body) | .viewerDidAuthor = true;
     def answer(\$h; \$body): owner(\$h; \"\") + {first: {nodes: [{body: \$body}]}};
     def labeled(\$type; \$h): {createdAt: at(\$h), actor: {__typename: \$type}};
+    def resolved(\$login): {isResolved: true, resolvedBy: {login: \$login}};
     $1" "$STUB/inputs.json" > "$T/inputs.tmp" && mv -f "$T/inputs.tmp" "$STUB/inputs.json"
 }
 parked_with_inputs() { # <reason>; parks ABC-1, whose pull request has a base, a label and a comment
-  echo "[{\"headRefOid\": \"$SHA\", \"isCrossRepository\": false, \"labels\": {\"nodes\": []}, \"comments\": {\"nodes\": []}, \"reviews\": {\"nodes\": []}}]" > "$STUB/inputs.json"
+  echo "[{\"headRefOid\": \"$SHA\", \"isCrossRepository\": false, \"labels\": {\"nodes\": []}, \"comments\": {\"nodes\": []}, \"reviews\": {\"nodes\": []}, \"marks\": {\"nodes\": []}, \"threads\": {\"nodes\": []}}]" > "$STUB/inputs.json"
   inputs '.[0].labels.nodes = [labeled("User"; 1)] | .[0].comments.nodes = [owner(1; "x")]'
   echo "$BASE1" > "$STUB/base"
   queue 1
@@ -1018,6 +1019,39 @@ test_comment_unparks_awaiting_human() {
   inputs 'map(.comments.nodes = [])'; stays_parked "deleted comments"
   inputs '.[0].comments.nodes += [by("User"; "COLLABORATOR"; 6; "Do it.")]'; unparks awaiting-human comments
 }
+test_mark_as_ready_unparks_and_is_kept() {
+  parked_with_inputs awaiting-human
+  open_pr
+  inputs '.[0].marks.nodes += [labeled("Bot"; 2)]'; stays_parked "marked ready by a workflow"
+  marked User 03; inputs '.[0].marks.nodes += [labeled("User"; 3)]'; unparks awaiting-human ready
+  [ ! -e "$STUB/flips" ] || fail "made a pull request a draft that a person marked ready"
+  # Nor before it resumes a session that ended without a result.
+  finish 1 0 ""; dispatch once; eventually started 3
+  [ ! -e "$STUB/flips" ] || fail "made it a draft before a resume"
+}
+test_approval_unparks() {
+  parked_with_inputs awaiting-human
+  approves() { echo "by(\"$1\"; \"$2\"; $3; \"\") | .state = \"APPROVED\""; }
+  inputs ".[0].reviews.nodes += [$(approves Bot NONE 2)]"; stays_parked "approval of a bot"
+  inputs ".[0].reviews.nodes += [$(approves User NONE 3)]"; stays_parked "approval of a stranger"
+  inputs ".[0].reviews.nodes += [$(approves User MEMBER 4)]"; unparks awaiting-human approval
+}
+test_resolved_thread_unparks() {
+  parked_with_inputs review-cap
+  inputs '.[0].threads.nodes = [{isResolved: false, resolvedBy: null}]'; stays_parked "new thread"
+  inputs '.[0].threads.nodes += [resolved("github-actions[bot]")]'; stays_parked "thread that a bot resolved"
+  inputs '.[0].threads.nodes[0] = resolved("person")'; unparks review-cap threads
+}
+test_resolved_threads_of_before_the_park_do_not_count() {
+  parked_with_inputs awaiting-human
+  # As an older engine recorded them, without the last three.
+  inputs '.[0].marks.nodes = [labeled("User"; 2)] | .[0].threads.nodes = [resolved("person")] |
+    .[0].reviews.nodes = [by("User"; "OWNER"; 2; "") | .state = "APPROVED"]'
+  sed 's/^\(inputs=.*\) 0 0 0$/\1/' "$T/d/state/ABC-1.state" > "$T/state"; mv -f "$T/state" "$T/d/state/ABC-1.state"
+  stays_parked "decisions that the older engine did not record"
+  inputs '.[0].threads.nodes[0].isResolved = false'; stays_parked "thread that is open again"
+  inputs '.[0].threads.nodes[0].isResolved = true'; unparks awaiting-human threads
+}
 test_finished_blocker_unparks_blocked_by() {
   parked_with_inputs blocked-by:ABC-9
   merged other "ABC-8: x"; stays_parked "merge of another ticket"
@@ -1044,10 +1078,10 @@ test_blocker_of_which_one_source_is_unknown() {
     dispatch once; eventually started 1
     touch "$STUB/$down"
     finish 1 0 "DISPATCH_RESULT: parked blocked-by:ABC-9"; dispatch once; dispatch once
-    eq "$case: $(state 1 status) $(state 1 inputs)" "$case: parked 0 0 0 ${recorded/,/ }"
+    eq "$case: $(state 1 status) $(state 1 inputs)" "$case: parked 0 0 0 ${recorded/,/ } 0 0 0"
     [ "$case" = still-down ] || rm "${STUB:?}/$down"
     dispatch once; dispatch once
-    eq "$case: $(state 1 status) $(state 1 inputs)" "$case: parked 0 0 0 ${later/,/ }"
+    eq "$case: $(state 1 status) $(state 1 inputs)" "$case: parked 0 0 0 ${later/,/ } 0 0 0"
     if [ "$after" = no-restart ]; then finished merged; finished closed; else finished "$after"; fi
     dispatch once
     if [ "$after" = no-restart ]; then eq "$case: $(state 1 status)" "$case: parked"; else
@@ -1084,12 +1118,12 @@ test_inputs_that_github_does_not_answer_are_no_change() {
   eq "$(state 1 status) $(state 1 inputs)" "parked "
   # Like a ticket that an older engine parked. The first answer is what later ones are compared with.
   rm "${STUB:?}/gh-down"; stays_parked "first answer"
-  eq "$(state 1 inputs)" "0 0 0 1 -"
+  eq "$(state 1 inputs)" "0 0 0 1 - 0 0 0"
   touch "$STUB/gh-down"; stays_parked "GitHub is down"
   rm "${STUB:?}/gh-down" "${STUB:?}/merged.json"; stays_parked "the blocker is not found any more"
-  echo '[{"headRefOid": "x", "labels": {"nodes": []}, "comments": {"nodes": []}, "reviews": {"nodes": []}}]' > "$STUB/inputs.json"
+  echo '[{"headRefOid": "x", "labels": {"nodes": []}, "comments": {"nodes": []}, "reviews": {"nodes": []}, "marks": {"nodes": []}, "threads": {"nodes": []}}]' > "$STUB/inputs.json"
   echo '{"message": "Not Found"}' > "$STUB/base"; stays_parked "no answer about the base"
-  eq "$(state 1 inputs)" "0 0 0 1 -"
+  eq "$(state 1 inputs)" "0 0 0 1 - 0 0 0"
 }
 test_parked_tickets_take_turns() {
   local n calls
@@ -1950,7 +1984,7 @@ test_unparked_ticket_gets_its_fix_attempts_again() {
   finish 1; dispatch once
   eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
   echo "$BASE1" > "$STUB/base"
-  echo "[{\"headRefOid\": \"$SHA\", \"labels\": {\"nodes\": []}, \"comments\": {\"nodes\": []}, \"reviews\": {\"nodes\": []}}]" > "$STUB/inputs.json"
+  echo "[{\"headRefOid\": \"$SHA\", \"labels\": {\"nodes\": []}, \"comments\": {\"nodes\": []}, \"reviews\": {\"nodes\": []}, \"marks\": {\"nodes\": []}, \"threads\": {\"nodes\": []}}]" > "$STUB/inputs.json"
   dispatch once; eventually started 2
   work fourth; push_refused "This is fix attempt 1 of 2."
   finds; work fifth; push_passes
@@ -2116,6 +2150,83 @@ test_head_that_moves_during_the_change_is_not_ready() {
     "the head is $other, not the reported $SHA" "7 draft=true"
   has "$T/d/dispatch.log" "ABC-1: PR #7 -> draft at $other: the head is $other"
   eq "$(sent)" ""
+}
+marked() { # <User|Bot> <hour>; adds an event that marked the pull request ready
+  echo "{\"createdAt\": \"2026-01-02T$2:00:00Z\", \"actor\": {\"__typename\": \"$1\"}}" >> "$STUB/marked.json"
+}
+pushed() { echo "2026-01-02T$1:00:00Z" > "$STUB/pushed"; }
+test_mark_of_a_person_is_kept_until_a_push() {
+  local other="${SHA%7}8" bad='.isDraft = false | .checks[0].conclusion = "FAILURE"' down
+  reported
+  pushed 01; marked User 02
+  checked "$bad" in_review "failed checks: test" ""
+  # If GitHub does not answer, it stays as it is, and the next pass asks again.
+  pushed 03
+  for down in marks pushes; do
+    touch "$STUB/$down-down"; checked "$bad" in_review "failed checks: test" ""; rm "${STUB:?}/$down-down"
+    has "$T/d/dispatch.log" "ABC-1: could not read who marked PR #7 ready, or when its branch was last pushed"
+  done
+  checked "$bad | .headRefOid = \"$other\" | .oid = \"$other\"" in_review "the head is $other, not the reported $SHA" "7 draft=true"
+  # The mark of a workflow is no decision of a person.
+  marked Bot 04; checked "$bad" in_review "failed checks: test" "7 draft=true"
+}
+test_mark_of_a_person_is_kept_in_a_round() {
+  reported
+  pushed 01; marked User 02
+  checked "$FINDINGS | .isDraft = false | .threads = [found(\"DEFECT\")]" running "" ""
+  eventually started 2
+  finish 1; dispatch once
+  checked "$FINDINGS | .isDraft = false | .threads = [found(\"DEFECT\")]" in_review "$LEFT DEFECT at a.sh:5" ""
+  checked "$CONFLICT | .isDraft = false" running "" ""
+}
+test_mark_of_a_person_is_kept_when_the_verdict_is_block() {
+  queue 1; dispatch once; eventually started 1
+  pushed 01; marked User 02
+  pr "$FINDINGS | $DISPUTED | .isDraft = false"
+  finish 1; dispatch once; eventually started 2
+  finish 1; dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
+  [ ! -e "$STUB/flips" ] || fail "made it a draft before a round or a park"
+}
+test_own_mark_is_not_that_of_a_person() {
+  local bad='.isDraft = false | .checks[0].conclusion = "FAILURE"'
+  reported
+  pushed 01; marked User 01
+  # The engine has the account of the person, so GitHub shows the same actor for both.
+  checked . in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"; marked User 02
+  checked "$bad" in_review "failed checks: test" "7 draft=true"
+  marked User 03
+  checked "$bad" in_review "failed checks: test" ""
+  # Also if a person made it a draft and marked it ready before the engine looked again.
+  checked . in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"; marked User 04
+  marked User 05
+  checked "$bad" in_review "failed checks: test" ""
+}
+test_mark_of_a_person_after_a_failed_one_of_the_engine_is_kept() {
+  reported
+  pushed 01
+  touch "$STUB/marks-down"; checked . in_review "could not mark PR #7 ready" ""; rm "${STUB:?}/marks-down"
+  touch "$STUB/flip-down"; checked . in_review "could not mark PR #7 ready" ""; rm "${STUB:?}/flip-down"
+  marked User 02
+  checked '.isDraft = false | .checks[0].conclusion = "FAILURE"' in_review "failed checks: test" ""
+}
+test_mark_of_a_person_after_the_engine_was_killed_is_kept() {
+  local bad='.checks[0].conclusion = "FAILURE"'
+  reported
+  pushed 01
+  touch "$STUB/flip-kills"; pr .
+  ! dispatch once 2> /dev/null || fail "the engine was not killed"
+  rm "${STUB:?}/flip-kills"
+  checked "$bad" in_review "failed checks: test" ""
+  marked User 02
+  checked ".isDraft = false | $bad" in_review "failed checks: test" ""
+}
+test_mark_of_a_person_just_before_that_of_the_engine_is_kept() {
+  reported
+  pushed 01
+  touch "$STUB/flip-late"; checked . in_review "PR #7 is marked ready, not confirmed yet" ""; rm "${STUB:?}/flip-late"
+  marked User 02
+  checked '.isDraft = false | .checks[0].conclusion = "FAILURE"' in_review "failed checks: test" ""
 }
 test_ready_check_refuses() {
   local back="7 draft=true" old='.startedAt = "2025-01-01T00:00:00Z"' new='.startedAt = "2027-01-01T00:00:00Z"'

@@ -175,7 +175,7 @@ pull request and each failed one, with the reason and the SHA. A failed change i
 | Action | Meaning |
 | --- | --- |
 | `ready` | Mark the draft ready. The ticket becomes `in_review`, and the next pass reads the pull request again. |
-| `draft` | Make the pull request a draft, unless it is one already. If it is the reported one, the ticket becomes `in_review`. |
+| `draft` | Make the pull request a draft, unless it is one already or [a person decided that it is ready](#ready-check). If it is the reported one, the ticket becomes `in_review`. |
 | `round` | Like `draft`, and then queue a [fix round](#fix-rounds). The ticket becomes `waiting`. |
 | `conflict` | Like `draft`, and then queue a [conflict round](#conflict-rounds). The ticket becomes `waiting`. |
 | `park` | Like `draft`, and then [park](#parked-tickets) the ticket as `review-cap`. |
@@ -226,8 +226,18 @@ pull request and each failed one, with the reason and the SHA. A failed change i
 
 <!-- PR_ACTIONS end -->
 
-- The table also applies if a person marked the pull request ready or made it a draft, and if the ticket is held or
-  blocked. To keep the engine from marking a draft ready, open a review thread and leave it unresolved.
+- If a person marked the pull request ready, the engine does not make it a draft until somebody pushes to its branch. The
+  rest of the action still happens, so a ticket can start a fix round while its pull request stays ready. After a push,
+  the table applies again, for example if the review finds something at the new head.
+  - The mark of a bot or a GitHub app does not count, and neither does a pull request that was opened as ready.
+  - The engine recognizes its own mark, although it can have the GitHub account of that person. It cannot tell a session with
+    the same account from the person. It also does not recognize its own mark after `cleanup`, if an older engine made it, if
+    GitHub changed the pull request but reported an error, or if the engine was killed right after the change. All of these
+    count as a person. Only if a person marks it ready within the same second as the engine, that counts as the engine.
+  - If GitHub does not say who marked it or when the last push was, the pull request stays as it is, and the next pass
+    asks again.
+- The table also applies if a person made the pull request a draft, and if the ticket is held or blocked. To keep the
+  engine from marking a draft ready, open a review thread and leave it unresolved.
 - The limit of 100 checks counts check runs and commit statuses together. The limit of 100 comments does not count those
   in review threads.
 - Branch protection can keep a draft `BLOCKED`, so that does not prevent the action `ready`. If the protection requires
@@ -335,7 +345,7 @@ session to put every fix, including those for failed checks, into one push, and 
 push. If answers are enough, the session pushes nothing and reports the same head, and the next pass checks that head
 again.
 
-- Each head gets one round. If findings are still open after it, the pull request stays a draft and `status` shows them.
+- Each head gets one round. If findings are still open after it, the pull request stays as it is and `status` shows them.
   If the [verdict](#review-findings) at that head is `BLOCK`, the engine parks the ticket instead, and `dispatch.log`
   has the findings.
 - The engine does not limit the rounds of a ticket. Put a limit into your prompt, and let the session end with
@@ -352,7 +362,7 @@ fixes go into the same push.
 
 - The rules of a fix round for slots, holds, blockers and resumes apply here too.
 - Each head gets one conflict round, also if it had a fix round. If GitHub still reports conflicts at that head after
-  the round, the pull request stays a draft and `status` says so. With the verdict `BLOCK` at that head, [another
+  the round, the pull request stays as it is and `status` says so. With the verdict `BLOCK` at that head, [another
   order](#review-findings) applies. `conflict` in the state file has the number of conflict rounds and the head of the
   last one.
 - The engine does not decide whether the merge needs a new review. The session asks for one unless the review carried
@@ -440,23 +450,29 @@ its state file is exactly one of these:
 
 When it parks a ticket, the engine records these inputs, and later compares them. If one of them is new, whatever the
 reason is, the ticket becomes `waiting` and resumes with its full number of resumes. `dispatch.log` and the prompt of
-the session say which one it was: `base`, `labels`, `comments` or `blocker`.
+the session say which one it was: `base`, `labels`, `comments`, `ready`, `approval`, `threads` or `blocker`.
 
 | Input | What is new |
 | --- | --- |
 | Base | The pull request is based on another commit of `BASE_BRANCH`, because that branch was merged into it or it was rebased. A merge into `BASE_BRANCH` alone does not count, unless it contains commits of the pull request. The first pull request of the branch counts too. |
 | Labels | A person added or removed a label of the pull request. |
 | Comments | A person commented on the pull request, submitted a review with comments or requested changes, or answered in a review thread. |
+| Ready | A person marked the pull request ready. It [stays ready](#ready-check) when the ticket resumes. |
+| Approval | A person approved the pull request. |
+| Threads | A person resolved a review thread. |
 | Blocker | The ticket in `blocked-by:` is finished, by the same rules as for a [`Blocked by:` line](#queue-a-ticket). |
 
-- A label change or a comment by a bot or a GitHub app is not an input, and neither is a comment that starts with
-  `🤖 dispatch:` from the account of the engine. A workflow that uses the token of a person counts as that person.
-- The author of a comment must be the owner, a member or a collaborator of the repository, so a stranger cannot start
-  sessions.
+- A label change, a comment, a mark as ready, an approval or a resolved thread of a bot or a GitHub app is not an input. A
+  comment that starts with `🤖 dispatch:` from the account of the engine is none either. A workflow that uses the token of
+  a person counts as that person. For the base and the blocker, it does not matter who changed them.
+- The author of a comment or an approval must be the owner, a member or a collaborator of the repository, so a stranger
+  cannot start sessions.
 - Each pass checks one parked ticket, in turn, for its inputs and for a merge. The number of parked tickets therefore does
   not change how many requests the engine sends. With 10 of them and the default `LOOP_SLEEP`, each is checked about
   every 5 minutes.
-- Pushes that do not change the base, edited comments, approvals and resolved threads are not inputs.
+- Pushes that do not change the base, edited comments and threads that a person opens again are not inputs. The engine
+  compares how many of the last 100 threads of a pull request are resolved. So it sees no change if a person resolves an
+  older thread, or opens one thread and resolves another between two checks.
 - The engine records the inputs when it parks the ticket, usually when it collects the result of the session. A change
   before that, for example while the loop is stopped, does not count. Add another comment then.
 - If GitHub does not answer, the ticket stays parked. If that happens when it is parked, or if an older engine parked it,
@@ -581,7 +597,7 @@ resumes a session, so it does not try a failed move again then. Without the key,
 ## Files in `DISPATCH_HOME`
 
 - `state/ABC-12.state` has one `key=value` line each for status, reason, attempt, resumes, pid, log, budget, progress,
-  commit, worktree, branch, session, began, exit_code, result, round, conflict, inputs, checked and unparked.
+  commit, worktree, branch, session, began, exit_code, result, round, conflict, inputs, checked, unparked and marked.
   `state/ABC-12.exit` is an exit code that the loop has not collected yet. `state/ABC-12.held` marks a held ticket.
   `state/ABC-12.round` has the tasks of a fix round or conflict round that has not ended. `state/ABC-12.reviews` has the
   [local reviews](#local-review).
