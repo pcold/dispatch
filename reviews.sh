@@ -14,7 +14,10 @@ file="$1" ci="${1%.reviews}.ci-reviews" cap="${DISPATCH_REVIEW_CAP:-5}"
 
 judge() { # <jq filter>; its input has the reviews that count, in their order, and their number
   cat "$ci" "$file" 2> /dev/null | jq -rs --argjson cap "$cap" '
-    (map(select(.old) | .ci // 0) | max // 0) as $before | map(select(.old | not)) | sort_by(.time) |
+    (map(select(.old) | .ci // 0) | max // 0) as $before | map(select(.old | not)) | . as $all |
+    # The CI can finish the review of a head after the local one of the next head, but it is about the older code.
+    sort_by(. as $one | [if .ci then [$all[] | select(.ci == null and .head == $one.head) | .time] | max // $one.time
+      else .time end, .ci // 0]) |
     # Two pushes can run at once and record the same review.
     reduce .[] as $new ([]; if any(.[]; .ci == $new.ci and (.ci or .head == $new.head)) then . else . + [$new] end) |
     # The CI counts its own reviews, so one that nobody has seen here counts too.
@@ -23,7 +26,7 @@ judge() { # <jq filter>; its input has the reviews that count, in their order, a
     def places: map("\(.path):\(.line)") | join(", ") | if . == "" then . else ": " + . end;
     '"$1"
 }
-stop() {
+stop() { # finish_job in dispatch.sh parks a ticket whatever its session reported if the reason has the word DEFECT
   judge '.reviews[-1] as $new | .reviews[-2] as $old | ($new.defects // 0) as $now | ($old.defects // 0) as $prior |
     [$new | defects | select(.posted)] as $back |
     if $now > 0 and ($new.again or ($back != [] and any(.reviews[:-1][]; .defects > 0))) then
@@ -65,8 +68,8 @@ fetch() { # <repository> <branch>
       select(by_review) | . as $comment | select($known.urls | index([$comment.url]) | not) | .body |
       capture("^(`(?<path>.+?):(?<line>[0-9]+)` )?\\*\\*DEFECT\\*\\* ") |
       {severity: "DEFECT", path: ($comment.path // .path), line: ($comment.line // .line), url: $comment.url, body: $comment.body}] as $new |
-    {ci: $number, time: (now | floor), head: $head, defects: $defects, findings: $new, again: ($defects > 0 and ($last.old | not) and
-      ($last.defects // 0) > 0 and ($defects > ($new | length) or $last.head == $head))}')" || return
+    {ci: $number, time: (now | floor), head: $head, defects: $defects, findings: $new, again: ($defects > 0 and $last != null and ($last.old | not) and
+      ($defects > ($new | length) or ($last.defects > 0 and $last.head == $head)))}')" || return
   [ -z "$line" ] || printf '%s\n' "$line" >> "$ci"
 }
 

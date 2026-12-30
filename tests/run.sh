@@ -2899,7 +2899,7 @@ parked_because() { # <why>
   case "$(state 1 why)" in "$1"*) ;; *) fail "parked because: $(state 1 why)" ;; esac
 }
 CI_HEADS=(aaaaaaa1111111111111111111111111111111aa ddddddd4444444444444444444444444444444dd eeeeeee5555555555555555555555555555555ee)
-ci_finds() { # <number> <open DEFECTs> <new DEFECTs> [head]; the CI has reviewed another head of ABC-1
+ci_finds() { # <number> <open DEFECTs> <new DEFECTs> [head] [number of the review that found the others]; the CI has reviewed ABC-1
   local head="${4:-${CI_HEADS[$1 - 1]}}"
   pr "$FINDINGS | .headRefOid = \"$head\" | .oid = \"$head\" | .isDraft = false |
     .commits = [{oid: \"$head\", committedDate: \"2026-01-01T00:00:00Z\", parents: {totalCount: 1}}] |
@@ -2909,7 +2909,7 @@ ci_finds() { # <number> <open DEFECTs> <new DEFECTs> [head]; the CI has reviewed
       \"**Verdict: \" + (if $2 > 0 then \"BLOCK\" else \"CLEAN\" end) + \"** at \`${head:0:7}\`\\n\\n- DEFECT: $2\\n\"))]"
   # An earlier comment keeps its URL.
   jq "(.threads | to_entries) as \$all | .threads = [\$all[] | .key as \$n | .value |
-    .first.nodes[0].url = \"https://r/\(if \$n < $3 then $1 else $1 - 1 end)-\(\$n)\"]" "$STUB/pr.json" > "$STUB/pr.tmp" && mv -f "$STUB/pr.tmp" "$STUB/pr.json"
+    .first.nodes[0].url = \"https://r/\(if \$n < $3 then $1 else ${5:-$1 - 1} end)-\(\$n)\"]" "$STUB/pr.json" > "$STUB/pr.tmp" && mv -f "$STUB/pr.tmp" "$STUB/pr.json"
 }
 ci_review() { # <number> <open DEFECTs> <new DEFECTs>; the session of ABC-1 ends after that review
   ci_finds "$@"
@@ -2965,6 +2965,29 @@ test_damaged_record_of_the_reviews_starts_again_after_a_new_input() {
   inputs '.[0].comments.nodes += [owner(2; "Go on.")]'; dispatch once; eventually started 2
   eq "$(cat "$T/d/state/ABC-1.reviews.damaged")" "no JSON"
   session_git push -q origin HEAD || fail "refused a push after a new input"
+}
+test_defect_of_the_ci_that_is_back_after_a_clean_review_parks() {
+  queue 1; dispatch once; eventually started 1
+  ci_finds 1 1 1; commit one; session_git push -q origin HEAD || fail "refused the first fix"
+  ci_finds 2 0 0; commit two; session_git push -q origin HEAD || fail "refused a push after a clean review"
+  ci_finds 3 1 0 "" 1; commit three; refused_by_reviews "a DEFECT that was already reported is back"
+}
+test_review_of_the_ci_counts_before_the_local_ones_of_newer_heads() {
+  queue 1; dispatch once; eventually started 1
+  jq -nc --arg head "${CI_HEADS[0]}" '{time: 10, head: $head, defects: 0, findings: []}, {time: 20, head: "b", defects: 1, findings: []}' \
+    > "$T/d/state/ABC-1.reviews"
+  ci_finds 1 2 2; commit one; session_git push -q origin HEAD || fail "the count dropped from 2 to 1"
+  has <(dispatch status) "reviews=3 defects=0,2,1 "
+}
+test_review_of_the_ci_without_a_number_is_the_first() {
+  queue 1; dispatch once; eventually started 1
+  ci_finds 1 2 2
+  jq '.comments[0].body |= gsub("<!-- claude-review-history[^\n]*\n"; "")' "$STUB/pr.json" > "$STUB/pr.tmp" && mv -f "$STUB/pr.tmp" "$STUB/pr.json"
+  # GitHub answers for the reviews only after the session has ended.
+  touch "$STUB/reviews-down"; finish 1 0 "DISPATCH_RESULT: ready 7 ${CI_HEADS[0]}"; dispatch once
+  eq "$(state 1 status)" "done"
+  rm "${STUB:?}/reviews-down"; dispatch once; eventually started 2
+  has <(dispatch status) "reviews=1 defects=2 "
 }
 test_no_round_starts_before_the_reviews_are_read() {
   queue 1; dispatch once; eventually started 1

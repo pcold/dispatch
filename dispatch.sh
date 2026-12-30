@@ -628,7 +628,8 @@ findings_gate() {
       tonumber? | select(. > 0)] as $counts |
     $pr | del(.reviewThreads, .comments, .fixes) + {
       open: ([$threads[] | select((.isResolved | not) and ([.first.nodes[0] | finding] == []))] + [$inline[] | select(.minor and .other)] | length),
-      reviews: ([$summary[].line | capture("^<!-- claude-review-history: (?<n>[0-9]+) ") | .n | tonumber][0] // 0),
+      reviews: ([$summary[].line | capture("^<!-- claude-review-history: (?<n>[0-9]+) ") | .n | tonumber][0] //
+        if any($summary[]; .line | startswith("<!-- claude-review-head: ")) then 1 else 0 end),
       blocked: ($blocked != []),
       findings: ([$all[] | select(.blocks and (.addressed | not)) | "\(.severity) at \(.at)"] + [$blocked[] | "verdict BLOCK at \(.at)"]),
       round: ([$all[] | select(.addressed | not) | "- \(.severity) at \(.at): \(.url)" | gsub("[[:cntrl:]]"; " ")] +
