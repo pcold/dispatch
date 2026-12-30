@@ -1278,6 +1278,8 @@ test_blocker_that_finished_before_the_park_unparks_once() {
   finish 1 0 "DISPATCH_RESULT: parked blocked-by:ABC-9"; dispatch once; dispatch once
   eq "$(state 1 status) $(state 1 reason) $(state 1 attempt)" "parked awaiting-human 2"
   has "$T/d/dispatch.log" "ABC-1: parked: awaiting-human: its session reported blocked-by:ABC-9 again"
+  repeat_is_notified() { grep -q "^parked ABC-1 awaiting-human: its session reported blocked-by:ABC-9 again" "$T/notified"; }
+  eventually repeat_is_notified
 }
 test_blocker_that_one_source_does_not_know() {
   export LINEAR_API_KEY=key
@@ -1319,6 +1321,7 @@ test_older_engine_parked_it_for_a_blocker() {
 }
 notes() { sent '"\(.event) \(.note),"'; }
 test_canceled_blocker_changes_the_reason_of_a_parked_ticket() {
+  local down
   webhook
   export LINEAR_API_KEY=key
   echo started > "$STUB/linear/ABC-9"
@@ -1328,6 +1331,12 @@ test_canceled_blocker_changes_the_reason_of_a_parked_ticket() {
   touch "$STUB/search-down"; stays_parked "GitHub does not say if it is merged"
   eq "$(state 1 reason)" "blocked-by:ABC-9"
   rm "${STUB:?}/search-down"; stays_parked "canceled"; stays_parked "canceled before"
+  # A missing answer does not change the reason, so the next one does not report it again.
+  for down in linear-down linear-error search-down gh-down; do
+    touch "$STUB/$down"; stays_parked "$down"
+    eq "$down: $(state 1 reason)" "$down: blocker-canceled:ABC-9"
+    rm "${STUB:?}/$down"; stays_parked "after $down"
+  done
   has <(dispatch status) "parked: ABC-1 (blocker-canceled:ABC-9) "
   has "$T/d/dispatch.log" "ABC-1: parked: blocker-canceled:ABC-9"
   two_lines() { [ "$(wc -l < "$T/notified" | tr -d ' ')" = 2 ]; }

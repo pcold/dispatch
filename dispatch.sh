@@ -447,10 +447,14 @@ unfinished_blocker() { # <ticket> [blocker that its session named]; prints nothi
       is_merged "$b"
       merged="$?"
       [ "$merged" != 0 ] || continue
-      case "$(linear_state "$b")" in
-        completed) continue ;;
-        # Without an answer from GitHub, it can still be merged.
-        canceled) if [ "$merged" = 1 ]; then echo "blocker-canceled:$b"; return; fi ;;
+      case "$(linear_state "$b") $merged" in
+        "completed "*) continue ;;
+        "canceled 1") echo "blocker-canceled:$b"; return ;;
+        "canceled 2" | " "*)
+          # GitHub or Linear does not answer. That is no news about a ticket that is parked because this one is canceled, and
+          # another reason would report it again after the next answer.
+          if [ "$(sget "$1" reason)" = "blocker-canceled:$b" ]; then echo "blocker-canceled:$b"; return; fi
+          ;;
       esac
     fi
     open="${open:-$b}"

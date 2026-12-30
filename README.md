@@ -64,7 +64,7 @@ If the Linear issue of a blocker is Canceled and nothing was merged for it, it w
 [parked](#parked-tickets) as `blocker-canceled:ABC-10`, so that a person can decide. Remove the blocker from the
 `Blocked by:` line in `tickets/ABC-12.md`, or reopen its issue. The ticket then goes on by itself once every blocker that
 is left is finished. If the session named the blocker, there is no such line to change, but a comment on the pull request
-lets the ticket go on without it.
+lets the ticket go on without it. If there is no pull request, run `cleanup` and add the ticket to the queue again.
 
 The statuses `done`, `in_review` and `ready_to_merge` are not enough, because the pull request is still open. A
 mention such as `Closes ABC-10` in a description is not enough either.
@@ -491,7 +491,7 @@ the dispatcher, to send events to a routine. The machine file has priority. The 
 | `ready` | The ticket became `ready_to_merge`. Once for each pull request and head. |
 | `merged` | The pull request is merged. |
 | `stuck` | The ticket became `stuck`. `note` has the reason, which can contain text from the session. |
-| `parked` | The ticket became `parked`. `note` has the [reason](#parked-tickets), and for `review-cap` also the details that the engine has. |
+| `parked` | The ticket became `parked`. `note` has the [reason](#parked-tickets), and for `review-cap`, or `awaiting-human` after a [repeated `blocked-by:`](#parked-tickets), also the details that the engine has. |
 
 The body is JSON with the strings `id`, `event`, `ticket`, `pr`, `sha` and `note`, and the number `time`, the Unix
 time of the event. After a failure, events can arrive in another order, so compare `time`. `note` has at most 300
@@ -525,8 +525,9 @@ its pull request is merged or not ready any more, or if you ran `cleanup` for it
 - Both ways give the ticket its full number of resumes again. A start of `run` does so for `running` and
   `waiting` tickets too.
 - When a ticket becomes `stuck`, the engine runs `NOTIFY_CMD stuck <ticket> <reason>`. For a parked ticket it runs
-  `NOTIFY_CMD parked <ticket> <reason>`, and `review-cap` can have `: <detail>` after it. The reason can contain text
-  from the session or a review, so treat it as untrusted.
+  `NOTIFY_CMD parked <ticket> <reason>`. `review-cap`, and `awaiting-human` after a
+  [repeated `blocked-by:`](#parked-tickets), can have `: <detail>` after it. The reason can contain text from the session
+  or a review, so treat it as untrusted.
 
 A ticket that is `running`, `waiting`, `parked`, `done`, `in_review`, `ready_to_merge` or `merged` is not launched
 again from the queue. `cleanup` removes its worktree and its state, so you can queue it again. It refuses to remove a
@@ -557,8 +558,9 @@ its state file is one of these:
 - `blocked-by:` needs the full ID of a ticket of `LINEAR_TEAM`. Without one, it counts as other text.
 - The queue and a restart of `run` refuse a parked ticket. A queue line for it is dropped, and `dispatch.log` says why.
 - Each time a ticket is parked, the engine runs `NOTIFY_CMD` and sends the event `parked` once. Later passes and
-  restarts do not repeat it. A parked ticket whose blocker is canceled is parked again with the new reason. `status` lists
-  the parked tickets with their reasons.
+  restarts do not repeat it. A parked ticket whose blocker is canceled is parked again with the new reason, and keeps its
+  recorded inputs. If GitHub or Linear does not answer later, the reason stays. `status` lists the parked tickets with
+  their reasons.
 - If its pull request is merged, the ticket becomes `merged`.
 
 When it parks a ticket, the engine records these inputs, and later compares them. If one of them is new, whatever the
@@ -752,7 +754,9 @@ resumes a session, so it does not try a failed move again then. Without the key,
 ## Files in `DISPATCH_HOME`
 
 - `state/ABC-12.state` has one `key=value` line each for status, reason, attempt, resumes, pid, log, budget, progress,
-  commit, worktree, branch, session, began, exit_code, result, round, conflict, inputs, checked, unparked and marked.
+  commit, worktree, branch, session, began, exit_code, result, round, conflict, inputs, checked, unparked, marked,
+  blocker and unblocked. `blocker` is the one that the session named, or `none`, and `unblocked` has those that were
+  finished when the ticket resumed.
   `state/ABC-12.exit` is an exit code that the loop has not collected yet. `state/ABC-12.held` marks a held ticket.
   `state/ABC-12.round` has the tasks of a fix round or conflict round that has not ended. `state/ABC-12.reviews` has the
   [local reviews](#local-review).
