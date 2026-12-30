@@ -431,8 +431,9 @@ its pull request is merged or not ready any more, or if you ran `cleanup` for it
   Each start of `run` retries every `stuck` ticket that is not held. `once` does not.
 - Both ways give the ticket its full number of resumes again. A start of `run` does so for `running` and
   `waiting` tickets too.
-- When a ticket becomes `stuck`, the engine runs `NOTIFY_CMD stuck <ticket> <reason>`. The reason can contain
-  text from the session, so treat it as untrusted. For a parked ticket it runs `NOTIFY_CMD parked <ticket> <reason>`.
+- When a ticket becomes `stuck`, the engine runs `NOTIFY_CMD stuck <ticket> <reason>`. For a parked ticket it runs
+  `NOTIFY_CMD parked <ticket> <reason>`, and `review-cap` can have `: <detail>` after it. The reason can contain text
+  from the session or a review, so treat it as untrusted.
 
 A ticket that is `running`, `waiting`, `parked`, `done`, `in_review`, `ready_to_merge` or `merged` is not launched
 again from the queue. `cleanup` removes its worktree and its state, so you can queue it again. It refuses to remove a
@@ -483,8 +484,9 @@ the session say which one it was: `base`, `labels`, `comments` or `blocker`.
   not change how many requests the engine sends. With 10 of them and the default `LOOP_SLEEP`, each is checked about
   every 5 minutes.
 - Pushes that do not change the base, edited comments, approvals and resolved threads are not inputs.
-- The engine records the inputs when it collects the result of the session. A change before that, for example while the
-  loop is stopped, does not count. Add another comment then.
+- The engine records the inputs when it parks the ticket. Mostly, that is when it collects the result of the session.
+  For a [cap](#caps) that the ready check finds used up, it is a later pass, for example after CI has run. An
+  earlier change does not count, also not one while the loop is stopped. Add another comment then.
 - If GitHub does not answer, the ticket stays parked. If that happens when it is parked, or if an older engine parked it,
   the next check that gets an answer records the inputs.
 - The engine asks GitHub and Linear separately about the blocker. If one of them does not answer when the ticket is
