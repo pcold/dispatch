@@ -6,7 +6,7 @@
 #   gate      fails if "stop" prints something, and tells the engine that a push was refused for it
 #   earlier   prints the DEFECTs so far, for the next local review
 #   status    prints the number of reviews and the last DEFECT counts
-#   reset     a person lets the ticket go on, so what is there does not count any more
+#   reset <repository> <branch>  a parked ticket goes on, so what is there does not count any more
 # shellcheck disable=SC2016
 set -u
 umask 077
@@ -87,10 +87,14 @@ case "$2" in
   status) judge '"reviews=\(.count) defects=\(.reviews[-5:] | map(.defects) | join(","))"' ;;
   reset)
     for name in "$file" "$ci"; do
-      [ -s "$name" ] || continue
       # A damaged one is kept under another name, and the empty file still says that the ticket has had local reviews.
-      jq -c '.old = true' "$name" > "$name.tmp" || { mv -f "$name" "$name.damaged" && : > "$name.tmp"; } || exit 1
-      mv -f "$name.tmp" "$name" || exit 1
+      [ ! -s "$name" ] || jq '.old = true' "$name" > /dev/null || { mv -f "$name" "$name.damaged" && : > "$name"; } || exit 1
+    done
+    # Nobody has read a review that the CI finished after the ticket was parked, and it is not one of the new ones.
+    fetch "$3" "$4" || exit 1
+    for name in "$file" "$ci"; do
+      [ -s "$name" ] || continue
+      jq -c '.old = true' "$name" > "$name.tmp" && mv -f "$name.tmp" "$name" || exit 1
     done
     ;;
 esac

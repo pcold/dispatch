@@ -3144,13 +3144,30 @@ test_new_input_gives_a_ticket_its_reviews_of_the_ci_again() {
   commit fixed; session_git push -q origin HEAD || fail "refused a push after a new input"
   has <(dispatch status) "reviews=1 defects=2 "
 }
+test_review_that_the_ci_finished_after_the_park_does_not_count_after_a_new_input() {
+  parked_with_inputs review-cap
+  jq -nc '{ci: 1, time: 1, head: "a", defects: 2, findings: []}' > "$T/d/state/ABC-1.ci-reviews"
+  ci_finds 2 1 1
+  inputs '.[0].comments.nodes += [owner(2; "Go on.")]'
+  touch "$STUB/reviews-down"; dispatch once
+  eq "$(state 1 status)" parked
+  has <(dispatch status) "reviews=1 defects=2 "
+  rm "${STUB:?}/reviews-down"; dispatch once; eventually started 2
+  has <(dispatch status) "reviews=0 defects= "
+  # The first new one has as many DEFECTs as that review, which is no lack of progress.
+  ci_finds 3 1 1; commit fixed; session_git push -q origin HEAD || fail "compared with a review before the new input"
+  has <(dispatch status) "reviews=1 defects=1 "
+}
 test_damaged_record_of_the_reviews_starts_again_after_a_new_input() {
   parked_with_inputs review-cap
+  ci_finds 5 2 2 "${CI_HEADS[0]}"
+  echo "no JSON" > "$T/d/state/ABC-1.ci-reviews"
   echo "no JSON" > "$T/d/state/ABC-1.reviews"
   commit one; ! session_git push -q origin HEAD 2> "$T/err" || fail "the push was not refused"
   has "$T/err" "dispatch: refused to push, because the record of the reviews is damaged"
   inputs '.[0].comments.nodes += [owner(2; "Go on.")]'; dispatch once; eventually started 2
-  eq "$(cat "$T/d/state/ABC-1.reviews.damaged")" "no JSON"
+  eq "$(cat "$T/d/state/ABC-1.reviews.damaged" "$T/d/state/ABC-1.ci-reviews.damaged")" $'no JSON\nno JSON'
+  has <(dispatch status) "reviews=0 defects= "
   session_git push -q origin HEAD || fail "refused a push after a new input"
 }
 test_defect_of_the_ci_that_is_back_after_a_clean_review_parks() {

@@ -989,7 +989,7 @@ check_inputs() { # <ticket>; lets a parked ticket run again if one of its inputs
   fi
   if [ "$(sget "$1" reason)" = review-cap ]; then
     # Without this, the next push or finding would park it again. A head still has only one round.
-    reviews "$1" reset || { log "$1: could not reset its reviews; will retry"; return 0; }
+    reviews "$1" reset "$GH_REPO" "$(sget "$1" branch)" || { log "$1: could not reset its reviews; will retry"; return 0; }
     rm -f "${DISPATCH_HOME:?}/push-guard/${1:?}/pushes" "$DISPATCH_HOME/push-guard/$1/self-reviews"
   fi
   draft_before "$1" resume-queued "a change: $changed"
