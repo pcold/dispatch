@@ -364,6 +364,8 @@ somebody else pushed. It waits until no check is running at the new head. If Git
 100, it waits 10 minutes. The prompt then names both heads, and tells the session to merge the branch from `origin`, to
 handle what is open and to report the new head. If the new head does not contain the reported one, somebody may have
 rewritten the branch. The prompt then tells the session not to merge or push, and to end with `parked awaiting-human`.
+To let the ticket go on, comment on the pull request that the rewrite is intended. The next session then continues from
+the branch on `origin`, and keeps its old commits in the local branch `before-rewrite-<sha>`.
 
 - Each head gets one round. If findings are still open after it, the pull request stays as it is and `status` shows them.
   If the [verdict](#review-findings) at that head is `BLOCK`, or the session has again reported another head, the engine

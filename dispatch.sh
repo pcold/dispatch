@@ -661,11 +661,16 @@ close_nits() { # <ticket> <pr> <pr info>; a NIT that no session closed must not 
 moved_task() { # <ticket> <reported sha> <head>; the first item of a round if the head is not the reported one
   cat << END
 - The head of the pull request is $3, not $2, which the last session reported.
-  - Run "git fetch origin", and then "git merge-base --is-ancestor $2 origin/$(sget "$1" branch)". If that fails, somebody
-    may have removed or rewritten commits of the branch, and a merge would bring them back. Then do not merge or push, skip
-    all other items, say so, and end with "DISPATCH_RESULT: parked awaiting-human".
-  - Otherwise run "git merge origin/$(sget "$1" branch)", so that your branch has every commit of the pull request. Never
-    rebase, never force-push, and keep what somebody else pushed.
+  - Run "git fetch origin", and then "git merge-base --is-ancestor $2 origin/$(sget "$1" branch)".
+  - If that passes, run "git merge origin/$(sget "$1" branch)", so that your branch has every commit of the pull request.
+  - If it fails, somebody may have removed or rewritten commits of the branch, and a merge would bring them back. So do not
+    merge that branch. Read what the owner, members and collaborators of the repository say on the pull request.
+    - If one of them says that the rewrite is intended, commit what is uncommitted and run
+      "git branch before-rewrite-${2:0:12}", so that nothing is lost.
+      Then run "git reset --hard origin/$(sget "$1" branch)", and cherry-pick only your own commits after $2,
+      which the pull request never had.
+    - Otherwise do not push, skip all other items, say what you found, and end with "DISPATCH_RESULT: parked awaiting-human".
+  - Never rebase, never force-push, and keep what somebody else pushed.
   - Push only if your branch then has commits that the pull request needs, or if another item or a failed check needs a fix.
   - Report the full SHA that is the head of the pull request at the end, also if you did not push.
 END

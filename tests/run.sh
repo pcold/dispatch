@@ -2800,6 +2800,23 @@ test_moved_head_of_a_rewritten_branch_is_not_merged() {
   eq "$(grep -oE -e 'merge-base --is-ancestor|git merge origin/dispatch' "$prompt" | paste -s -d , -)" \
     "merge-base --is-ancestor,git merge origin/dispatch"
 }
+test_person_can_confirm_a_rewritten_branch() {
+  local prompt="$STUB/calls/ABC-1/stdin"
+  echo "[{\"headRefOid\": \"$OTHER\", \"isCrossRepository\": false, \"labels\": {\"nodes\": []}, \"comments\": {\"nodes\": []}, \"reviews\": {\"nodes\": []}, \"marks\": {\"nodes\": []}, \"threads\": {\"nodes\": []}}]" > "$STUB/inputs.json"
+  echo "$BASE1" > "$STUB/base"
+  reported
+  checked "$MOVED" running "" ""
+  eventually started 2
+  finish 1 0 "DISPATCH_RESULT: parked awaiting-human"; dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "parked awaiting-human"
+  inputs '.[0].comments.nodes += [owner(2; "I removed that commit on purpose.")]'; dispatch once
+  eventually started 3
+  # The prompt has the same item again, so it must say what to do after the answer.
+  has "$prompt" "a new input: comments."
+  has "$prompt" "If one of them says that the rewrite is intended"
+  has "$prompt" "\"git branch before-rewrite-${SHA:0:12}\""
+  has "$prompt" "\"git reset --hard origin/$(state 1 branch)\""
+}
 test_moved_head_without_a_local_review_parks_after_its_round() {
   webhook; workflow; config LOCAL_REVIEW=review.yml
   reported
