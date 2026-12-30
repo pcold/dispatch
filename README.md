@@ -76,6 +76,34 @@ or on `origin`, the ticket continues from it.
 `hold` works in every status. A running session continues, but the engine does not start or resume the ticket
 until `release`.
 
+### Pull ready issues from Linear
+
+If you set `PULL_LABEL`, each pass also queues the issues of `LINEAR_TEAM` that are ready. This needs a
+[Linear API key](#linear-api-key) that can change issues, because the move to In Progress ends the ready state. An issue
+that stays ready is queued again after `cleanup`. An issue is ready if all of these are true:
+
+- It has the label `PULL_LABEL`.
+- Its state has the name `PULL_STATE`. Choose a state before In Progress.
+- If you set `PULL_OWNER`, the first line of the description that starts with `Owner:` has this name. Case, Markdown
+  emphasis and text in parentheses do not matter.
+
+The names of the label and the state must match exactly. If Linear does not know one of them, no issue is ready.
+
+A session works on the text of the issue with the permissions of `PERMISSION_MODE`. Anyone who can edit an issue with the
+label can therefore give it instructions, so only use this in a team that you trust.
+
+The engine writes `tickets/ABC-12.md` from `TICKET_TEMPLATE` and adds a `Blocked by:` line with the issues that block this
+one in Linear and are not closed. It then adds the ticket to the end of the queue, the most urgent and then the oldest
+issue first.
+
+- It skips an issue that is in the queue, has a status, or has an open pull request whose title or branch names it.
+- It keeps a ticket file that already exists, and adds no blockers to it. To get the current text and blockers of the
+  issue, delete the file and the line in the queue.
+- To stop a queued ticket, remove the label and then the line in the queue, or use `hold`. If you only remove the line,
+  the next pass adds it again.
+- An issue of another team that blocks this one blocks the ticket until you remove it from the ticket file.
+- If Linear or GitHub does not answer, the next pass tries again.
+
 ## Pushes
 
 The engine sets the upstream and the push remote of each ticket branch to the branch of the same name on `origin`. In a
@@ -521,6 +549,10 @@ key](#linear-api-key) and the [webhook](#webhook), settings come only from this 
 | `DEFER_NITS` | unset | `1` lets a session defer a NIT to a follow-up ticket. See [Review findings](#review-findings). |
 | `RULE_AFTER_DEFECTS` | `2` | Number of pull requests with a finding of the same category, not counting NITs, after which the engine files a ticket for a rule. `0` turns this off. See [Rules against recurring findings](#rules-against-recurring-findings). |
 | `RULE_AFTER_NITS` | `3` | The same for NITs. |
+| `PULL_LABEL` | unset | Label of the Linear issues to queue. Unset turns this off. See [Pull ready issues from Linear](#pull-ready-issues-from-linear). |
+| `PULL_STATE` | `Todo` | Name of the state that these issues must be in. |
+| `PULL_OWNER` | unset | Name that the `Owner:` line of these issues must have. |
+| `TICKET_TEMPLATE` | title, blank line, description | Text of the ticket file for such an issue. It must contain `@@TITLE@@` and `@@DESCRIPTION@@`, and can use `@@TICKET@@`. Start it with the title, because the first line names the branch. |
 | `FINDINGS_GATE` | unset | Executable with more rules for review findings. See [Ready check](#ready-check). |
 | `LOCAL_REVIEW` | unset | Path of the project's review workflow in the repository, to run its review before each push. See [Local review](#local-review). |
 | `DISPATCH_WEBHOOK_URL`, `DISPATCH_WEBHOOK_SECRET` | unset | Where to send events, and the key that signs them. See [Webhook](#webhook). |
@@ -582,12 +614,13 @@ ticket branch that is older than the file does not have it either.
 
 ### Linear API key
 
-To let the engine ask Linear about blockers, move issues to In Progress and file
-[tickets for rules](#rules-against-recurring-findings), set `LINEAR_API_KEY` in the environment of the dispatcher to a
-personal API key. For blockers, a read-only key is enough. If you use one, set `RULE_AFTER_DEFECTS` and `RULE_AFTER_NITS`
-to `0`. This setting comes only from the environment, and a config file that sets it is refused. The engine then also
-needs `curl`. It does not log the key or pass it on to the sessions, `gh`, `NOTIFY_CMD` or `FINDINGS_GATE`. Without the
-key, or if Linear does not answer, only a merged pull request finishes a blocker, and the engine files no tickets.
+To let the engine ask Linear about blockers, [pull ready issues](#pull-ready-issues-from-linear), move issues to In
+Progress and file [tickets for rules](#rules-against-recurring-findings), set `LINEAR_API_KEY` in the environment of the
+dispatcher to a personal API key. For blockers, a read-only key is enough. If you use one, set `RULE_AFTER_DEFECTS` and
+`RULE_AFTER_NITS` to `0`. This setting comes only from the environment, and a config file that sets it is refused. The
+engine then also needs `curl`. It does not log the key or pass it on to the sessions, `gh`, `NOTIFY_CMD` or
+`FINDINGS_GATE`. Without the key, or if Linear does not answer, only a merged pull request finishes a blocker, and the
+engine files no tickets. With `PULL_LABEL`, `run` and `once` do not start without the key.
 
 When the engine starts a new session for a ticket, it moves the Linear issue to the first state of the type "started" in
 the issue's team, which is usually In Progress. It only moves an issue forward, from a state of the type "triage",

@@ -2,20 +2,38 @@
 # https://github.com/linear/linear/blob/master/packages/sdk/src/schema.graphql
 type Query {
   issue(id: String!): Issue!
-  issues(filter: IssueFilter, includeArchived: Boolean): IssueConnection!
+  issues(after: String, filter: IssueFilter, first: Int, includeArchived: Boolean): IssueConnection!
   teams(filter: TeamFilter): TeamConnection!
 }
 type Mutation {
   issueCreate(input: IssueCreateInput!): IssuePayload!
   issueUpdate(id: String!, input: IssueUpdateInput!): IssuePayload!
 }
+scalar DateTime
 type Issue {
+  createdAt: DateTime!
+  description: String
   identifier: String!
+  inverseRelations(first: Int): IssueRelationConnection!
+  priority: Float!
   state: WorkflowState!
   team: Team!
+  title: String!
 }
 type IssueConnection {
   nodes: [Issue!]!
+  pageInfo: PageInfo!
+}
+type IssueRelation {
+  issue: Issue!
+  type: String!
+}
+type IssueRelationConnection {
+  nodes: [IssueRelation!]!
+}
+type PageInfo {
+  endCursor: String
+  hasNextPage: Boolean!
 }
 type IssuePayload {
   issue: Issue
@@ -49,11 +67,21 @@ input IssueUpdateInput {
 }
 input IssueFilter {
   id: IssueIDComparator
+  labels: IssueLabelCollectionFilter
+  state: WorkflowStateFilter
+  team: TeamFilter
+}
+input IssueLabelCollectionFilter {
+  some: IssueLabelFilter
+}
+input IssueLabelFilter {
+  name: StringComparator
 }
 input TeamFilter {
   key: StringComparator
 }
 input WorkflowStateFilter {
+  name: StringComparator
   type: StringComparator
 }
 input IssueIDComparator {

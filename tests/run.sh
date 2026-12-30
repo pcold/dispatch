@@ -696,6 +696,12 @@ test_config_is_validated() {
   done
   config MODE=/my-plugin:my-mode
   LINEAR_API_KEY=lin_secret dispatch status > /dev/null || fail "refused a key from the environment"
+  for value in @@TITLE@@ @@DESCRIPTION@@; do
+    config "TICKET_TEMPLATE='$value'"
+    ! dispatch status 2> "$T/err" || fail "accepted TICKET_TEMPLATE=$value"
+    has "$T/err" "TICKET_TEMPLATE must contain @@TITLE@@ and @@DESCRIPTION@@"
+  done
+  config TICKET_TEMPLATE=
   config LINEAR_API_KEY=lin_secret
   ! dispatch status 2> "$T/err" || fail "accepted LINEAR_API_KEY in the config"
   has "$T/err" "LINEAR_API_KEY must come from the environment"
@@ -3091,16 +3097,145 @@ formatter, test or harness rule"
   ! grep -rqF lin_secret "$T/d" "$STUB/curl-args" || fail "the key was logged or passed as an argument"
 }
 test_linear_gets_every_request_with_its_variables() {
-  # One pass sends each request of the engine once: the state of a blocker, the move of an issue, and a rule ticket.
+  # One pass sends each request of the engine once: the state of a blocker, the move of an issue, a rule ticket, and the
+  # ready issues with what blocks them.
   linear_on
+  board '{n: 2}'; config PULL_LABEL=ready
   blocked_ticket; echo completed > "$STUB/linear/ABC-12"; echo unstarted > "$STUB/linear/ABC-1"
   found DEFECT naming 5 6
   filed naming; eventually started 1
   eq "$(cat "$STUB/requests"/linear.* | jq -c '.variables | if .input then .input |= (.title |= length > 0 | .description |= length > 0) else . end' | LC_ALL=C sort)" \
     "$(sed 's/ .*//' "$STUB/issues" | jq -cR '{id: "ABC-1", state: "progress-uuid"}, {id: "ABC-1"}, {id: ., team: "ABC"},
-      {input: {id: ., teamId: "team-uuid", priority: 1, title: true, description: true}}, null' | LC_ALL=C sort)"
+      {input: {id: ., teamId: "team-uuid", priority: 1, title: true, description: true}}, null,
+      {team: "ABC", state: "Todo", label: "ready", after: null}, {id: "ABC-2"}' | LC_ALL=C sort)"
   # A new request must be added here, so that a parser reads it.
   eq "$(grep -cE '\(linear ' "$ROOT/dispatch.sh")" "$(find "$STUB/requests" -name 'linear.*' | wc -l | tr -d ' ')"
+}
+
+# ---------- ready issues in Linear ----------
+board() { # <jq objects>; the issues in Linear, ready unless they say otherwise; n is the number and the default age
+  jq -n "[$1] | map({identifier: \"ABC-\\(.n)\", title: \"Title \\(.n)\", description: \"Text \\(.n)\", priority: 3, state: \"Todo\",
+    label: \"ready\", createdAt: \"2026-01-0\\(.n)T00:00:00.000Z\"} + del(.n))" > "$STUB/board.json"
+}
+pulls() { # <tickets...>; after one pass, the queue has exactly these
+  dispatch once
+  eq "$(cat "$T/d/queue.txt" 2>/dev/null | tr '\n' ' ')" "${*:+$* }"
+}
+pull_on() { # holds every ticket, so that it stays in the queue
+  local n
+  export LINEAR_API_KEY=lin_secret
+  config PULL_LABEL=ready "$@"
+  mkdir -p "$T/d/state"
+  for n in 1 2 3 4 5 6 7; do : > "$T/d/state/ABC-$n.held"; done
+}
+test_ready_issues_are_queued_in_order() {
+  pull_on
+  board '{n: 1}, {n: 2, priority: 0}, {n: 3, priority: 1}, {n: 4, state: "Backlog"}, {n: 5, label: "other"},
+    {n: 6, createdAt: "2025-12-31T00:00:00.000Z"}, {n: 7, priority: 1}'
+  pulls ABC-3 ABC-7 ABC-6 ABC-1 ABC-2
+  eq "$(cat "$T/d/tickets/ABC-3.md")" "Title 3
+
+Text 3"
+  # The next pass finds the same issues.
+  pulls ABC-3 ABC-7 ABC-6 ABC-1 ABC-2
+  ! grep -rqF lin_secret "$T/d" "$STUB/curl-args" || fail "the key was logged or passed as an argument"
+}
+test_ready_state_and_owner_come_from_the_config() {
+  pull_on "PULL_STATE='Up Next'" "PULL_OWNER='Agent One'"
+  board '{n: 1}, {n: 2, state: "Up Next"}, {n: 3, state: "Up Next", description: null},
+    {n: 4, state: "Up Next", description: "Intro\n\n* **Owner:** agent one (since May)\r\nOwner: other"},
+    {n: 5, state: "Up Next", description: "Owner: Agent One Two"}, {n: 6, state: "Up Next", description: "Owner: other\nOwner: Agent One"},
+    {n: 7, state: "Up Next", description: "The owner: Agent One"}'
+  pulls ABC-4
+}
+test_ticket_template_comes_from_the_config() {
+  pull_on "TICKET_TEMPLATE='@@TITLE@@ (@@TICKET@@)
+Rules first.
+@@DESCRIPTION@@
+The end.'"
+  # Text of an issue is neither run nor used as a template.
+  board '{n: 1, title: "A \"b\"\n$(touch pwned) & \\1", description: "`touch pwned` @@TITLE@@ $HOME\n\\2 é"}, {n: 2, description: null}'
+  (cd "$T" && pulls ABC-1 ABC-2) || exit 1
+  eq "$(cat "$T/d/tickets/ABC-1.md")" 'A "b" $(touch pwned) & \1 (ABC-1)
+Rules first.
+`touch pwned` @@TITLE@@ $HOME
+\2 é
+The end.'
+  eq "$(cat "$T/d/tickets/ABC-2.md")" "Title 2 (ABC-2)
+Rules first.
+
+The end."
+  [ ! -e "$T/pwned" ] || fail "ran the text of an issue"
+}
+test_pulled_ticket_waits_for_what_blocks_its_issue() {
+  pull_on
+  rm "$T/d/state/ABC-1.held"
+  board '{n: 1, blocks: [["blocks", 12, "started"], ["blocks", 13, "completed"], ["blocks", 14, "canceled"], ["related", 15, "started"],
+    ["blocks", 16, "backlog"]] | map({type: .[0], issue: {identifier: "ABC-\(.[1])", state: {type: .[2]}}})}'
+  pulls ABC-1
+  eq "$(tail -n 1 "$T/d/tickets/ABC-1.md")" "Blocked by: ABC-12, ABC-16"
+  eq "$(state 1 reason)" "blocked by ABC-12"
+}
+test_ready_issue_is_not_queued_twice() {
+  local status
+  pull_on
+  board '{n: 1}, {n: 2}, {n: 3}, {n: 4}, {n: 5}, {n: 6}, {n: 7}'
+  # In the queue in each form, the last one without a newline.
+  printf '# ABC-7\n1\n abc-2 \nABC-3' > "$T/d/queue.txt"
+  # In flight without a line in the queue.
+  echo '[{"number":8,"title":"ABC-4: x","headRefName":"b"},{"number":9,"title":"x","headRefName":"me/abc-5-x"}]' > "$STUB/prs.json"
+  for status in running waiting "done" in_review ready_to_merge merged stuck parked; do
+    printf 'status=%s\n' "$status" > "$T/d/state/ABC-6.state"
+    cp "$T/d/queue.txt" "$T/queue"
+    dispatch once
+    eq "$(cat "$T/d/queue.txt")" "# ABC-7
+1
+ abc-2 
+ABC-3
+ABC-7"
+    cp "$T/queue" "$T/d/queue.txt"
+  done
+}
+test_pull_keeps_a_ticket_file_that_exists() {
+  pull_on
+  board '{n: 1}, {n: 2}'
+  echo "My own text" > "$T/d/tickets/ABC-1.md"
+  : > "$T/d/tickets/ABC-2.md"
+  pulls ABC-1 ABC-2
+  eq "$(cat "$T/d/tickets/ABC-1.md") $(head -n 1 "$T/d/tickets/ABC-2.md")" "My own text Title 2"
+}
+test_nothing_is_queued_without_every_answer() {
+  local down
+  pull_on
+  board '{n: 1}, {n: 2}, {n: 3}'
+  for down in linear-down linear-error second-page-down gh-down relations-down; do
+    touch "$STUB/$down"; pulls; rm "$STUB/$down"
+    [ -z "$(find "$T/d/tickets" -name '*.md')" ] || fail "$down: wrote a ticket"
+  done
+  has "$T/d/dispatch.log" "could not ask Linear which issues are ready: Internal error"
+  pulls ABC-1 ABC-2 ABC-3
+}
+test_pull_is_off_by_default_and_needs_the_key() {
+  board '{n: 1}'
+  (export LINEAR_API_KEY=lin_secret; pulls) || exit 1
+  [ ! -e "$STUB/curl-args" ] || fail "asked Linear without PULL_LABEL"
+  config PULL_LABEL=ready
+  ! dispatch once 2> "$T/err" || fail "started without the key"
+  has "$T/err" "PULL_LABEL needs LINEAR_API_KEY"
+  dispatch status > /dev/null || fail "status needs the key"
+}
+test_pulled_issue_only_moves_forward() {
+  local type
+  pull_on MAX_JOBS=3
+  rm "$T/d/state"/ABC-[123].held
+  # A person can move an issue on after the pass has read it as ready.
+  echo unstarted > "$STUB/linear/ABC-1"; echo started > "$STUB/linear/ABC-2"; echo completed > "$STUB/linear/ABC-3"
+  board '{n: 1}, {n: 2}, {n: 3}'
+  dispatch once; eventually started 3
+  eq "$(cat "$STUB/moved")" "ABC-1 progress-uuid"
+  finish 1; finish 2; finish 3
+  pulls
+  eq "$(cat "$STUB/moved") $(wc -l < "$STUB/order" | tr -d ' ')" "ABC-1 progress-uuid 3"
 }
 test_rule_ticket_links_the_latest_findings() {
   linear_on
