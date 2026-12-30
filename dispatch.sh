@@ -311,6 +311,31 @@ is_closed_in_linear() { # <ticket>; 0 if it is Done or Canceled, 1 if not, 2 wit
   esac
   return 1
 }
+start_in_linear() { # <ticket>; moves its issue to In Progress, but only forward; a failure is only logged
+  local answer type state name why
+  [ -n "$LINEAR_API_KEY" ] || return 0
+  # shellcheck disable=SC2016
+  answer="$(linear "$(jq -cn --arg id "$1" '{variables: {id: $id}, query: "query($id: String!) { issue(id: $id) {
+    state { type } team { states(filter: {type: {eq: \"started\"}}) { nodes { id name position } } } } }"}')")"
+  # In Review has the type "started" too, but a higher position. The names can differ between teams.
+  read -r type state name <<< "$(printf '%s' "$answer" | jq -r '.data.issue |
+    [.state.type, (.team.states.nodes | min_by(.position) | .id, .name)] | join(" ")' 2>/dev/null)"
+  case "$type" in
+    triage | backlog | unstarted)
+      # shellcheck disable=SC2016
+      answer="$(linear "$(jq -cn --arg id "$1" --arg state "$state" '{variables: {id: $id, state: $state},
+        query: "mutation($id: String!, $state: String!) { issueUpdate(id: $id, input: {stateId: $state}) { success } }"}')")"
+      if [ "$(printf '%s' "$answer" | jq -r '.data.issueUpdate.success' 2>/dev/null)" = true ]; then
+        log "$1: moved to $name in Linear"
+        return 0
+      fi
+      ;;
+    "") ;; # no answer, or an error, which can also come with HTTP 200
+    *) return 0 ;;
+  esac
+  why="$(linear_error "$answer")"
+  log "$1: could not move it to In Progress in Linear${why:+: $why}"
+}
 open_blocker() { # <ticket>; prints the first blocker that is neither merged nor closed in Linear
   local item b
   blockers "$1" | while IFS= read -r item; do
@@ -370,6 +395,8 @@ start_ticket() { # <ticket>; 0 launched, finished or refused, 1 this ticket must
   claim_slot "$t" || return 2
   launch "$t"
   exec 9>&- # now only the job has the slot
+  # Not for a resume. After the launch, because Linear can take a while to answer.
+  [ -n "$(sget "$t" began)" ] || start_in_linear "$t"
   return 0
 }
 fill_slots() {

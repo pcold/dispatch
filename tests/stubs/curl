@@ -9,6 +9,7 @@
 # it created, ABC-101 and up, and their state type from $STUB/linear. $STUB/created has the input of each creation. That
 # is refused with the HTTP status in $STUB/read-only if that exists, and its answer is lost while $STUB/answer-lost exists.
 # The type "deleted" makes an issue unknown again.
+# It records each move of an issue to another state in $STUB/moved, or refuses it like a creation.
 printf '%s\n' "$@" >> "$STUB/curl-args"
 env | cut -d= -f1 > "$STUB/curl-env"
 case "$*" in *--data-binary*)
@@ -46,6 +47,10 @@ case "$2" in
     printf '%s' "$2" | jq -c .variables.input >> "$STUB/created"
     [ ! -f "$STUB/answer-lost" ] || { echo "curl: (28) timed out" >&2; exit 28; }
     answer <<< "{\"data\":{\"issueCreate\":{\"issue\":{\"identifier\":\"$ticket\"}}}}" ;;
+  *issueUpdate*)
+    [ ! -f "$STUB/read-only" ] || answer "$(cat "$STUB/read-only")" <<< '{"errors":[{"message":"Invalid scope: write required"}],"data":null}'
+    printf '%s' "$2" | jq -r '.variables | "\(.id) \(.state)"' >> "$STUB/moved"
+    answer <<< '{"data":{"issueUpdate":{"success":true}}}' ;;
   *'teams(filter:'*)
     id="$(printf '%s' "$2" | jq -r .variables.id)"
     ticket="$(sed -n "s/^$id //p" "$STUB/issues")"
@@ -56,7 +61,8 @@ case "$2" in
 esac
 ticket="$(printf '%s' "$2" | grep -oE 'ABC-[0-9]+')"
 if [ -f "$STUB/linear/$ticket" ]; then
-  answer <<< "{\"data\":{\"issue\":{\"state\":{\"type\":\"$(cat "$STUB/linear/$ticket")\"}}}}"
+  answer <<< "$(jq -n --arg type "$(cat "$STUB/linear/$ticket")" '{data: {issue: {state: {type: $type}, team: {states: {nodes: [
+    {id: "review-uuid", name: "In Review", position: 1002}, {id: "progress-uuid", name: "In Progress", position: 2}]}}}}}')"
 else
   answer <<< '{"errors":[{"message":"Entity not found: Issue"}],"data":null}'
 fi
