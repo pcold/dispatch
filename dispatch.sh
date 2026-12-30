@@ -1339,7 +1339,7 @@ implementation. Put the table into the description of the pull request in this f
 The last column names each covering test in backticks, exactly as a line that the pull request adds has it. A test that
 was there before does not count, so list the cases that one covers in a sentence below the table, after an empty line. If
 the change parses and matches no input, write "None: <reason>" below the heading instead of the table. The engine does not
-mark the pull request ready without this.
+mark the pull request ready without this, so you may always edit the description to add or correct it.
 
 Open the pull request as a draft, with "gh pr create --draft", and leave it a draft. The engine marks it ready after its
 own check of the reported head. If it is ready already, a person may have decided that, so do not make it a draft unless

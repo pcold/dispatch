@@ -2361,6 +2361,7 @@ test_prompt_asks_for_the_edge_cases_first() {
   queue 1; dispatch once; eventually started 1
   has "$STUB/calls/ABC-1/stdin" "Before you write any other code"
   has "$STUB/calls/ABC-1/stdin" "$(printf '%s\n' "$EDGE_CASES" | tail -n 2 | head -n 1)"
+  has "$STUB/calls/ABC-1/stdin" "so you may always edit the description to add or correct it"
   grep -qx "## Edge cases" "$STUB/calls/ABC-1/stdin" || fail "the prompt has no heading"
 }
 test_head_that_moves_during_the_change_is_not_ready() {
@@ -3053,6 +3054,19 @@ test_ci_cap_parks_instead_of_a_conflict_round() {
   checked . in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
   echo "$SHA" > "$T/d/push-guard/ABC-1/pushes"
   checked "$CONFLICT | .isDraft = false" parked review-cap "7 draft=true"
+  parked_once "PR #7 has merge conflicts, and no round is left under CI_CAP=1"
+}
+test_conflict_comes_before_the_edge_cases() {
+  reported
+  checked "$CONFLICT | .body = \"\"" running "" ""
+  has "$T/d/dispatch.log" "ABC-1: conflict round 1: PR #7 has merge conflicts"
+}
+test_ci_cap_parks_a_conflict_without_edge_cases() {
+  webhook
+  config CI_CAP=1
+  reported
+  echo "$SHA" > "$T/d/push-guard/ABC-1/pushes"
+  checked "$CONFLICT | .body = \"\"" parked review-cap ""
   parked_once "PR #7 has merge conflicts, and no round is left under CI_CAP=1"
 }
 test_conflict_round_is_no_way_around_the_review_cap() {
