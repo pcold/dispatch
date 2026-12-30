@@ -913,7 +913,7 @@ check_inputs() { # <ticket>; lets a parked ticket run again if one of its inputs
   fi
   if [ "$(sget "$1" reason)" = review-cap ]; then
     # Without this, the next push or finding would park it again. A head still has only one round, so its SHA stays.
-    rm -f "${DISPATCH_HOME:?}/push-guard/${1:?}/"{pushes,self-reviews}
+    rm -f "${DISPATCH_HOME:?}/push-guard/${1:?}/pushes" "$DISPATCH_HOME/push-guard/$1/self-reviews"
     read -r _ head <<< "$(sget "$1" round)"
     [ -z "$head" ] || sset "$1" round "0 $head"
   fi
