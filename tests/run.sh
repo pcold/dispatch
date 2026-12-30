@@ -3119,7 +3119,8 @@ board() { # <jq objects>; the issues in Linear, ready unless they say otherwise;
 }
 pulls() { # <tickets...>; after one pass, the queue has exactly these
   dispatch once
-  eq "$(cat "$T/d/queue.txt" 2>/dev/null | tr '\n' ' ')" "${*:+$* }"
+  touch "$T/d/queue.txt"
+  eq "$(tr '\n' ' ' < "$T/d/queue.txt")" "${*:+$* }"
 }
 pull_on() { # holds every ticket, so that it stays in the queue
   local n

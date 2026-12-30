@@ -96,10 +96,10 @@ The engine writes `tickets/ABC-12.md` from `TICKET_TEMPLATE` and adds a `Blocked
 one in Linear and are not closed. It then adds the ticket to the end of the queue, the most urgent and then the oldest
 issue first.
 
-- It skips an issue that is in the queue, has a status, or has an open pull request whose title or branch names it.
-  A pull request from a fork does not count.
-- It keeps a ticket file that already exists, also one that it wrote for an earlier run, and adds no blockers to it. To get the current text and blockers of the
-  issue, delete the file and the line in the queue.
+- It skips an issue that is in the queue, has a status, or has an open pull request. The title of that pull request must
+  start with `ABC-12:`, or its branch must match `*/abc-12-*`. A pull request from a fork does not count.
+- It keeps a ticket file that already exists, also one that it wrote for an earlier run, and adds no blockers to it. To
+  get the current text and blockers of the issue, delete the file and the line in the queue.
 - To stop a queued ticket, remove the label and then the line in the queue, or use `hold`. If you only remove the line,
   the next pass adds it again.
 - An issue of another team that blocks this one blocks the ticket until you remove it from the ticket file. The same
@@ -619,10 +619,10 @@ ticket branch that is older than the file does not have it either.
 To let the engine ask Linear about blockers, [pull ready issues](#pull-ready-issues-from-linear), move issues to In
 Progress and file [tickets for rules](#rules-against-recurring-findings), set `LINEAR_API_KEY` in the environment of the
 dispatcher to a personal API key. For blockers, a read-only key is enough. If you use one, set `RULE_AFTER_DEFECTS` and
-`RULE_AFTER_NITS` to `0`, and do not set `PULL_LABEL`. This setting comes only from the environment, and a config file that sets it is refused. The
-engine then also needs `curl`. It does not log the key or pass it on to the sessions, `gh`, `NOTIFY_CMD` or
-`FINDINGS_GATE`. Without the key, or if Linear does not answer, only a merged pull request finishes a blocker, and the
-engine files no tickets. With `PULL_LABEL`, `run` and `once` do not start without the key.
+`RULE_AFTER_NITS` to `0`, and do not set `PULL_LABEL`. `LINEAR_API_KEY` comes only from the environment, and a config
+file that sets it is refused. The engine then also needs `curl`. It does not log the key or pass it on to the sessions,
+`gh`, `NOTIFY_CMD` or `FINDINGS_GATE`. Without the key, or if Linear does not answer, only a merged pull request finishes
+a blocker, and the engine files no tickets. With `PULL_LABEL`, `run` and `once` do not start without the key.
 
 When the engine starts a new session for a ticket, it moves the Linear issue to the first state of the type "started" in
 the issue's team, which is usually In Progress. It only moves an issue forward, from a state of the type "triage",

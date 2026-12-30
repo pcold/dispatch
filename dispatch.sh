@@ -1000,8 +1000,8 @@ ready_issues() { # prints each issue that is ready as a line of JSON, the most u
   local after=null answer why issues=""
   while [ "$after" != '""' ]; do
     # shellcheck disable=SC2016
-    answer="$(linear "$(jq -cn --arg team "$LINEAR_TEAM" --arg state "$PULL_STATE" --arg label "$PULL_LABEL" --argjson after "$after" '{
-      variables: {team: $team, state: $state, label: $label, after: $after},
+    answer="$(linear "$(jq -cn --arg team "$LINEAR_TEAM" --arg state "$PULL_STATE" --arg ready "$PULL_LABEL" --argjson after "$after" '{
+      variables: {team: $team, state: $state, label: $ready, after: $after},
       query: "query($team: String!, $state: String!, $label: String!, $after: String) { issues(first: 100, after: $after, filter: {
         team: {key: {eq: $team}}, state: {name: {eq: $state}}, labels: {some: {name: {eq: $label}}}}) {
           nodes { identifier title description priority createdAt } pageInfo { hasNextPage endCursor } } }"}')")"
