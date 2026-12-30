@@ -84,8 +84,9 @@ that stays ready is queued again after `cleanup`. An issue is ready if all of th
 
 - It has the label `PULL_LABEL`.
 - Its state has the name `PULL_STATE`. Choose a state before In Progress.
-- If you set `PULL_OWNER`, the first line of the description that starts with `Owner:` has this name. Case, Markdown
-  emphasis and text in parentheses do not matter.
+- If you set `PULL_OWNER`, the first line of the description that starts with `Owner:` has this name. Markdown
+  emphasis, text in parentheses and the case of the letters A to Z do not matter. The case of other letters, such as É,
+  must match.
 
 The names of the label and the state must match exactly. If Linear does not know one of them, no issue is ready.
 
@@ -99,7 +100,8 @@ issue first.
 - It skips an issue that is in the queue, has a status, or has an open pull request. The title of that pull request must
   start with `ABC-12:`, or its branch must match `*/abc-12-*`. A pull request from a fork does not count.
 - It keeps a ticket file that already exists, also one that it wrote for an earlier run, and adds no blockers to it. To
-  get the current text and blockers of the issue, delete the file and the line in the queue.
+  get the current text and blockers of the issue, `hold` the ticket, delete the file and then the line in the queue, and
+  `release` the ticket after the next pass has queued it again.
 - To stop a queued ticket, remove the label and then the line in the queue, or use `hold`. If you only remove the line,
   the next pass adds it again.
 - An issue of another team that blocks this one blocks the ticket until you remove it from the ticket file. The same

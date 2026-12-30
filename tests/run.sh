@@ -3506,6 +3506,20 @@ test_ready_state_and_owner_come_from_the_config() {
     {n: 7, state: "Up Next", description: "The owner: Agent One"}'
   pulls ABC-4
 }
+test_owner_ignores_only_the_case_of_ascii_letters() {
+  pull_on "PULL_OWNER='Émile'"
+  board '{n: 1, description: "Owner: ÉMILE"}, {n: 2, description: "Owner: émile"}'
+  pulls ABC-1
+}
+test_current_text_is_pulled_after_a_hold() {
+  # With a free slot and without the hold, the pass between the two deletions would make the ticket stuck.
+  pull_on; board '{n: 1}'
+  pulls ABC-1
+  board '{n: 1, description: "New text"}'
+  rm "${T:?}/d/tickets/ABC-1.md"; pulls ABC-1
+  rm "${T:?}/d/queue.txt"; pulls ABC-1
+  has "$T/d/tickets/ABC-1.md" "New text"
+}
 test_ticket_template_comes_from_the_config() {
   pull_on "TICKET_TEMPLATE='@@TITLE@@ (@@TICKET@@)
 Rules first.
