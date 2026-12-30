@@ -37,7 +37,8 @@ you log out.
    lines and lines that start with `#` are ignored.
 
 If the ticket has a line such as `Blocked by: ABC-10, ABC-11`, it stays queued until each of these tickets is
-finished, and then starts without further action. A blocker is finished in one of these cases:
+finished, and then starts without further action. It can start earlier [on top of their branches](#streams), but its push
+waits. A blocker is finished in one of these cases:
 
 - A pull request in `GH_REPO` is merged into `BASE_BRANCH`, and its title starts with `ABC-10:` or its branch matches
   `*/abc-10-*`. The case of the letters matters in the title but not in the branch. It does not matter who opened it.
@@ -49,7 +50,7 @@ finished, and then starts without further action. A blocker is finished in one o
   [Linear API key](#linear-api-key). It counts even if nothing was merged into `BASE_BRANCH`, so if Linear closes issues
   on its own, let it do so only for merges into that branch.
 
-The statuses `done`, `in_review` and `ready_to_merge` are not enough, because the pull request is still open. A
+The statuses `done`, `in_review` and `ready_to_merge` do not finish it, because the pull request is still open. A
 mention such as `Closes ABC-10` in a description is not enough either.
 
 Text in parentheses is ignored, and `Blocked by: none` blocks nothing. A line that the engine cannot read blocks the
@@ -63,6 +64,7 @@ or on `origin`, the ticket continues from it.
 | Status | Meaning |
 | --- | --- |
 | `running` | The session has started and its result has not been collected. |
+| `ready_to_push` | The work is finished on the local branch, and the gate passed. The push waits until the branch below is merged. See [Streams](#streams). |
 | `waiting` | The session ended without a result, a [fix round](#fix-rounds) or [conflict round](#conflict-rounds) is queued, or an [input](#parked-tickets) of a parked ticket changed. It resumes when a slot is free. |
 | `done` | The session reported a ready pull request, and the engine saw no [final `BLOCK` verdict](#review-findings) at its head. The next pass checks it. |
 | `in_review` | The [ready check](#ready-check) has not passed. `status` shows what is missing. |
@@ -76,6 +78,41 @@ or on `origin`, the ticket continues from it.
 `hold` works in every status. A running session continues, but the engine does not start or resume the ticket
 until `release`.
 
+### Streams
+
+A push of a ticket that conflicts with an open pull request wastes a CI run. So the engine compares the footprint of a
+ticket with other unmerged work before its first start. The footprint comes from these sources:
+
+- An optional line in the ticket such as `Touches: src/api, docs/setup.md`. It lists paths or areas, separated by commas.
+  A directory covers everything below it. Patterns such as `*.md` do not work, and the case of the letters matters.
+  `Touches: none` is the same as no line.
+- The `Blocked by:` line. The ticket stacks on these tickets.
+- The changed files of each open pull request into `BASE_BRANCH`, whoever opened it. The engine reads the first 100 pull
+  requests and the first 100 files of each, and leaves out forks.
+
+Tickets that overlap or stack on each other are one stream. Streams without an overlap run in parallel, up to `MAX_JOBS`.
+Without a `Touches:` line, only `Blocked by:` puts a ticket into the stream of another one. Within a stream, the work goes
+on and only the push waits:
+
+1. The ticket starts on top of the open pull request that it overlaps or stacks on, or of the local branch of a ticket that
+   is `ready_to_push`. If the other ticket has neither yet, this one stays queued. It also does if it needs two branches
+   and neither contains the other.
+2. The session works, runs `GATES` and ends with `DISPATCH_RESULT: ready-to-push <full-head-sha>`. A git hook refuses its
+   pushes. The ticket becomes `ready_to_push`, which uses no slot. A stream can have several of these.
+3. If the branch below gets new commits, the engine merges them and runs `GATES` again, without a push.
+4. Once the pull request below is merged, the engine merges it and `BASE_BRANCH`, runs `GATES`, pushes and opens a draft with
+   the title and description that the session wrote. The next ticket of the stream then builds on this pull request.
+
+Steps 3 and 4 use a slot, but no Claude session unless a merge, the gate or the push fails, or the session had not finished.
+The engine never rebases. After the push, it merges `BASE_BRANCH` only in a [conflict round](#conflict-rounds). This also
+covers the overlaps that a footprint did not show.
+
+- A ticket with an open pull request of its own is not held because of an overlap.
+- If the pull request below is closed without a merge, the ticket becomes `stuck`. Reopen that pull request and queue the
+  ticket again. To start over instead, run `cleanup`, delete the local branch and queue the ticket again.
+- `dispatch.log` has each decision with the stream, which is named after its first ticket or branch, and the reason.
+  `status` shows what a queued ticket waits for.
+
 ## Pushes
 
 The engine sets the upstream and the push remote of each ticket branch to the branch of the same name on `origin`. In a
@@ -83,7 +120,8 @@ session it also sets `push.default` to `simple`. A plain `git push` therefore ig
 `push.default` and `remote.pushDefault` of the machine. Do not set `remote.origin.push`, which git uses first.
 
 In a session, a git hook refuses every push to `BASE_BRANCH` or to the default branch of the remote, and prints
-`dispatch: refused to push to <branch>`. It also refuses every push after the [cap](#caps). This applies to the clone in
+`dispatch: refused to push to <branch>`. It also refuses every push of a [held ticket](#streams) and after the
+[cap](#caps). This applies to the clone in
 `REPO_DIR` and its other worktrees too, but only in the session. Other repositories, such as test fixtures and
 submodules, are not affected. The project's own git hooks still run. A session without the hook does not start, and its
 attempt ends with exit code 98.
@@ -479,7 +517,7 @@ its pull request is merged or not ready any more, or if you ran `cleanup` for it
   `NOTIFY_CMD parked <ticket> <reason>`, and `review-cap` can have `: <detail>` after it. The reason can contain text
   from the session or a review, so treat it as untrusted.
 
-A ticket that is `running`, `waiting`, `parked`, `done`, `in_review`, `ready_to_merge` or `merged` is not launched
+A ticket that is `running`, `waiting`, `ready_to_push`, `parked`, `done`, `in_review`, `ready_to_merge` or `merged` is not launched
 again from the queue. `cleanup` removes its worktree and its state, so you can queue it again. It refuses to remove a
 `running` ticket or a worktree with uncommitted files, and it keeps a local branch that has unpushed commits. A hold
 stays after `cleanup`, so `release` the ticket before you queue it again.
@@ -561,7 +599,7 @@ key](#linear-api-key) and the [webhook](#webhook), settings come only from this 
 | `DISPATCH_HOME` | required | Directory for the queue, tickets, state and logs. Keep it out of git. |
 | `WORKTREE_ROOT` | required | Directory for the ticket worktrees. |
 | `PROMPT_FILE` | required | Prompt template. |
-| `GATES` | required | Command that must pass before a push. The engine puts it in the prompt and does not run it. |
+| `GATES` | required | Command that must pass before a push. The engine puts it in the prompt. It runs it only for a [held ticket](#streams), in the worktree. |
 | `BASE_BRANCH` | `main` | Branch on `origin` that new ticket branches start from. |
 | `BRANCH_PREFIX` | `dispatch` | First part of ticket branch names. |
 | `MAX_JOBS` | `1` | Maximum number of sessions at a time. |
@@ -664,12 +702,15 @@ resumes a session, so it does not try a failed move again then. Without the key,
 ## Files in `DISPATCH_HOME`
 
 - `state/ABC-12.state` has one `key=value` line each for status, reason, attempt, resumes, pid, log, budget, progress,
-  commit, worktree, branch, session, began, exit_code, result, round, conflict, inputs, checked, unparked and marked.
+  commit, worktree, branch, base, held, stream, session, began, exit_code, result, round, conflict, inputs, checked, unparked
+  and marked.
   `state/ABC-12.exit` is an exit code that the loop has not collected yet. `state/ABC-12.held` marks a held ticket.
   `state/ABC-12.round` has the tasks of a fix round or conflict round that has not ended. `state/ABC-12.reviews` has the
   [local reviews](#local-review).
-- `logs/ABC-12-<attempt>.*` has the prompt, stream-json output and stderr of each session.
-- `state/merged-prs.json` is the list of recent merges that the last pass used to check blockers.
+- `logs/ABC-12-<attempt>.*` has the prompt, stream-json output and stderr of each session. `.catch-up` has the merges, the
+  gate and the push that the engine ran for a [held ticket](#streams).
+- `state/merged-prs.json` is the list of recent merges that the last pass used to check blockers, and
+  `state/open-prs.json` that of the open pull requests for the [streams](#streams).
 - `findings.jsonl` is the [log of the review findings](#review-findings), and `local-reviews.jsonl` that of the
   [local reviews](#local-review) of tickets after their `cleanup`.
 - `rules/<category>` is the record of the [ticket for a rule](#rules-against-recurring-findings). Keep these files,
@@ -678,7 +719,8 @@ resumes a session, so it does not try a failed move again then. Without the key,
   because they prevent a second delivery.
 - `push-guard/ABC-12/` has the git hooks and the git config for the ticket's sessions, which each launch restores. It also
   has `pushes` and `refused` for the [caps](#caps), and `self-reviews` and `self-review.lock` for the
-  [self-reviews](#self-reviews). `cleanup` removes all of it.
+  [self-reviews](#self-reviews). `pull-request.md` is the title and description that a [held ticket](#streams) gets.
+  `cleanup` removes all of it.
 - `dispatch.log` has launches, results and errors. Each start logs the checksum of `dispatch.sh`.
 
 ## Tests
@@ -712,9 +754,9 @@ Run it from a clone that is only used for this. That clone is both the engine an
 the skill of the default [mode](#mode) if it is missing. To update the engine, stop the loop, pull and start it again.
 
 There is no list of tickets in the repository. A ticket that changes the same files as an earlier one, which is most
-often `dispatch.sh`, gets a `Blocked by:` line that names it. It then starts once the earlier one is merged, and other
-tickets can run at the same time. The loop reads the queue and the ticket files again in every pass, so a new ticket or
-another order needs no restart.
+often `dispatch.sh`, gets a `Blocked by:` line that names it. It then [builds on the earlier one](#streams) and is pushed
+once that is merged, and other tickets can run at the same time. The loop reads the queue and the ticket files again in
+every pass, so a new ticket or another order needs no restart.
 
 ## Automated review
 

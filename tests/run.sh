@@ -1649,6 +1649,253 @@ test_requeue_gives_all_resumes_again() {
   finish 1 0 ""; dispatch once; eventually started 4
   eq "$(state 1 status) $(state 1 resumes)" "running 1"
 }
+streams() { # <jobs>; for tickets that can overlap: a gate that the engine can run, and a clone of another person
+  config "MAX_JOBS=$1" "GATES='bash \"$T/gate\"'"
+  echo '[ ! -e "$0.down" ] && git rev-parse HEAD >> "$0.runs"' > "$T/gate"
+  git clone -q -b main "$T/origin.git" "$T/author"
+  echo '[]' > "$STUB/prs.json"
+}
+author() { git -C "$T/author" "$@"; }
+prs() { # <jq filter> [arguments]; changes the list of pull requests
+  jq "${@:2}" "$1" "$STUB/prs.json" > "$T/prs.tmp" && mv -f "$T/prs.tmp" "$STUB/prs.json"
+}
+push_pr() { # <number> <branch> <title> <file> <text>; a commit of another person, whose first one opens the pull request
+  author checkout -q "$2" 2> /dev/null || author checkout -q -b "$2" origin/main
+  mkdir -p "$(dirname "$T/author/$4")"
+  echo "$5" > "$T/author/$4"
+  author add -A; author commit -q -m "$3"
+  author push -q origin "$2" "$2:refs/pull/$1/head"
+  prs 'map(select(.number != $n)) + [{number: $n, state: "OPEN", isDraft: true, title: $title, headRefName: $branch, headRefOid: $sha,
+    files: [{path: $file}]}]' --argjson n "$1" --arg branch "$2" --arg title "$3" --arg file "$4" --arg sha "$(author rev-parse HEAD)"
+}
+squash_pr() { # <number>; merges it into main as GitHub does it, and deletes its branch
+  local branch title
+  branch="$(jq -r --argjson n "$1" '.[] | select(.number == $n) | .headRefName' "$STUB/prs.json")"
+  title="$(jq -r --argjson n "$1" '.[] | select(.number == $n) | .title' "$STUB/prs.json")"
+  author fetch -q origin "refs/pull/$1/head"
+  author checkout -q --detach origin/main
+  author merge -q --squash FETCH_HEAD > /dev/null 2>&1 || fail "pull request $1 has a conflict"
+  author commit -q -m "$title (#$1)"
+  author push -q origin HEAD:main ":$branch"
+  author fetch -q origin
+  prs 'map(if .number == $n then .state = "MERGED" | .mergeCommit.oid = $sha else . end)' --argjson n "$1" --arg sha "$(author rev-parse HEAD)"
+  merged "$branch" "$title"
+}
+ticket() { # <number> <line>; queues a ticket with this line
+  queue "$1"
+  echo "$2" >> "$T/d/tickets/ABC-$1.md"
+}
+write() { # <number> <file> <text>; the session of the ticket commits it
+  mkdir -p "$(dirname "$T/wt/abc-$1/$2")"
+  echo "$3" > "$T/wt/abc-$1/$2"
+  git -C "$T/wt/abc-$1" add -A; git -C "$T/wt/abc-$1" commit -q -m "$3"
+}
+tip() { git -C "$T/wt/abc-$1" rev-parse HEAD; }
+contains() { git -C "$T/wt/abc-$1" merge-base --is-ancestor "$2" HEAD || fail "the branch of ABC-$1 does not contain $2"; }
+on_origin() { origin_ref "dispatch/abc-$1-fix-the-thing-$1"; }
+finish_held() { # <number>; its session has done the work, and must not push it
+  printf 'ABC-%s: a title\nThe description of %s.\n' "$1" "$1" > "$T/d/push-guard/ABC-$1/pull-request.md"
+  finish "$1" 0 "DISPATCH_RESULT: ready-to-push $(tip "$1")"
+  dispatch once
+  eq "$(state "$1" status)" ready_to_push
+}
+caught_up() { # <number> <status>; the engine brings the ticket up to date in a job, and the pass after it collects the result
+  dispatch once
+  eventually test -f "$T/d/state/ABC-$1.exit"
+  dispatch once
+  eq "$(state "$1" status), $(state "$1" reason)" "$2"
+}
+test_touches_line_is_compared_with_open_pull_requests() {
+  local head line n=0
+  streams 1
+  push_pr 7 x/api "Change the API" src/api/a.txt one
+  head="$(author rev-parse HEAD)"
+  # The changed file is below a path of the first three. The others only look like it.
+  for line in 'Touches: docs, `./src/api/`.' "2) touches: src" "- **Touches:** src/api/a.txt" \
+    "Touches: src/ap, SRC/api, a.txt" "It touches: src"; do
+    n=$((n + 1)); ticket "$n" "$line"
+    dispatch once; eventually started "$n"
+    finish "$n" 0 "DISPATCH_RESULT: stuck x"; dispatch once
+  done
+  eq "$(for n in 1 2 3 4 5; do state "$n" base; done | paste -s -d , -)" "x/api,x/api,x/api,,"
+  has "$T/d/dispatch.log" "ABC-1: stream x/api: held on top of x/api at $head, because it overlaps PR #7 at src/api"
+  has "$T/d/dispatch.log" "ABC-4: stream ABC-4: builds on main"
+  contains 1 "$head"
+  [ ! -e "$T/wt/abc-4/src" ] || fail "built on a branch that it does not overlap"
+  has "$STUB/calls/ABC-1/stdin" "Its branch builds on x/api, which is not merged yet"
+  ! grep -qF "This ticket is held." "$STUB/calls/ABC-4/stdin" || fail "held a ticket without an overlap"
+}
+test_overlapping_tickets_share_a_stream_and_others_run_next_to_it() {
+  streams 3
+  ticket 1 "Touches: src/a.txt"
+  ticket 2 "Touches: src"
+  ticket 3 "Touches: docs"
+  dispatch once; eventually started 2
+  eq "$(sort "$STUB/order" | paste -s -d , -)" "ABC-1,ABC-3"
+  eq "$(state 2 reason)" "stream ABC-1: waits for ABC-1, which overlaps at src/a.txt and has nothing to build on yet"
+  # Once the first one has a pull request, the changed files count, and it can still be running.
+  write 1 src/a.txt one
+  session_git push -q
+  prs '[{number: 7, state: "OPEN", isDraft: true, title: "x", headRefName: "dispatch/abc-1-fix-the-thing-1", headRefOid: $sha,
+    files: [{path: "src/a.txt"}]}]' --arg sha "$(tip 1)"
+  dispatch once; eventually started 3
+  has "$T/d/dispatch.log" "ABC-2: stream ABC-1: held on top of dispatch/abc-1-fix-the-thing-1 at $(tip 1), because it overlaps PR #7 at src/a.txt"
+  contains 2 "$(tip 1)"
+}
+test_ticket_with_its_own_pull_request_is_not_held() {
+  streams 1
+  push_pr 7 x/api "Change the API" a.txt one
+  push_pr 8 dispatch/abc-1-fix-the-thing-1 "ABC-1: x" a.txt two
+  ticket 1 "Touches: a.txt"
+  dispatch once; eventually started 1
+  eq "$(state 1 base), $(tip 1)" ", $(author rev-parse HEAD)"
+}
+test_ticket_waits_until_one_branch_has_all_that_it_needs() {
+  streams 2
+  push_pr 7 x/a "ABC-12: x" a.txt one
+  push_pr 8 x/b "Other" b.txt one
+  ticket 1 "Touches: b.txt"
+  echo "Blocked by: ABC-12" >> "$T/d/tickets/ABC-1.md"
+  dispatch once
+  eq "$(state 1 status), $(state 1 reason)" ", waits until only one stream is left: stacks on ABC-12,overlaps PR #8 at b.txt"
+  touch "$STUB/gh-down"; dispatch once
+  eq "$(state 1 reason)" "blocked by ABC-12; could not list the open pull requests"
+  rm "${STUB:?}/gh-down"
+  author merge -q x/a; push_pr 8 x/b "Other" b.txt two
+  dispatch once; eventually started 1
+  eq "$(state 1 base)" x/b
+}
+test_held_ticket_is_refreshed_and_then_released_without_a_session() {
+  local merge
+  streams 1
+  printf 'first\nlast\n' > "$T/author/a.txt"
+  author checkout -q main; author add -A; author commit -q -m "add a.txt"; author push -q origin main; author fetch -q
+  push_pr 7 x/abc-12-y "ABC-12: x" a.txt "$(printf 'changed by 12\nlast')"
+  ticket 1 "Blocked by: ABC-12"
+  dispatch once; eventually started 1
+  has "$T/d/dispatch.log" "ABC-1: stream x/abc-12-y: held on top of x/abc-12-y at $(author rev-parse HEAD), because it stacks on ABC-12"
+  # The work goes on, with a change of the same line. Only the push waits.
+  write 1 a.txt "$(printf 'changed by 1\nlast')"
+  refused origin origin "$(git -C "$T/wt/abc-1" branch --show-current)"
+  has "$T/err" "the ticket is held until x/abc-12-y is merged. End with DISPATCH_RESULT: ready-to-push"
+  finish_held 1
+  eq "$(state 1 reason)" "held until x/abc-12-y is merged"
+  has "$T/d/dispatch.log" "ready to push: dispatch/abc-1-fix-the-thing-1 at $(tip 1), on top of x/abc-12-y at $(author rev-parse HEAD), and the gate passed, as the session reports"
+  has <(dispatch status) "ABC-1 ready_to_push"
+  dispatch once
+  eq "$(state 1 attempt) $([ -e "$T/gate.runs" ] && echo gate)" "1 " # nothing has changed below it
+
+  push_pr 7 x/abc-12-y "ABC-12: x" b.txt more
+  caught_up 1 "ready_to_push, held until x/abc-12-y is merged"
+  contains 1 "$(author rev-parse HEAD)"
+  eq "$(cat "$T/gate.runs")" "$(tip 1)"
+  [ -z "$(on_origin 1)" ] || fail "pushed a held branch"
+
+  author checkout -q --detach origin/main
+  echo other > "$T/author/c.txt"; author add -A; author commit -q -m other; author push -q origin HEAD:main; author fetch -q
+  squash_pr 7
+  merge="$(author rev-parse HEAD)"
+  caught_up 1 "done, "
+  contains 1 "$merge"
+  eq "$(on_origin 1) $(tail -n 1 "$T/gate.runs")" "$(tip 1) $(tip 1)"
+  eq "$(cat "$T/wt/abc-1/a.txt" "$T/wt/abc-1/b.txt" "$T/wt/abc-1/c.txt" | paste -s -d , -)" "changed by 1,last,more,other"
+  eq "$(cat "$STUB/created")" "dispatch/abc-1-fix-the-thing-1: ABC-1: a title
+The description of 1."
+  eq "$(jq -c '.[-1] | [.number, .isDraft]' "$STUB/prs.json") $(state 1 result)" "[21,true] ready 21 $(tip 1)"
+  has "$T/d/dispatch.log" "ABC-1: stream x/abc-12-y: released, because x/abc-12-y is merged"
+  started 1 || fail "started a session, although nothing failed"
+}
+test_stream_releases_its_queue_in_order() {
+  streams 1
+  push_pr 7 x/abc-12-y "ABC-12: x" a.txt one
+  ticket 1 "Blocked by: ABC-12"
+  ticket 2 "Blocked by: ABC-1"
+  dispatch once; eventually started 1
+  eq "$(state 2 reason)" ""
+  write 1 b.txt one; finish_held 1
+  eventually started 2
+  has "$T/d/dispatch.log" "ABC-2: stream x/abc-12-y: held on top of dispatch/abc-1-fix-the-thing-1 at $(tip 1), because it stacks on ABC-1"
+  contains 2 "$(tip 1)"
+  write 2 b.txt two; finish_held 2
+  dispatch once
+  eq "$(state 1 status) $(state 2 status)" "ready_to_push ready_to_push"
+
+  squash_pr 7
+  caught_up 1 "done, "
+  # That pass has also begun to refresh the second one.
+  caught_up 2 "ready_to_push, held until dispatch/abc-1-fix-the-thing-1 is merged"
+  contains 2 "$(tip 1)"
+  eq "$(on_origin 1) $(on_origin 2)" "$(tip 1) "
+  squash_pr 21
+  caught_up 2 "done, "
+  eq "$(on_origin 2) $(cat "$T/wt/abc-2/b.txt")" "$(tip 2) two"
+  eq "$(grep -o '^dispatch/abc-.' "$STUB/created" | paste -s -d , -)" "dispatch/abc-1,dispatch/abc-2"
+  started 2 || fail "started a session, although nothing failed"
+}
+held_and_ready() { # ABC-1 is ready to push on top of pull request 7, which has a.txt
+  streams 1
+  push_pr 7 x/abc-12-y "ABC-12: x" a.txt one
+  ticket 1 "Blocked by: ABC-12"
+  dispatch once; eventually started 1
+  write 1 b.txt one; finish_held 1
+}
+test_gate_that_fails_at_the_release_starts_a_session_before_the_push() {
+  local session
+  held_and_ready
+  session="$(state 1 session)"
+  touch "$T/gate.down"
+  squash_pr 7
+  dispatch once; eventually started 2
+  eq "$(state 1 status) $(state 1 session) $(on_origin 1)" "running $session "
+  eq "$(sed -n 2p "$STUB/calls/ABC-1/args")" --resume
+  has "$STUB/calls/ABC-1/stdin" "Read the end of that file first."
+  has "$STUB/calls/ABC-1/stdin" "The ticket is not held any more."
+  ! grep -qF "This ticket is held." "$STUB/calls/ABC-1/stdin" || fail "told a released ticket that it is held"
+  eq "$(tail -n 1 "$T/d/logs/ABC-1-2.catch-up")" "+ bash -c bash \"$T/gate\""
+  write 1 b.txt fixed
+  session_git push -q || fail "refused the push of a released ticket"
+  finish 1 0 "DISPATCH_RESULT: ready 7 $(tip 1)"; dispatch once
+  eq "$(state 1 status) $(state 1 base)" "done "
+}
+test_conflict_at_a_refresh_starts_a_session_that_is_still_held() {
+  held_and_ready
+  push_pr 7 x/abc-12-y "ABC-12: x" b.txt other
+  dispatch once; eventually started 2
+  has "$STUB/calls/ABC-1/stdin" "This ticket is held."
+  has "$T/d/logs/ABC-1-2.catch-up" "CONFLICT"
+  refused origin origin "$(git -C "$T/wt/abc-1" branch --show-current)"
+  # It must have merged what is new, and it cannot be ready before it is released.
+  git -C "$T/wt/abc-1" merge --abort
+  finish 1 0 "DISPATCH_RESULT: ready-to-push $(tip 1)"; dispatch once; eventually started 3
+  has "$T/d/dispatch.log" "ABC-1: will resume: exit code 0 without a valid DISPATCH_RESULT"
+  finish 1 0 "DISPATCH_RESULT: ready 7 $(tip 1)"; dispatch once; eventually started 4
+  write 1 b.txt both # which ends the merge
+  finish_held 1
+}
+test_unfinished_ticket_is_released_into_its_session() {
+  streams 1
+  push_pr 7 x/abc-12-y "ABC-12: x" a.txt one
+  ticket 1 "Blocked by: ABC-12"
+  dispatch once; eventually started 1
+  write 1 b.txt one
+  squash_pr 7
+  finish 1 1 ""; dispatch once; eventually started 2
+  contains 1 "$(author rev-parse HEAD)"
+  [ ! -e "$T/gate.runs" ] && [ -z "$(on_origin 1)" ] || fail "pushed work that is not finished"
+  has "$STUB/calls/ABC-1/stdin" "The ticket is not held any more."
+}
+test_base_that_is_closed_makes_the_ticket_stuck() {
+  held_and_ready
+  touch "$STUB/gh-down"; dispatch once
+  eq "$(state 1 status)" ready_to_push
+  rm "${STUB:?}/gh-down"
+  prs '.[0].state = "CLOSED"'; dispatch once
+  eq "$(state 1 status), $(state 1 reason)" "stuck, x/abc-12-y, which its branch builds on, was closed without a merge"
+  prs '.[0].state = "OPEN"'; echo 1 >> "$T/d/queue.txt"; dispatch once; eventually started 2
+  dispatch hold 1; finish_held 1
+  dispatch cleanup 1 > /dev/null
+  eq "$(branches)" dispatch/abc-1-fix-the-thing-1 # its commits are nowhere else
+}
 host_tracks_main() { # a host config with which a plain push of a branch cut from origin/main goes to main
   git config --global branch.autoSetupMerge true
   git config --global push.default upstream
@@ -3614,8 +3861,9 @@ test_loop_of_an_interrupted_suite_is_stopped() {
   local suite signal pid
   suite="$(suite_with 'test_copy() {
     local loop
-    start_loop; eventually test -s "$T/d/dispatch.pid"; touch "$STARTED"
-    sleep 2
+    start_loop; eventually test -s "$T/d/dispatch.pid"
+    # One process for both, because bash loses a signal that arrives while it starts the next one.
+    sh -c "touch \"\$STARTED\"; exec sleep 2"
   }
   test_copy_2() { touch "$STARTED.next"; }')"
   # The signal goes to the whole process group, as from Ctrl-C, or only to the process that runs the tests.

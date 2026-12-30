@@ -11,14 +11,15 @@ flowchart TD
 
   linear["Linear ticket is ready<br/>planned SCA-295"]:::planned
   queued["queued<br/>waits for a free slot, its blockers and the end of a hold"]
-  footprint{"Footprint and streams<br/>planned SCA-305"}:::planned
+  footprint{"Footprint and streams<br/>does it stack on or overlap work that is not merged?"}:::step
   running["running<br/>claude -p session: work, local gate, push, pull request"]
   waiting["waiting<br/>resumes when a slot is free and it is not blocked or held"]
   stuck["stuck<br/>runs NOTIFY_CMD"]
   parked["parked<br/>a rule blocks it until an input changes, runs NOTIFY_CMD"]
   done["done<br/>session reported a ready pull request"]
   removed["removed<br/>worktree and state are gone"]
-  ready_to_push["Ready to push, local branch only<br/>planned SCA-305"]:::planned
+  ready_to_push["ready_to_push<br/>finished on a local branch, waits for the merge of its base"]
+  catch_up{"Catch-up without a session<br/>merge, gate, and after the merge of the base also the push"}:::step
   in_review["in_review<br/>pull request, CI and review, checked in every pass"]
   findings_gate{"Findings gate<br/>are all findings that block addressed?"}:::step
   fix_round["Batched fix round<br/>one session for all open findings, one push or only answers"]:::step
@@ -31,6 +32,10 @@ flowchart TD
   runner_costs["Self-hosted runner costs<br/>planned SCA-310"]:::planned
 
   queued -->|launch| running
+  queued -->|first launch| footprint
+  footprint -->|no overlap, a stream of its own next to the others| running
+  footprint -->|overlap or stack, held on top of the open branch| running
+  footprint -->|nothing to build on yet, or more than one stream| queued
   queued -->|pull request already merged| merged
   queued -->|cannot start| stuck
   queued -->|cleanup| removed
@@ -39,12 +44,21 @@ flowchart TD
   running -->|the same, and there is a merge conflict| conflict_round
   running -->|the same at a head that has had its rounds| parked
   running -->|no result, or the watchdog stopped it, and resumes are left| waiting
+  running -->|DISPATCH_RESULT: ready-to-push, base not merged| ready_to_push
   running -->|DISPATCH_RESULT: stuck, or MAX_RESUMES used| stuck
   running -->|DISPATCH_RESULT: parked, or stuck with the name of a rule| parked
   running -->|git push| local_review
   local_review -->|none, the push goes on| running
   local_review -->|DEFECT, the push is refused| running
   local_review -->|DEFECT in the second commit in a row| parked
+  ready_to_push -->|base changed or merged| running
+  running -->|the job of a held ticket whose base changed or merged| catch_up
+  catch_up -->|base changed, gate passed| ready_to_push
+  catch_up -->|base merged, gate passed, pushed a draft pull request| done
+  catch_up -->|a step failed, start the session| running
+  ready_to_push -->|its own pull request is merged| merged
+  ready_to_push -->|base closed without a merge, or cannot start| stuck
+  ready_to_push -->|cleanup| removed
   waiting -->|resume| running
   waiting -->|merge detected| merged
   waiting -->|cannot start| stuck
@@ -59,13 +73,6 @@ flowchart TD
   done -->|cleanup| removed
 
   linear -.->|planned SCA-295: auto-pull| queued
-  queued -.->|planned SCA-305: compare footprints| footprint
-  footprint -.->|planned SCA-305: no overlap, parallel stream| running
-  footprint -.->|planned SCA-305: overlap, held serial on top of the open branch| running
-  running -.->|planned SCA-305: gate passed, base not merged| ready_to_push
-  ready_to_push -.->|planned SCA-305: base changed, merge it and rerun the gate| ready_to_push
-  ready_to_push -.->|planned SCA-305: base merged, gate passes, push| in_review
-  ready_to_push -.->|planned SCA-305: base merged, gate fails| running
   done -->|check the pull request at its head| in_review
   done -->|merged under an older engine| merged
   in_review -->|ready check with the findings gate passed, not a draft| ready_to_merge
@@ -130,13 +137,18 @@ flowchart TD
 - **Merged.** Only `cleanup` removes a merged ticket for now. Automatic cleanup is planned.
 - **Hold and blockers.** Neither is a status, and a `Blocked by:` line in the ticket does not park it. They only stop
   the engine from starting or resuming a ticket, until `release` or until each blocker has a pull request that is
-  merged into `BASE_BRANCH`, or its Linear issue is Done or Canceled. A blocker that is only `done`, `in_review` or
-  `ready_to_merge` still blocks. A running session continues.
-- **Local gate.** The engine puts `GATES` in the prompt, and the session runs it. The engine does not check it.
+  merged into `BASE_BRANCH`, or its Linear issue is Done or Canceled. A running session continues.
+- **Footprint and streams.** A blocker with an open pull request or a `ready_to_push` branch does not stop the first
+  start. The ticket then builds on that branch, and only its push waits. The same applies if its `Touches:` line overlaps
+  other work. [Streams](../README.md#streams) has the rules.
+- **Catch-up.** The job of a held ticket first merges what is new without a session. It starts the session if the merge,
+  the gate or the push fails, or if the session had not finished the ticket before.
+- **Local gate.** The engine puts `GATES` in the prompt, and the session runs it. The engine does not check it, but it
+  runs the command itself in a catch-up.
 - **Self-review.** A session can start `self-review.sh` before a push. It refuses more reviews than
   [the limit](../README.md#self-reviews) allows.
 - **Push.** The session pushes the ticket branch to the branch of the same name on `origin`. A git hook refuses a
-  push to the base branch or the default branch, and every push after `CI_CAP`.
+  push to the base branch or the default branch, every push of a held ticket, and every push after `CI_CAP`.
 - **Local review.** If the project sets `LOCAL_REVIEW`, the same hook runs the review of the CI on the pushed commit, and
   refuses the push if it finds a DEFECT. The status stays `running`. After the second reviewed commit in a row with a DEFECT,
   the engine parks the ticket when its session ends. [Local review](../README.md#local-review) has the rules.

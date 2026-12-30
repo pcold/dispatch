@@ -41,6 +41,24 @@ if [ ! -x "$guard/hooks/pre-push" ] ||
   [ "$(git rev-parse --git-path hooks)" != "$guard/hooks" ]; then
   not_started "the push guard is not active. See dispatch.log, and check that git is 2.31 or later."
 fi
+if [ -n "${DISPATCH_CATCH_UP:-}" ]; then
+  # shellcheck disable=SC2086
+  if result="$("$(dirname "$0")/catch-up.sh" $DISPATCH_CATCH_UP 2> "$base.catch-up" 9>&-)"; then
+    jq -cn --arg result "DISPATCH_RESULT: $result" '{type: "result", result: $result}' > "$base.jsonl"
+    finish 0
+  fi
+  cat >> "$base.prompt.md" << END
+
+Before this session, the engine brought the branch up to date with what it builds on. It stopped at the last step in
+$base.catch-up. Read the end of that file first. The worktree can have an unfinished merge. Resolve it and
+commit it, but never rebase. Then do what is left of the ticket.
+END
+  [ -n "${DISPATCH_HELD:-}" ] || cat >> "$base.prompt.md" << END
+The ticket is not held any more. If "git merge origin/$DISPATCH_BASE_BRANCH" is not among the steps, run it too, before the
+gate and the push. If $DISPATCH_PUSH_GUARD/pull-request.md exists, its first line is the title of
+the pull request, and the rest is the description.
+END
+fi
 # Claude runs a slash command only from the first line. In the file, so that the log shows what the session got.
 if [ -n "$mode" ]; then
   if ! { printf '%s\n' "$mode" && cat "$base.prompt.md"; } > "$base.prompt.tmp" ||
