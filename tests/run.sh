@@ -824,6 +824,33 @@ test_max_turns() {
   dispatch once; eventually started 2
   eq "$(grep -A 1 -xF -e --max-turns "$STUB/calls/ABC-2/args" | tr '\n' ' ')" "--max-turns 42 "
 }
+test_auto_compact_window() {
+  local value
+  # Values of the machine, in the environment and in the settings of the user. None of them may count.
+  export AUTO_COMPACT_WINDOW=300000 CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000 CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=50 DISABLE_AUTO_COMPACT=1
+  mkdir -p "$HOME/.claude"
+  echo '{"autoCompactEnabled": false, "env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "250000",
+    "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "60", "DISABLE_AUTO_COMPACT": "1"}}' > "$HOME/.claude/settings.json"
+  queue 1
+  dispatch once; eventually started 1
+  eq "$(cat "$STUB/calls/ABC-1/auto-compact")" "window=200000 percent= disabled= enabled=true"
+  has "$T/d/dispatch.log" "$(state 1 session), auto-compact window 200000"
+  finish 1
+  for value in "''" 200k 0200000 -200000 99999 1000001 99999999999999999999; do
+    config "AUTO_COMPACT_WINDOW=$value"
+    ! dispatch status 2> "$T/err" || fail "accepted AUTO_COMPACT_WINDOW=$value"
+    has "$T/err" "config: AUTO_COMPACT_WINDOW must be a number of tokens from 100000 to 1000000"
+  done
+  for value in "unset AUTO_COMPACT_WINDOW" AUTO_COMPACT_WINDOW=100000 AUTO_COMPACT_WINDOW=1000000; do
+    config "$value"
+    dispatch status > /dev/null || fail "refused $value"
+  done
+  config AUTO_COMPACT_WINDOW=150000
+  queue 2
+  dispatch once; eventually started 2
+  eq "$(cat "$STUB/calls/ABC-2/auto-compact")" "window=150000 percent= disabled= enabled=true"
+  has "$T/d/dispatch.log" "$(state 2 session), auto-compact window 150000"
+}
 second_dispatcher() { # starts its own ABC-1 and prints the pid of that job
   sed -e "s|$T/d\"|$T/d2\"|" -e "s|$T/wt|$T/wt2|" "$T/config.sh" > "$T/config2.sh"
   echo BRANCH_PREFIX=other >> "$T/config2.sh"
@@ -1810,10 +1837,10 @@ test_loop_of_an_older_engine_does_not_start_a_session() {
   ! "$BASH" "$ROOT/job.sh" ABC-1 "$T/repo" "$T/log" "$T/exit" opus x --session-id x || fail "job.sh succeeded"
   eq "$(cat "$T/exit")" 98
   has "$T/log.stderr" "Restart the dispatcher"
-  # This one has the push guard, but does not pass a mode.
+  # This one has the push guard, but does not pass an auto-compact window.
   rm "$T/exit"
-  ! DISPATCH_PUSH_GUARD="$T" "$BASH" "$ROOT/job.sh" ABC-1 "$T/repo" "$T/log" "$T/exit" opus x --session-id x "" ||
-    fail "job.sh succeeded without a mode"
+  ! DISPATCH_PUSH_GUARD="$T" "$BASH" "$ROOT/job.sh" ABC-1 "$T/repo" "$T/log" "$T/exit" opus x --session-id x "" "" ||
+    fail "job.sh succeeded without an auto-compact window"
   eq "$(cat "$T/exit")" 98
   has "$T/log.stderr" "Restart the dispatcher"
 }
