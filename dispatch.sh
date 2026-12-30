@@ -165,6 +165,7 @@ waiting stuck
 waiting removed
 stuck running
 stuck waiting
+stuck parked
 stuck merged
 stuck removed
 parked waiting
@@ -191,7 +192,7 @@ merged removed
 #   check: the result of ready_check, is_unreviewed or FINDINGS_GATE
 #   merge: mergeStateStatus/mergeable of GitHub, and "/again" after a conflict that is still there after its round, or
 #     "/capped" if a cap allows no conflict round
-#   action: see check_pr
+#   action: see check_pr and check_branch
 #   reason: the rest of the line
 PR_ACTIONS="
 done,in_review,ready_to_merge merged * * merge PR #<pr> is merged
@@ -208,7 +209,7 @@ done,in_review,ready_to_merge draft,ready * */CONFLICTING/capped park PR #<pr> h
 done,in_review,ready_to_merge draft,ready blocked * round unaddressed review findings: <detail>
 done,in_review,ready_to_merge draft,ready still-blocked * park the review verdict is BLOCK after a fix round at this head: <detail>
 done,in_review,ready_to_merge draft,ready capped * park no fix round is left under <detail>
-done,in_review,ready_to_merge draft,ready * */CONFLICTING/again draft PR #<pr> still has merge conflicts after a conflict round at this head
+done,in_review,ready_to_merge draft,ready * */CONFLICTING/again park-conflict PR #<pr> still has merge conflicts after a conflict round at this head
 done,in_review,ready_to_merge draft,ready no-checks * draft no check has run at the head
 done,in_review,ready_to_merge draft,ready unaddressed * round unaddressed review findings: <detail>
 done,in_review,ready_to_merge draft,ready still-unaddressed * draft review findings are still open after a fix round at this head: <detail>
@@ -230,6 +231,10 @@ resume-queued branch-open * * draft a resume is queued: <detail>
 retry-queued branch-open * * draft a retry is queued
 session-starting branch-open * * draft a session is about to start
 parking branch-open * * draft the ticket is about to be parked: <detail>
+stuck,parked branch-open * */CONFLICTING conflict PR #<pr> has merge conflicts
+stuck branch-open * */CONFLICTING/again park-conflict PR #<pr> still has merge conflicts after a conflict round at this head
+parked branch-open * */CONFLICTING/again tell PR #<pr> still has merge conflicts after a conflict round at this head
+parked branch-open * */CONFLICTING/capped tell PR #<pr> has merge conflicts, and no round is left under <detail>
 done,in_review,ready_to_merge,stuck,parked branch-open * * leave
 done,in_review,ready_to_merge,waiting,stuck,parked,session-starting branch-none,branch-unknown * * leave
 "
@@ -277,6 +282,7 @@ park() { # <ticket> <rule> [detail]; fails if the event is not saved, so that th
   sset "$1" unparked ""
   sset "$1" inputs "$(park_inputs "$1" "$2")" # if GitHub does not answer, the next pass records them
   sset "$1" reason "$2"
+  sset "$1" note "$note"
   set_status "$1" parked
   log "$1: parked: $note"
   notify parked "$1" "$note"
@@ -295,7 +301,7 @@ mark_stuck() { # <ticket> <reason>
   notify stuck "$1" "$2"
 }
 rule_block() { # <result>; prints the reason to park the ticket, or nothing if no rule blocks it
-  local result ticket rule='review-cap|size-limit|nit-hold|awaiting-human|blocked-by:[[:space:]]*([a-z0-9]+-[0-9]+)'
+  local result ticket rule='review-cap|size-limit|nit-hold|awaiting-human|merge-conflict|blocked-by:[[:space:]]*([a-z0-9]+-[0-9]+)'
   result="$(printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
   # A reason must end as a word does, so that "size-limit.txt" is not one.
   rule="^(parked|stuck)[[:space:]:.]+($rule)[.]?([[:space:],;:]|\$)"
@@ -600,27 +606,62 @@ draft_before() { # <ticket> <resume-queued|retry-queued|parking> [detail]; if a 
   pr_action "$1" "$2" branch-open - - "" "" "${3:-}"
   [ "$action" != draft ] || draft_branch_prs "$1" "$(sget "$1" branch)" "$reason"
 }
-branch_pr() { # <branch>; prints "open", "merged <pr> <sha>" or "none", or nothing if GitHub does not answer
+branch_pr() { # <branch>; prints "open <pr> <sha> <merge state>", "merged <pr> <sha>" or "none", or nothing if GitHub does not answer
   # GitHub compares only the name, and anyone can open a pull request from a fork that has a branch of the same name.
-  gh pr list -R "$GH_REPO" --head "$1" --state all --json number,state,headRefOid,isCrossRepository \
+  gh pr list -R "$GH_REPO" --head "$1" --state all --json number,state,headRefOid,isCrossRepository,mergeStateStatus,mergeable \
     < /dev/null 2>> "$DISPATCH_HOME/dispatch.log" |
-    jq -r 'map(select(.isCrossRepository != true)) | if any(.[]; .state == "OPEN") then "open"
-      else ([.[] | select(.state == "MERGED") | "merged \(.number) \(.headRefOid)"][0] // "none") end'
+    jq -r 'map(select(.isCrossRepository != true)) |
+      [.[] | select(.state == "OPEN") | "open \(.number) \(.headRefOid) \(.mergeStateStatus)/\(.mergeable)"][0] //
+      [.[] | select(.state == "MERGED") | "merged \(.number) \(.headRefOid)"][0] // "none"'
+}
+tell_conflict() { # <ticket> <pr> <sha> <reason>; says on the pull request, once for each head and park, why no session settles the conflict
+  local note told
+  told="$3 $(sget "$1" attempt)"
+  [ "$(sget "$1" told)" != "$told" ] || return 0
+  note="$(sget "$1" note)"
+  note="${note:-$(sget "$1" reason)}" # an older engine saved no note
+  note="The ticket is parked: ${note%.}."
+  [[ "$note" = *"$4"* ]] || note="$4. $note"
+  if gh pr comment "$2" -R "$GH_REPO" --body "🤖 dispatch: $note A comment of a person lets it run again." \
+    < /dev/null > /dev/null 2>> "$DISPATCH_HOME/dispatch.log"; then
+    sset "$1" told "$told"
+    log "$1: told PR #$2 why its conflict is not settled"
+  else log "$1: could not comment on PR #$2; will retry"; fi
 }
 check_branch() { # <ticket>; looks by the branch for a merge, or for an open pull request that must be a draft
-  local branch found pr sha action reason
-  branch="$(sget "$1" branch)"
+  local branch found pr sha action reason info status merge="-" check="-" detail=""
+  branch="$(sget "$1" branch)" status="$(sget "$1" status)"
   # For a merge that it found before a launch, an older engine saved the branch only in this reason.
   if [ -z "$branch" ] && [[ "$(sget "$1" reason)" =~ ^the\ pull\ request\ for\ ([^ ]+)\ is\ merged$ ]]; then
     branch="${BASH_REMATCH[1]}"
     sset "$1" branch "$branch" # the reason can change before the merge is recorded
   fi
   [ -n "$branch" ] || return 0
-  read -r found pr sha <<< "$(branch_pr "$branch")"
-  pr_action "$1" "$(sget "$1" status)" "branch-${found:-unknown}" - - "$pr" "$sha" ""
+  read -r found pr sha merge <<< "$(branch_pr "$branch")"
+  case "$status $merge" in "stuck "*/CONFLICTING | "parked "*/CONFLICTING)
+    info="$(pr_info "$pr")" || return 0
+    had_round "$1" "$sha"
+    ;;
+  esac
+  pr_action "$1" "$status" "branch-${found:-unknown}" "$check" "${merge:--}" "$pr" "$sha" "$detail"
   case "$action" in
     merge) mark_merged "$1" "$pr" "$sha" "$reason" ;;
     draft) draft_branch_prs "$1" "$branch" "$reason" ;; # again, if it failed or a person changed it
+    conflict)
+      if [ "$status" = parked ]; then
+        # A new input comes first, because the next park would record it as an old one.
+        check_inputs "$1"
+        [ "$(sget "$1" status)" = parked ] || return 0
+      fi
+      sset "$1" unparked "This ticket was $status: $(sget "$1" reason). Since then its pull request has merge conflicts. \
+Settle them first. If the ticket still cannot go on after that, end with the same result as before."
+      start_round "$1" conflict "$sha" "$info" "$reason"
+      ;;
+    park-conflict)
+      # A session that only crashed did not judge the conflict. A restart of the loop tries it again.
+      [[ "$(sget "$1" result)" != "stuck "* ]] || park "$1" merge-conflict "$reason: $(sget "$1" reason)"
+      ;;
+    tell) tell_conflict "$1" "$pr" "$sha" "$reason" ;;
   esac
 }
 pr_info() { # <pr>; one query, so that the head, its checks, the threads and the comments belong together
@@ -728,6 +769,9 @@ merge_task() { # the first item of a conflict round
   - Run "git fetch origin" and "git merge origin/$BASE_BRANCH". Never rebase, and never force-push.
   - Resolve each conflict only with what $BASE_BRANCH and the branch already have, if that is enough. Commit the merge
     without any other change. Fixes for findings and failed checks go into commits of their own after it.
+  - If only a person can say how to resolve a conflict, run "git merge --abort", do not push, and end with
+    "DISPATCH_RESULT: parked merge-conflict: <reason>". The engine posts the reason on the pull request. So name the files
+    and the decision in it, and nothing private.
   - Then run this, and push once when it passes: $GATES
   - Wait for the checks at the new head. Ask for a new review only if the last verdict was not carried to that head.
 END
@@ -751,7 +795,9 @@ cap_reached() { # <ticket> <round|conflict>; prints the cap that leaves no other
   pushes="$(grep -c . "$DISPATCH_HOME/push-guard/$1/pushes" 2> /dev/null)"
   if [ "${pushes:-0}" -ge "$CI_CAP" ]; then echo "CI_CAP=$CI_CAP"
   # Only a finding that blocks starts a fix round, so a NIT never counts.
-  elif [ "$2" = round ] && [ "${n:-0}" -ge "$REVIEW_CAP" ]; then echo "REVIEW_CAP=$REVIEW_CAP"; fi
+  elif [ "$2" = round ] && [ "${n:-0}" -ge "$REVIEW_CAP" ]; then echo "REVIEW_CAP=$REVIEW_CAP"
+  # A limit of the session or of the local review.
+  elif [ "$(sget "$1" status) $(sget "$1" reason)" = "parked review-cap" ]; then echo review-cap; fi
 }
 ready_check() { # <pr info> <sha>; prints a value of the check column of PR_ACTIONS, and its <detail>
   printf '%s' "$1" | jq -r --arg sha "$2" --arg reviews "$REVIEW_CHECKS" '
@@ -878,7 +924,7 @@ check_pr() { # <ticket>; its session reported a ready pull request
       return 0
       ;;
     draft | round | conflict) [ "$found" = draft ] || set_draft "$t" draft "$pr" "$head" "$reason" ;; # if this fails, the next pass tries again
-    park) [ "$found" = draft ] || set_draft "$t" draft "$pr" "$head" "$reason" || action=draft ;; # the next pass parks it
+    park | park-conflict) [ "$found" = draft ] || set_draft "$t" draft "$pr" "$head" "$reason" || action=draft ;; # the next pass parks it
     ready)
       # The next pass reads the pull request again, so a push during the change cannot count as ready.
       # A draft can stay BLOCKED until it is marked ready, so its merge state cannot be a condition in the table.
@@ -892,6 +938,7 @@ check_pr() { # <ticket>; its session reported a ready pull request
   case "$action" in
     round | conflict) start_round "$t" "$action" "$sha" "$info" "$reason" ;;
     park) park "$t" review-cap "$reason" || because "$t" "$reason" ;;
+    park-conflict) park "$t" merge-conflict "$reason" || because "$t" "$reason" ;;
     *) because "$t" "$reason" ;;
   esac
 }
@@ -1259,7 +1306,7 @@ prepare_worktree() { # <ticket>; 0 ready, 1 finished without a session, 2 tempor
     branch="$BRANCH_PREFIX/$key-${slug:-ticket}"
   fi
 
-  read -r found pr sha <<< "$(branch_pr "$branch")"
+  read -r found pr sha _ <<< "$(branch_pr "$branch")"
   pr_action "$t" session-starting "branch-${found:-unknown}" - - "$pr" "$sha" ""
   case "$action" in
     merge) mark_merged "$t" "$pr" "$sha" "$reason" || return 2; return 1 ;;
@@ -1391,6 +1438,7 @@ Use parked if a rule stops you and another attempt would fail the same way. <rul
 - size-limit: the change is larger than the project allows
 - nit-hold: only minor review findings are left, and the project does not let you go on
 - awaiting-human: a person must decide or do something first
+- merge-conflict: <reason>: a person must say how to resolve a merge conflict; the engine posts the reason on the pull request
 - blocked-by:<ticket>: another ticket must be finished first
 Use stuck for every other problem.
 END
@@ -1454,6 +1502,7 @@ finish_job() { # <ticket> [why the engine stopped it]
   sset "$t" exit_code "${code:-unknown}"
   sset "$t" result "$result"
   block="$(rule_block "$result")"
+  [ "$block" != merge-conflict ] || [[ "$result" != *:* ]] || { detail="${result#*:}"; detail="${detail# }"; }
   # After a push over CI_CAP, another session could not push either.
   if [ -e "$DISPATCH_HOME/push-guard/$t/refused" ] && [ "${block:-review-cap}" = review-cap ]; then
     capped=review-cap detail="a push was refused because of CI_CAP=$CI_CAP"

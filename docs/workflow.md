@@ -51,9 +51,12 @@ flowchart TD
   waiting -->|cleanup| removed
   stuck -->|queued again| running
   stuck -->|restart of run, unless held| waiting
+  stuck -->|merge conflicts, first time at this head| conflict_round
+  stuck -->|the session of a conflict round reported stuck, and the conflict is still there| parked
   stuck -->|merge detected| merged
   stuck -->|cleanup| removed
   parked -->|an input changed| waiting
+  parked -->|merge conflicts, first time at this head, unless it is parked as review-cap| conflict_round
   parked -->|merge detected| merged
   parked -->|cleanup| removed
   done -->|cleanup| removed
@@ -87,6 +90,7 @@ flowchart TD
   in_review -->|merge conflicts, first time at this head, becomes a draft| conflict_round
   conflict_round -->|resumes the session| waiting
   conflict_round -->|one push, new CI run| in_review
+  in_review -->|merge conflicts at a head that has had its conflict round, becomes a draft| parked
   in_review -->|needs a round that REVIEW_CAP or CI_CAP does not allow, becomes a draft| parked
   ready_to_merge -->|merge detected| merged
   merged -->|cleanup| removed
@@ -102,15 +106,15 @@ flowchart TD
 - **Watchdog.** It stops a session that has run for `JOB_BUDGET` seconds, whose output has not grown for
   `STALL_TIMEOUT` seconds, or whose branch has had no new commit for `PROGRESS_TIMEOUT` seconds. If the session has
   not reported a result, the ticket then resumes, up to `MAX_RESUMES` times, and after that it is `stuck`.
-- **Park.** A `parked` ticket has one of these reasons: `review-cap`, `size-limit`, `nit-hold`, `awaiting-human` or
-  `blocked-by:<ticket>`. The engine reads it from the session's result before it considers a resume, except that the
-  limit of the local review counts whatever the result says. The review verdict `BLOCK` at a head that has had its
-  rounds also parks the ticket, as `review-cap`. So does a round or a push that `REVIEW_CAP` or `CI_CAP` does not allow,
-  unless the session gives another reason. The engine then reports the reason once and records the ticket's
-  inputs: the base of its pull request, whether the blocker is finished, and the last decisions of a person. These are a
-  change of a label, a comment, a mark as ready, an approval and the resolved review threads. It compares them later, for
-  one parked ticket in each pass, and the ticket becomes `waiting` when one is new.
-  [Parked tickets](../README.md#parked-tickets) says what counts. The queue and a restart of `run` leave the ticket alone.
+- **Park.** A `parked` ticket has one of these reasons: `review-cap`, `size-limit`, `nit-hold`, `awaiting-human`,
+  `merge-conflict` or `blocked-by:<ticket>`. The engine reads it from the session's result before it considers a
+  resume, except that the limit of the local review counts whatever the result says. The review verdict `BLOCK` at a
+  head that has had its rounds also parks the ticket, as `review-cap`. So does a round or a push that `REVIEW_CAP` or
+  `CI_CAP` does not allow, unless the session gives another reason. The engine then reports the reason once and records
+  the ticket's inputs: the base of its pull request, whether the blocker is finished, and the last decisions of a
+  person. These are a change of a label, a comment, a mark as ready, an approval and the resolved review threads. It
+  compares them later, for one parked ticket in each pass, and the ticket becomes `waiting` when one is new. [Parked
+  tickets](../README.md#parked-tickets) says what counts. The queue and a restart of `run` leave the ticket alone.
   `cleanup` and a merge of its pull request also end the status.
 - **Ready check.** In every pass the engine checks the pull request that the session reported, at the reported head
   SHA. The table in [Ready check](../README.md#ready-check) shows what it then does to the pull request, also before it
@@ -128,8 +132,9 @@ flowchart TD
   the rules.
 - **Ticket for a rule.** It is a new ticket, and the one with the finding goes on as before.
   [Rules against recurring findings](../README.md#rules-against-recurring-findings) says when the engine files it.
-- **Conflict round.** It takes the same way as a fix round. [Conflict rounds](../README.md#conflict-rounds) has the
-  rules.
+- **Conflict round.** It takes the same way as a fix round, and a `stuck` or `parked` ticket gets one too. A conflict that
+  it cannot settle parks the ticket as `merge-conflict`, and the engine writes the reason on the pull request.
+  [Conflict rounds](../README.md#conflict-rounds) has the rules.
 - **Merged.** Only `cleanup` removes a merged ticket for now. Automatic cleanup is planned.
 - **Hold and blockers.** Neither is a status, and a `Blocked by:` line in the ticket does not park it. They only stop
   the engine from starting or resuming a ticket, until `release` or until each blocker has a pull request that is

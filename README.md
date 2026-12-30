@@ -79,7 +79,7 @@ or on `origin`, the ticket continues from it.
 | `in_review` | The [ready check](#ready-check) has not passed. `status` shows what is missing. |
 | `ready_to_merge` | The ready check passed. A person merges the pull request. |
 | `merged` | The pull request is merged. Only `cleanup` is left to do. |
-| `parked` | A rule blocks the ticket, so another attempt would fail the same way. The engine starts it again only after [one of its inputs has changed](#parked-tickets). `status` shows the reason. |
+| `parked` | A rule blocks the ticket, so another attempt would fail the same way. The engine starts it again only after [one of its inputs has changed](#parked-tickets), or for a [conflict round](#conflict-rounds). `status` shows the reason. |
 | `stuck` | The ticket could not start, the session reported a problem, or it has no resumes left. `status` shows the reason. |
 
 [docs/workflow.md](docs/workflow.md) has a diagram of every status change, and of the planned ones.
@@ -225,6 +225,8 @@ pull request and each failed one, with the reason and the SHA. A failed change i
 | `round` | Like `draft`, and then queue a [fix round](#fix-rounds). The ticket becomes `waiting`. |
 | `conflict` | Like `draft`, and then queue a [conflict round](#conflict-rounds). The ticket becomes `waiting`. |
 | `park` | Like `draft`, and then [park](#parked-tickets) the ticket as `review-cap`. See [Caps](#caps). |
+| `park-conflict` | Like `draft`, and then [park](#parked-tickets) the ticket as `merge-conflict`. A `stuck` ticket is parked only if its session reported `stuck`, and its pull request stays as it is. |
+| `tell` | Write on the pull request why no session settles its [conflict](#conflict-rounds), once for each head and each time the ticket is parked. |
 | `wait` | Leave the pull request as it is. The ticket becomes `in_review`. |
 | `confirm` | Leave the pull request as it is. The ticket becomes `ready_to_merge`. |
 | `merge` | The pull request is merged already. The ticket becomes `merged`. |
@@ -248,7 +250,7 @@ pull request and each failed one, with the reason and the SHA. A failed change i
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `blocked` | any | `round` | `unaddressed review findings: <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `still-blocked` | any | `park` | `the review verdict is BLOCK after a fix round at this head: <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `capped` | any | `park` | `no fix round is left under <detail>` |
-| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | any | `*/CONFLICTING/again` | `draft` | `PR #<pr> still has merge conflicts after a conflict round at this head` |
+| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | any | `*/CONFLICTING/again` | `park-conflict` | `PR #<pr> still has merge conflicts after a conflict round at this head` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `no-checks` | any | `draft` | `no check has run at the head` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `unaddressed` | any | `round` | `unaddressed review findings: <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `still-unaddressed` | any | `draft` | `review findings are still open after a fix round at this head: <detail>` |
@@ -270,6 +272,10 @@ pull request and each failed one, with the reason and the SHA. A failed change i
 | `retry-queued` | `branch-open` | any | any | `draft` | `a retry is queued` |
 | `session-starting` | `branch-open` | any | any | `draft` | `a session is about to start` |
 | `parking` | `branch-open` | any | any | `draft` | `the ticket is about to be parked: <detail>` |
+| `stuck`, `parked` | `branch-open` | any | `*/CONFLICTING` | `conflict` | `PR #<pr> has merge conflicts` |
+| `stuck` | `branch-open` | any | `*/CONFLICTING/again` | `park-conflict` | `PR #<pr> still has merge conflicts after a conflict round at this head` |
+| `parked` | `branch-open` | any | `*/CONFLICTING/again` | `tell` | `PR #<pr> still has merge conflicts after a conflict round at this head` |
+| `parked` | `branch-open` | any | `*/CONFLICTING/capped` | `tell` | `PR #<pr> has merge conflicts, and no round is left under <detail>` |
 | `done`, `in_review`, `ready_to_merge`, `stuck`, `parked` | `branch-open` | any | any | `leave` |  |
 | `done`, `in_review`, `ready_to_merge`, `waiting`, `stuck`, `parked`, `session-starting` | `branch-none`, `branch-unknown` | any | any | `leave` |  |
 
@@ -292,11 +298,12 @@ pull request and each failed one, with the reason and the SHA. A failed change i
 - Branch protection can keep a draft `BLOCKED`, so that does not prevent the action `ready`. If the protection requires
   an approval, the `ready` event goes out only after somebody approves. The event does not ask for that approval.
 - The repository must support draft pull requests.
-- Only the actions `round` and `conflict` start a session. After `park`, a new [input](#parked-tickets) does. For any other
-  problem, run `cleanup` and queue the ticket again.
-- The engine never pushes, adds a label or edits the description. It changes between draft and ready, and it answers and
-  resolves the threads of [NITs that do not block](#review-findings). So do not let your CI or review workflow start on
-  `ready_for_review`, `converted_to_draft` or an event for review comments.
+- Only the actions `round` and `conflict` start a session. After `park` or `park-conflict`, a new
+  [input](#parked-tickets) does. For any other problem, run `cleanup` and queue the ticket again.
+- The engine never pushes, adds a label or edits the description. It changes between draft and ready, it answers and
+  resolves the threads of [NITs that do not block](#review-findings), and it comments on a
+  [conflict](#conflict-rounds) that no session settles. So do not let your CI or review workflow start on
+  `ready_for_review`, `converted_to_draft` or an event for comments.
 
 **Review checks.** `REVIEW_CHECKS` has check names such as `review / AI review`, with `\n` between them. `gh pr checks` lists
 the names. The page of the pull request can also show the name of the workflow and the event, which do not belong to
@@ -409,11 +416,22 @@ is a conflict. The prompt tells the session to merge `origin/<BASE_BRANCH>` into
 force-push, to resolve the conflicts, to run `GATES` and to push once. It also lists the open findings, so that their
 fixes go into the same push.
 
+- A `stuck` or `parked` ticket with an open pull request gets a conflict round too, unless it is parked as
+  `review-cap`. The prompt says what stopped the ticket. If that still holds after the merge, the session ends with the
+  same result, and the ticket is `stuck` or `parked` again. For a parked ticket, a new [input](#parked-tickets) comes
+  before the conflict.
+- Only `CONFLICTING` counts. A pull request that is only behind `BASE_BRANCH` gets no round.
 - The rules of a fix round for slots, holds, blockers and resumes apply here too.
 - Each head gets one conflict round, also if it had a fix round. If GitHub still reports conflicts at that head after
-  the round, the pull request stays as it is and `status` says so. With the verdict `BLOCK` at that head, [another
+  the round, the ticket is parked as `merge-conflict`. With the verdict `BLOCK` at that head, [another
   order](#review-findings) applies. `conflict` in the state file has the number of conflict rounds and the head of the
   last one.
+- If only a person can say how to resolve a conflict, the session pushes nothing and ends with
+  `DISPATCH_RESULT: parked merge-conflict: <reason>`. If it ends with `stuck <reason>` and GitHub still reports the
+  conflict, the ticket is parked in the same way. After a crash it stays `stuck`, so that a restart of `run` can try
+  again.
+- If a parked ticket has a conflict that no round will settle, the engine writes the reason on the pull request. Either
+  the head has had its round, or a [cap](#caps) leaves none. The comment can contain text from the session.
 - The engine does not decide whether the merge needs a new review. The session asks for one unless the review carried
   its verdict to the new head. The shared review of [pcold/actions](https://github.com/pcold/actions) does not carry
   it across a merge that had a conflict.
@@ -485,7 +503,7 @@ the dispatcher, to send events to a routine. The machine file has priority. The 
 | `ready` | The ticket became `ready_to_merge`. Once for each pull request and head. |
 | `merged` | The pull request is merged. |
 | `stuck` | The ticket became `stuck`. `note` has the reason, which can contain text from the session. |
-| `parked` | The ticket became `parked`. `note` has the [reason](#parked-tickets), and for `review-cap` also the details that the engine has. |
+| `parked` | The ticket became `parked`. `note` has the [reason](#parked-tickets), and for `review-cap` and `merge-conflict` also the details that the engine has. |
 
 The body is JSON with the strings `id`, `event`, `ticket`, `pr`, `sha` and `note`, and the number `time`, the Unix
 time of the event. After a failure, events can arrive in another order, so compare `time`. `note` has at most 300
@@ -502,7 +520,7 @@ its pull request is merged or not ready any more, or if you ran `cleanup` for it
 ## Resume and retry
 
 - A session that reports a rule block is not resumed or retried until an input changes. See
-  [Parked tickets](#parked-tickets).
+  [Parked tickets](#parked-tickets). Only a [conflict round](#conflict-rounds) can come before that.
 - A session that exits or crashes without a result is resumed in the same worktree, up to `MAX_RESUMES` times.
   After that the ticket is `stuck`.
 - The engine stops a session in these cases, and resumes it in the same way:
@@ -519,8 +537,8 @@ its pull request is merged or not ready any more, or if you ran `cleanup` for it
 - Both ways give the ticket its full number of resumes again. A start of `run` does so for `running` and
   `waiting` tickets too.
 - When a ticket becomes `stuck`, the engine runs `NOTIFY_CMD stuck <ticket> <reason>`. For a parked ticket it runs
-  `NOTIFY_CMD parked <ticket> <reason>`, and `review-cap` can have `: <detail>` after it. The reason can contain text
-  from the session or a review, so treat it as untrusted.
+  `NOTIFY_CMD parked <ticket> <reason>`, and `review-cap` and `merge-conflict` can have `: <detail>` after
+  them. The reason can contain text from the session or a review, so treat it as untrusted.
 
 A ticket that is `running`, `waiting`, `parked`, `done`, `in_review`, `ready_to_merge` or `merged` is not launched
 again from the queue. `cleanup` removes its worktree and its state, so you can queue it again. It refuses to remove a
@@ -538,11 +556,12 @@ its state file is exactly one of these:
 | `size-limit` | The change is larger than the project allows. |
 | `nit-hold` | Only minor review findings are left, and the project does not let the session go on. |
 | `awaiting-human` | A person must decide or do something first. |
+| `merge-conflict` | A [conflict round](#conflict-rounds) could not settle the merge conflict of the pull request. |
 | `blocked-by:ABC-10` | Another ticket must be finished first. |
 
 - The engine checks only `review-cap`, with the [caps](#caps), the limit of the [local review](#local-review) and the
-  [verdict](#review-findings) `BLOCK` after a round. It tells the session about the reasons, and your prompt says when
-  they apply.
+  [verdict](#review-findings) `BLOCK` after a round, and `merge-conflict`, with what GitHub reports. It tells the
+  session about the reasons, and your prompt says when they apply.
 - `DISPATCH_RESULT: stuck <reason>` also parks the ticket if the text after `stuck` starts with one of these reasons,
   and a space, `,`, `;`, `:` or the end of the line follows, with or without one `.` before it. With any other text, for
   example `size-limit.txt is missing`, the ticket is `stuck`.
@@ -551,7 +570,8 @@ its state file is exactly one of these:
 - The queue and a restart of `run` refuse a parked ticket. A queue line for it is dropped, and `dispatch.log` says why.
 - Each time a ticket is parked, the engine runs `NOTIFY_CMD` and sends the event `parked` once. Later passes and
   restarts do not repeat it. `status` lists the parked tickets with their reasons.
-- If its pull request is merged, the ticket becomes `merged`.
+- If its pull request is merged, the ticket becomes `merged`. If it gets a merge conflict, the ticket can get a
+  [conflict round](#conflict-rounds).
 
 When it parks a ticket, the engine records these inputs, and later compares them. If one of them is new, whatever the
 reason is, the ticket becomes `waiting` and resumes with its full number of resumes. `dispatch.log` and the prompt of
@@ -572,9 +592,9 @@ the session say which one it was: `base`, `labels`, `comments`, `ready`, `approv
   a person counts as that person. For the base and the blocker, it does not matter who changed them.
 - The author of a comment or an approval must be the owner, a member or a collaborator of the repository, so a stranger
   cannot start sessions.
-- Each pass checks one parked ticket, in turn, for its inputs and for a merge. The number of parked tickets therefore does
-  not change how many requests the engine sends. With 10 of them and the default `LOOP_SLEEP`, each is checked about
-  every 5 minutes.
+- Each pass checks one parked ticket, in turn, for its inputs, a merge and a merge conflict. The number of parked
+  tickets therefore does not change how many requests the engine sends. With 10 of them and the default `LOOP_SLEEP`,
+  each is checked about every 5 minutes.
 - Pushes that do not change the base, edited comments and threads that a person opens again are not inputs. The engine
   compares how many of the last 100 threads of a pull request are resolved. So it sees no change if a person resolves an
   older thread, or opens one thread and resolves another between two checks.
@@ -743,7 +763,8 @@ resumes a session, so it does not try a failed move again then. Without the key,
 ## Files in `DISPATCH_HOME`
 
 - `state/ABC-12.state` has one `key=value` line each for status, reason, attempt, resumes, pid, log, budget, progress,
-  commit, worktree, branch, session, began, exit_code, result, round, conflict, inputs, checked, unparked and marked.
+  commit, worktree, branch, session, began, exit_code, result, round, conflict, inputs, checked, unparked, marked,
+  note and told.
   `state/ABC-12.exit` is an exit code that the loop has not collected yet. `state/ABC-12.held` marks a held ticket.
   `state/ABC-12.round` has the tasks of a fix round or conflict round that has not ended. `state/ABC-12.reviews` has the
   [local reviews](#local-review).
