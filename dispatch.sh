@@ -126,7 +126,7 @@ merged removed
 # the README shows this table. A cell is a list of values or a pattern. The columns are:
 #   ticket: its status, or what the engine is about to do with it
 #   pull request: the reported one, or "branch-..." for what a search by the ticket's branch found
-#   check: the result of ready_check, is_unreviewed or FINDINGS_GATE
+#   check: the result of ready_check, is_unreviewed, edge_cases or FINDINGS_GATE
 #   merge: mergeStateStatus/mergeable of GitHub, and "/again" after a conflict that is still there after its round, or
 #     "/capped" if a cap allows no conflict round
 #   action: see check_pr
@@ -155,6 +155,8 @@ done,in_review,ready_to_merge draft,ready review-missing * draft review checks w
 done,in_review,ready_to_merge draft,ready threads * draft unresolved review threads: <detail>
 done,in_review,ready_to_merge draft,ready unread-comments * wait more than 100 comments, which the engine cannot read
 done,in_review,ready_to_merge draft,ready lost-findings * wait the AI review counts findings, but the engine finds none in its comments
+done,in_review,ready_to_merge draft,ready edge-cases * draft the edge-case table is not complete: <detail>
+done,in_review,ready_to_merge draft,ready edge-cases-unknown * wait could not read the diff of PR #<pr>; see dispatch.log
 done,in_review,ready_to_merge draft,ready findings * draft the findings gate reports open findings
 done,in_review,ready_to_merge draft,ready findings-unknown * wait the findings gate gave no answer
 done,in_review,ready_to_merge draft,ready unknown * wait could not read the checks of PR #<pr>
@@ -567,7 +569,7 @@ pr_info() { # <pr>; one query, so that the head, its checks, the threads and the
   pages="$(gh api graphql --paginate -f owner="${GH_REPO%%/*}" -f repo="${GH_REPO#*/}" -F pr="$1" -f query='
     query($owner: String!, $repo: String!, $pr: Int!, $endCursor: String) {
       repository(owner: $owner, name: $repo) { pullRequest(number: $pr) {
-        state isDraft headRefName headRefOid isCrossRepository mergeStateStatus mergeable
+        body state isDraft headRefName headRefOid isCrossRepository mergeStateStatus mergeable
         reviewThreads(first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes {
           id isResolved path line originalLine
           first: comments(first: 1) { nodes { author { login } createdAt url body } }
@@ -718,6 +720,61 @@ ready_check() { # <pr info> <sha>; prints a value of the check column of PR_ACTI
     elif .lost then "lost-findings"
     else "pass" end | gsub("[[:cntrl:]]"; " ")' 2>> "$DISPATCH_HOME/dispatch.log"
 }
+edge_tests() { # reads a description, prints each test that its edge-case table names, or fails and prints what is wrong with it
+  LC_ALL=C awk '
+    function cells(row) { # splits a row of a table into cell
+      gsub(/\\\|/, "\001", row); sub(/^ *\|/, "", row); sub(/\| *$/, "", row)
+      return split(row, cell, "|")
+    }
+    function refuse(why) { print why; refused = 1; exit 1 }
+    { gsub(/[[:cntrl:]]/, " ") } # also the CR that GitHub puts at the end of each line that a person edits
+    # GitHub shows no table in a comment or in a code block.
+    !fence && /^ ? ? ?<!--/ { comment = 1 }
+    comment { if (/-->/) comment = 0; next }
+    match($0, /^ ? ? ?(```+|~~~+)/) {
+      mark = substr($0, 1, RLENGTH); rest = substr($0, RLENGTH + 1); gsub(/ /, "", mark)
+      if (!fence && (mark ~ /~/ || rest !~ /`/)) { fence = mark; next }
+      if (fence && index(mark, fence) == 1 && rest ~ /^ *$/) { fence = ""; next }
+    }
+    fence { next }
+    /^ ? ? ?##?( |$)/ { section = (tolower($0) ~ /^ *## +edge cases *#* *$/); found = found || section; table = 0; next }
+    !section { next }
+    /^ *$/ || /^ ? ? ?###/ { table = 0 }
+    /^ *None: *[^ ]/ { none = 1 }
+    table {
+      n = cells($0); names = 0; text = column <= n ? cell[column] : ""
+      while (column && match(text, /`[^`]+`/)) {
+        name = substr(text, RSTART + 1, RLENGTH - 2); text = substr(text, RSTART + RLENGTH)
+        gsub(/\001/, "|", name); gsub(/^ +| +$/, "", name)
+        if (name != "") { tests = tests name "\n"; names++ }
+      }
+      if (column && !names) refuse("no test in backticks in the row " $0)
+    }
+    !table && /\|/ && /^ *\|? *:?-+:? *(\| *:?-+:? *)*\|? *$/ {
+      table = 1; column = 0
+      for (n = cells(header); n > 0; n--) if (tolower(cell[n]) ~ /^ *tests? *$/) column = n
+    }
+    { header = $0 }
+    END {
+      if (refused) exit 1
+      if (!found) refuse("the description has no heading \"## Edge cases\"")
+      if (tests == "" && !none) refuse("no table with rows and a column \"Test\" under \"## Edge cases\"")
+      printf "%s", tests
+    }'
+}
+edge_cases() { # <pr info> <sha>; prints "pass", or a value of the check column of PR_ACTIONS and its <detail>
+  local tests name diff added missing=""
+  tests="$(printf '%s' "$1" | jq -r '.body // ""' | edge_tests)" || { echo "edge-cases $tests"; return 0; }
+  # From the clone, because GitHub refuses to show a large diff. The session pushed the head from here.
+  diff="$(git -C "$REPO_DIR" diff --no-ext-diff --no-textconv --no-color "origin/$BASE_BRANCH...$2" \
+    2>> "$DISPATCH_HOME/dispatch.log")" || { echo edge-cases-unknown; return 0; }
+  # Only what the diff adds, so that the name of an unchanged, deleted or renamed test does not count.
+  added="$(printf '%s\n' "$diff" | LC_ALL=C sed -n -e '/^+++ /d' -e 's/^+//p')"
+  while IFS= read -r name; do
+    [ -z "$name" ] || LC_ALL=C grep -qwF -e "$name" <<< "$added" || missing="${missing:+$missing, }$name"
+  done <<< "$tests"
+  if [ -n "$missing" ]; then echo "edge-cases the pull request adds no line with $missing"; else echo pass; fi
+}
 had_round() { # <ticket> <sha>; changes check, merge and detail of the caller if the head has had its round or a cap allows none
   local cap
   case "$check" in unaddressed | blocked)
@@ -785,6 +842,10 @@ check_pr() { # <ticket>; its session reported a ready pull request
       had_round "$t" "$sha"
       ;;
   esac
+  # The prompt of an older engine did not ask for the table. A conflict comes first, and its cap can be in detail.
+  if [ "$check" = pass ] && [[ "$merge" != */CONFLICTING* ]] && [ -n "$(sget "$t" edge_cases)" ]; then
+    read -r check detail <<< "$(edge_cases "$info" "$sha")"
+  fi
   if [ "$check" = pass ] && [ -n "$FINDINGS_GATE" ]; then
     # At the time limit, or if this is stopped, the whole process group ends, so that no child of the gate stays behind.
     # A gate can call claude, so it gets no variables for API billing either.
@@ -1257,6 +1318,21 @@ write_prompt() { # <ticket>
 An earlier session may have started this ticket. Check the worktree, the branch and its pull request first. Keep existing
 commits and uncommitted changes, do not repeat finished work, and never open a second pull request.
 
+Before you write any other code, list the edge cases of every input that the change parses or matches: empty, missing,
+nested, defaults, renamed or deleted, and unusual valid forms. Then write a test for each one, and only then the
+implementation. Put the table into the description of the pull request in this form, and keep both in step:
+
+## Edge cases
+
+| Input | Case | Expected behavior | Test |
+| --- | --- | --- | --- |
+| \`LIMIT\` in the config | empty | the default applies | \`test_empty_limit\` |
+
+The last column names each covering test in backticks, exactly as a line that the pull request adds has it. A test that
+was there before does not count, so list the cases that one covers in a sentence below the table. If the change parses
+and matches no input, write "None: <reason>" below the heading instead of the table. The engine does not mark the pull
+request ready without this.
+
 Open the pull request as a draft, with "gh pr create --draft", and leave it a draft. The engine marks it ready after its
 own check of the reported head. If it is ready already, a person may have decided that, so do not make it a draft unless
 you push.
@@ -1342,6 +1418,7 @@ launch() { # <ticket>
   while [ -e "$LOGS/$t-$n.prompt.md" ]; do n=$((n + 1)); done
   base="$LOGS/$t-$n"
   write_prompt "$t" > "$base.prompt.md"
+  sset "$t" edge_cases 1
   # Without the guard, job.sh does not start the session.
   install_push_guard "$t" 2>> "$DISPATCH_HOME/dispatch.log" || log "$t: could not install the push guard"
   rm -f "${STATE:?}/${t:?}.exit"

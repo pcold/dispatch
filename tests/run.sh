@@ -2144,11 +2144,25 @@ test_local_review_is_off_by_default() {
   ! grep -qx BASH_MAX_TIMEOUT_MS "$STUB/calls/ABC-1/env" || fail "changed the time limit of commands"
 }
 
+head_adds() { # <text> [sha]; makes SHA, or this one, a commit that changes tests.sh of main to this text
+  local blob tree
+  blob="$(printf '%s\n' "$1" | git -C "$T/repo" hash-object -w --stdin)"
+  tree="$(printf '100644 blob %s\ttests.sh\n' "$blob" | git -C "$T/repo" mktree)"
+  git -C "$T/repo" update-ref "refs/replace/${2:-$SHA}" "$(git -C "$T/repo" commit-tree "$tree" -p origin/main -m head)"
+}
+EDGE_CASES='## Edge cases
+
+| Input | Case | Expected behavior | Test |
+| --- | --- | --- | --- |'
 PASSED='{name: "test", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-01-01T00:00:00Z", checkSuite: {app: {slug: "github-actions"}, workflowRun: {event: "pull_request", workflow: {name: "CI"}}}}'
 pr() { # <jq filter>; the pull request of ABC-1, by default a draft that passes the ready check, with the filter applied
-  jq -n --arg sha "$SHA" "{state: \"OPEN\", isDraft: true, headRefName: \"dispatch/abc-1-fix-the-thing-1\",
+  local head
+  jq -n --arg sha "$SHA" --arg body "$EDGE_CASES
+| a | empty | b | \`test_empty\` |" "{body: \$body, state: \"OPEN\", isDraft: true, headRefName: \"dispatch/abc-1-fix-the-thing-1\",
     headRefOid: \$sha, oid: \$sha, mergeStateStatus: \"CLEAN\", mergeable: \"MERGEABLE\", threads: [true, true], checks: [$PASSED]} | $1 |
     .threads |= [to_entries[] | .key as \$n | .value | if type == \"object\" then .id = \"T\(\$n)\" | .first.nodes[0].url = \"https://r/\(\$n)\" else . end]" > "$STUB/pr.json"
+  head="$(jq -r .headRefOid "$STUB/pr.json")"
+  [ "${#head}" != 40 ] || [ -e "$T/repo/.git/refs/replace/$head" ] || head_adds 'test_empty() { :; }' "$head"
 }
 reported() { # ABC-1 has reported pull request 7 as ready, and nothing has checked it yet
   queue 1
@@ -2186,6 +2200,123 @@ test_draft_is_marked_ready_then_reported_once() {
   eq "$(sent)" "ready "
   echo 1 >> "$T/d/queue.txt"; dispatch once
   started 1 || fail "launched a ticket that is ready to merge"
+}
+described() { # <description> [problem]; whether the ready check accepts the edge cases in it
+  local reason="PR #7 is marked ready, not confirmed yet" flips="7 draft=false"
+  [ -z "${2:-}" ] || reason="the edge-case table is not complete: $2" flips=""
+  checked ".body = $(printf '%s' "$1" | jq -Rs .)" in_review "$reason" "$flips"
+}
+NO_HEADING='the description has no heading "## Edge cases"'
+NO_TABLE='no table with rows and a column "Test" under "## Edge cases"'
+test_missing_edge_case_table_is_refused() {
+  local row='| a | empty | b | `test_empty` |'
+  reported
+  described "" "$NO_HEADING"
+  described "#${EDGE_CASES}
+$row" "$NO_HEADING"
+  described "\`\`\`\`md
+\`\`\`
+$EDGE_CASES
+$row
+\`\`\`\`" "$NO_HEADING"
+  described "<!-- An example:
+$EDGE_CASES
+$row
+-->" "$NO_HEADING"
+  described "$EDGE_CASES" "$NO_TABLE"
+  described "## Edge cases
+
+$row" "$NO_TABLE"
+  described "${EDGE_CASES/Test/Notes}
+$row" "$NO_TABLE"
+  # The table of another section does not count.
+  described "## Edge cases
+
+## Tests
+${EDGE_CASES#*cases}
+$row" "$NO_TABLE"
+  checked '.isDraft = false | .body = ""' in_review "the edge-case table is not complete: $NO_HEADING" "7 draft=true"
+}
+test_complete_edge_case_table_passes() {
+  reported
+  head_adds "test_empty() { :; }
+it('keeps a | in a name')
+test_a() { :; }; test_b() { :; }"
+  described "## Why
+
+A reason.
+
+$EDGE_CASES
+| a | empty | b | \`test_empty\` |
+| a | a pipe | c \\| d | \`keeps a \\| in a name\` |
+| a | two tests | e | \`test_a\` and \`test_b\` |
+
+## Review"
+  # As a person can write it in the browser, which also sends other line ends.
+  described "$(printf '%s\r\n' '## Edge Cases ##' 'Text with a | in it.' '' 'Input | Tests | Notes' ':-- | :-: | --' 'a | `test_empty` | none' \
+    '### More' '|Test|' '|-|' '|`test_a`|')"
+}
+test_edge_case_row_without_a_test_is_refused() {
+  local row
+  reported
+  for row in '| a | missing | b | test_empty |' '| a | missing | b | |' '| a | `test_empty` |'; do
+    described "$EDGE_CASES
+| a | empty | b | \`test_empty\` |
+$row" "no test in backticks in the row $row"
+  done
+}
+test_edge_case_test_outside_the_diff_is_refused() {
+  local name
+  git -C "$T/repo" checkout -q main
+  printf '%s\n' 'test_kept() { :; }' 'test_deleted() { :; }' 'test_old() { :; }' > "$T/repo/tests.sh"
+  git -C "$T/repo" add tests.sh; git -C "$T/repo" commit -q -m tests; git -C "$T/repo" push -q origin main
+  reported
+  head_adds "test_kept() { :; }
+test_new() { :; }
+test_empty_list() { :; }"
+  for name in test_nowhere test_empty test_kept test_deleted test_old 'test_n.*' tests.sh; do
+    described "$EDGE_CASES
+| a | new | b | \`test_new\` |
+| a | other | b | \`$name\` |" "the pull request adds no line with $name"
+  done
+  described "$EDGE_CASES
+| a | two | b | \`x y\`, \`test_new\` |
+| a | three | b | \`z\` |" "the pull request adds no line with x y, z"
+  described "$EDGE_CASES
+| a | renamed | b | \`test_new\` |"
+}
+test_change_without_an_input_needs_a_reason() {
+  reported
+  described "## Edge cases
+
+None:" "$NO_TABLE"
+  described "## Edge cases
+
+None: it only changes a text."
+  # The reason does not replace the tests of a table.
+  described "$EDGE_CASES
+| a | empty | b | \`test_x\` |
+
+None: it only changes a text." "the pull request adds no line with test_x"
+}
+test_edge_cases_wait_for_a_readable_diff() {
+  reported
+  pr .
+  git -C "$T/repo" update-ref -d "refs/replace/$SHA"
+  dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "in_review could not read the diff of PR #7; see dispatch.log"
+  [ ! -e "$STUB/flips" ] || fail "changed the pull request"
+}
+test_ticket_of_an_older_engine_needs_no_edge_cases() {
+  reported
+  sed '/^edge_cases=/d' "$T/d/state/ABC-1.state" > "$T/state"; cp "$T/state" "$T/d/state/ABC-1.state"
+  described ""
+}
+test_prompt_asks_for_the_edge_cases_first() {
+  queue 1; dispatch once; eventually started 1
+  has "$STUB/calls/ABC-1/stdin" "Before you write any other code"
+  has "$STUB/calls/ABC-1/stdin" "$(printf '%s\n' "$EDGE_CASES" | tail -n 2 | head -n 1)"
+  grep -qx "## Edge cases" "$STUB/calls/ABC-1/stdin" || fail "the prompt has no heading"
 }
 test_head_that_moves_during_the_change_is_not_ready() {
   local other="${SHA%7}8"
@@ -2354,6 +2485,11 @@ test_every_pull_request_action_is_exercised() {
   row '.comment_total = 101' "more than 100 comments, which the engine cannot read" ""
   row "$FINDINGS | .comments = [counts(1)]" "the AI review counts findings, but the engine finds none in its comments" ""
   row '.checks[0].checkSuite = "x"' "could not read the checks of PR #7" ""
+  row '.body = ""' "the edge-case table is not complete: $NO_HEADING" "7 draft=true"
+  pr ".isDraft = false | .checks += [$review]"
+  mv "$T/repo/.git/refs/replace" "$T/replace"
+  dispatch once; eq "$(state 1 reason)" "could not read the diff of PR #7; see dispatch.log"
+  mv "$T/replace" "$T/repo/.git/refs/replace"
   echo 1 > "$T/gate-exit"; row . "the findings gate reports open findings" "7 draft=true"
   echo 2 > "$T/gate-exit"; row . "the findings gate gave no answer" ""
   echo 0 > "$T/gate-exit"
