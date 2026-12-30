@@ -1202,7 +1202,9 @@ install_push_guard() { # <ticket>; job.sh points the git of its session at these
       { cp "$ENGINE/git-hook.sh" "$dir/hook.tmp" && mv -f "$dir/hook.tmp" "$dir/hooks/$hook"; } || return 1
   done
   [ "$(git -C "$wt" rev-parse --git-path hooks)" != "$dir/hooks" ] || return 0
-  key="$(git -C "$wt" rev-parse --absolute-git-dir | sed 's/[][*?\\]/\\&/g')" &&
+  key="$(git -C "$wt" rev-parse --absolute-git-dir | sed 's/[][*?\\]/\\&/g')"
+  # If git cannot read the worktree, an empty key or that of the clone would apply the hooks to more than this ticket.
+  [[ "$key" = */worktrees/?* ]] &&
     git -C "$REPO_DIR" config --replace-all "includeIf.gitdir:$key.path" "$dir/gitconfig"
 }
 track_own_branch() { # <branch>; a plain push must not depend on the git config of the host

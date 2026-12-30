@@ -185,6 +185,8 @@ the entry at its next launch, and `cleanup` removes it.
   commits with a DEFECT does not apply either, so you can go on with a parked ticket. A DEFECT still refuses the push.
 - These reviews have the `round` 0 in `state/ABC-12.reviews`. After one, the next session of the engine has its fix
   attempt again.
+- Run `hold ABC-12` before you start, and `release ABC-12` when you are done. Otherwise a new [input](#parked-tickets) can
+  make the engine start a session in the same worktree.
 - Start such a session with `BASH_MAX_TIMEOUT_MS=1800000`, because Claude otherwise stops a command after 10 minutes.
 
 ## Ready check

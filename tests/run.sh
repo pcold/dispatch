@@ -2244,6 +2244,25 @@ test_defect_in_a_session_started_by_hand_uses_no_fix_attempt() {
   work fourth; push_refused "This is fix attempt 1 of 1."
   finds; work fixed; push_passes
 }
+test_worktree_that_git_cannot_read_adds_no_hooks_to_the_clone() {
+  local settings wt="$T/repo/wt/abc-1" broken
+  config WORKTREE_ROOT="$T/repo/wt"
+  queue 1
+  dispatch once; eventually started 1
+  settings="$(git -C "$T/repo" config --local --list)"
+  has <(echo "$settings") "/worktrees/abc-1.path="
+  finish 1 1
+  # With an empty directory, git uses the repository around it, which is the clone here.
+  for broken in file directory; do
+    rm -rf "${wt:?}/.git"
+    if [ "$broken" = file ]; then echo "gitdir: $T/gone" > "$wt/.git"; else mkdir "$wt/.git"; fi
+    : > "$T/d/dispatch.log"
+    dispatch once
+    has "$T/d/dispatch.log" "ABC-1: could not install the push guard"
+    eq "$(git -C "$T/repo" config --local --list)" "$settings"
+    eventually test -f "$T/d/state/ABC-1.exit"
+  done
+}
 test_push_from_the_worktree_of_another_ticket_runs_only_the_hook_of_the_session() {
   workflow
   config LOCAL_REVIEW=review.yml MAX_JOBS=2
