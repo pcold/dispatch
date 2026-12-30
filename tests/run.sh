@@ -803,7 +803,7 @@ test_each_key_has_only_one_file() {
   done
   cp -f "$T/whole-machine.sh" "$T/machine.sh"
   # Also variables that exist already, in the environment or in the engine.
-  for line in MAX_JOB=2 "export MAX_JOB=2" $'MAX_JOB=2\nreturn 0' 'PATH="$HOME/bin:$PATH"' ENGINE=/tmp \
+  for line in MAX_JOB=2 "export MAX_JOB=2" $'MAX_JOB=2\nreturn 0' 'PATH="$HOME/bin:$PATH"' ENGINE=/tmp "IFS=," \
     "export ANTHROPIC_API_KEY=x" "DISPATCH_HOME='$T/d3'" "REPO_DIR='$T/other'" DISPATCH_WEBHOOK_SECRET=private; do
     cp -f "$T/whole.sh" "$T/config.sh"; echo "$line" >> "$T/config.sh"
     ! ANTHROPIC_API_KEY=y DISPATCH_WEBHOOK_SECRET=ambient dispatch once 2> "$T/err" || fail "accepted $line in the project"

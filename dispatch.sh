@@ -35,6 +35,8 @@ load_keys() { # <file name for messages> <its text> <keys that it can set>
   before="$(variables)"
   eval_text "$2" || die "could not load config: $1"
   [ -z "${LINEAR_API_KEY+x}" ] || die "config: LINEAR_API_KEY must come from the environment"
+  # Before the check below, which splits lines with it.
+  [ "${IFS-}" = $' \t\n' ] || die "config: $1 cannot set IFS"
   # Not with the values as arguments, because ps shows those and some are secret.
   for key in $(variables | LC_ALL=C grep -vxF -f <(printf '%s\n' "$before") | LC_ALL=C cut -d = -f 1); do
     case " ${3//[[:space:]]/ } " in *" $key "*) ;; *) die "config: $1 cannot set $key" ;; esac
