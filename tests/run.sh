@@ -2110,7 +2110,7 @@ test_mark_of_a_person_is_kept_until_a_push() {
   pushed 03
   for down in marks pushes; do
     touch "$STUB/$down-down"; checked "$bad" in_review "failed checks: test" ""; rm "${STUB:?}/$down-down"
-    has "$T/d/dispatch.log" "ABC-1: could not read who marked PR #7 ready"
+    has "$T/d/dispatch.log" "ABC-1: could not read who marked PR #7 ready, or when its branch was last pushed"
   done
   checked "$bad | .headRefOid = \"$other\" | .oid = \"$other\"" in_review "the head is $other, not the reported $SHA" "7 draft=true"
   # The mark of a workflow is no decision of a person.
@@ -2155,6 +2155,17 @@ test_mark_of_a_person_after_a_failed_one_of_the_engine_is_kept() {
   touch "$STUB/flip-down"; checked . in_review "could not mark PR #7 ready" ""; rm "${STUB:?}/flip-down"
   marked User 02
   checked '.isDraft = false | .checks[0].conclusion = "FAILURE"' in_review "failed checks: test" ""
+}
+test_mark_of_a_person_after_the_engine_was_killed_is_kept() {
+  local bad='.checks[0].conclusion = "FAILURE"'
+  reported
+  pushed 01
+  touch "$STUB/flip-kills"; pr .
+  ! dispatch once 2> /dev/null || fail "the engine was not killed"
+  rm "${STUB:?}/flip-kills"
+  checked "$bad" in_review "failed checks: test" ""
+  marked User 02
+  checked ".isDraft = false | $bad" in_review "failed checks: test" ""
 }
 test_ready_check_refuses() {
   local back="7 draft=true" old='.startedAt = "2025-01-01T00:00:00Z"' new='.startedAt = "2027-01-01T00:00:00Z"'

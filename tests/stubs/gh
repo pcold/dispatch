@@ -3,7 +3,8 @@
 # $STUB/merged.json (default base: main) that GitHub would find: "text" in the title or the body, or a branch that
 # starts with head:text. A search without either returns the entries that are not marked as old.
 # Fails while $STUB/gh-down exists. $STUB/search-down makes only a search fail, after its output.
-# "pr ready" records the change in $STUB/flips and in the files, and fails while $STUB/flip-down exists. "api graphql"
+# "pr ready" records the change in $STUB/flips and in the files, and fails while $STUB/flip-down exists.
+# While $STUB/flip-kills exists, it kills the engine instead. "api graphql"
 # answers from $STUB/pr.json, which tests/run.sh writes, with one thread on each page, or only the first page
 # without --paginate and a cursor. A thread is an object, or true or false for an ordinary one that is resolved or not.
 # It fails without that file. A mutation is recorded in $STUB/answers and in the thread, and fails while $STUB/answer-down
@@ -15,6 +16,7 @@ echo "$1 $2" >> "$STUB/gh-calls"
 case "$1 $2" in
   "pr ready")
     [ ! -f "$STUB/flip-down" ] || { echo "stub: no change" >&2; exit 1; }
+    [ ! -f "$STUB/flip-kills" ] || { kill -9 "$PPID"; exit 1; }
     draft=false
     case " $* " in *" --undo "*) draft=true ;; esac
     echo "$3 draft=$draft" >> "$STUB/flips"

@@ -231,8 +231,9 @@ pull request and each failed one, with the reason and the SHA. A failed change i
   the table applies again, for example if the review finds something at the new head.
   - The mark of a bot or a GitHub app does not count, and neither does a pull request that was opened as ready.
   - The engine recognizes its own mark, although it can have the GitHub account of that person. It cannot tell a session with
-    the same account from the person. It also does not recognize its own mark after `cleanup`, if an older engine made it, or
-    if GitHub changed the pull request but reported an error. All of these count as a person.
+    the same account from the person. It also does not recognize its own mark after `cleanup`, if an older engine made it, if
+    GitHub changed the pull request but reported an error, or if the engine was killed right after the change. All of these
+    count as a person.
   - If GitHub does not say who marked it or when the last push was, the pull request stays as it is, and the next pass
     asks again.
 - The table also applies if a person made the pull request a draft, and if the ticket is held or blocked. To keep the
