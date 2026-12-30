@@ -357,10 +357,11 @@ A ticket may use its caps fully. It is parked as `review-cap` when it needs more
 - The [local review](#local-review) parks the ticket.
 - The session itself reports `parked review-cap`, for example because of a limit in your prompt.
 
-The engine then makes the pull request a draft and escalates once, as for every [parked ticket](#parked-tickets). The
-message also names the cap. If the engine cannot change the pull request or save the event, the next pass tries again. To
-go on, raise the cap if you want, and then give the ticket a new [input](#parked-tickets), such as a comment on its pull
-request. That sets both counts to zero if the reason is `review-cap`, and so does `cleanup`.
+The engine then makes the pull request a draft and escalates once, as for every [parked ticket](#parked-tickets). If the
+engine or its hook finds a cap used up, the message also names that cap. If the engine cannot change the pull request or
+save the event, the next pass tries again. To go on, raise the cap if you want, and then give the ticket a new
+[input](#parked-tickets), such as a comment on its pull request. That sets both counts to zero if the reason is
+`review-cap`, and so does `cleanup`.
 
 A review and a fix within one session is no fix round of the engine. `CI_CAP` limits these, because each needs a push.
 
@@ -399,7 +400,7 @@ module `Digest::SHA`. The engine never logs the two values or passes them on to 
 | `ready` | The ticket became `ready_to_merge`. Once for each pull request and head. |
 | `merged` | The pull request is merged. |
 | `stuck` | The ticket became `stuck`. `note` has the reason, which can contain text from the session. |
-| `parked` | The ticket became `parked`. `note` has the [reason](#parked-tickets), and the cap if one is used up. |
+| `parked` | The ticket became `parked`. `note` has the [reason](#parked-tickets), and for `review-cap` also the details that the engine has. |
 
 The body is JSON with the strings `id`, `event`, `ticket`, `pr`, `sha` and `note`, and the number `time`, the Unix
 time of the event. After a failure, events can arrive in another order, so compare `time`. `note` has at most 300
