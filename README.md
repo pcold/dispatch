@@ -565,12 +565,18 @@ ticket branch that is older than the file does not have it either.
 
 ### Linear API key
 
-To let the engine ask Linear about blockers and file [tickets for rules](#rules-against-recurring-findings), set
-`LINEAR_API_KEY` in the environment of the dispatcher to a personal API key. For blockers, a read-only key is enough. If
-you use one, set `RULE_AFTER_DEFECTS` and `RULE_AFTER_NITS` to `0`. This setting comes only from the environment, and a
-config file that sets it is refused. The engine then also needs `curl`. It does not log the key or pass it on to the
-sessions, `gh`, `NOTIFY_CMD` or `FINDINGS_GATE`. Without the key, or if Linear does not answer, only a merged pull request
-finishes a blocker, and the engine files no tickets.
+To let the engine ask Linear about blockers, move issues to In Progress and file
+[tickets for rules](#rules-against-recurring-findings), set `LINEAR_API_KEY` in the environment of the dispatcher to a
+personal API key. For blockers, a read-only key is enough. If you use one, set `RULE_AFTER_DEFECTS` and `RULE_AFTER_NITS`
+to `0`. This setting comes only from the environment, and a config file that sets it is refused. The engine then also
+needs `curl`. It does not log the key or pass it on to the sessions, `gh`, `NOTIFY_CMD` or `FINDINGS_GATE`. Without the
+key, or if Linear does not answer, only a merged pull request finishes a blocker, and the engine files no tickets.
+
+When the engine starts a new session for a ticket, it moves the Linear issue to the first state of the type "started" in
+the issue's team, which is usually In Progress. It only moves an issue forward, from a state of the type "triage",
+"backlog" or "unstarted". An issue that is in progress, in review or closed stays as it is. If the move fails, for
+example with a read-only key, `dispatch.log` says so and the session runs anyway. The engine does not move an issue when it
+resumes a session, so it does not try a failed move again then. Without the key, it moves no issue.
 
 ## Files in `DISPATCH_HOME`
 

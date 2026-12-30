@@ -1279,6 +1279,60 @@ test_blocker_is_done_in_linear() {
   echo completed > "$STUB/linear/ABC-12"
   dispatch once; eventually started 1
 }
+issues() { # <type...>; queues ABC-1 and up, whose Linear issues have these state types
+  local type n=0
+  export LINEAR_API_KEY=lin_secret
+  config MAX_JOBS=9
+  for type in "$@"; do n=$((n + 1)); echo "$type" > "$STUB/linear/ABC-$n"; queue "$n"; done
+}
+test_new_job_moves_its_issue_to_in_progress() {
+  issues backlog triage unstarted
+  dispatch once; eventually started 3
+  eq "$(tr '\n' ' ' < "$STUB/moved")" "ABC-1 progress-uuid ABC-2 progress-uuid ABC-3 progress-uuid "
+  has "$T/d/dispatch.log" "ABC-1: moved to In Progress in Linear"
+  ! grep -rqF lin_secret "$T/d" "$STUB/curl-args" || fail "the key was logged or passed as an argument"
+}
+test_new_job_never_moves_its_issue_back() {
+  # An issue in review has the type "started".
+  issues started completed canceled duplicate
+  dispatch once; eventually started 4
+  eq "$(grep -c '"id":"ABC-[1-4]"' "$STUB/curl-args")" 4
+  [ ! -e "$STUB/moved" ] || fail "moved $(cat "$STUB/moved")"
+  ! grep -F "in Linear" "$T/d/dispatch.log" || fail "logged a move"
+}
+test_job_starts_even_if_linear_does_not_move_its_issue() {
+  local failed="could not move it to In Progress in Linear"
+  issues unstarted unstarted unstarted unstarted
+  only() { echo "$1" > "$T/d/queue.txt"; dispatch once; eventually started "$1"; eq "$(state "$1" status)" running; }
+  touch "$STUB/linear-down"; only 1
+  has "$T/d/dispatch.log" "Linear refused a request with HTTP 500"
+  has "$T/d/dispatch.log" "ABC-1: $failed"
+  rm "${STUB:?}/linear-down"; touch "$STUB/linear-error"; only 2
+  has "$T/d/dispatch.log" "ABC-2: $failed: Internal error"
+  rm "${STUB:?}/linear-error"; echo 200 > "$STUB/read-only"; only 3
+  has "$T/d/dispatch.log" "ABC-3: $failed: Invalid scope: write required"
+  echo 400 > "$STUB/read-only"; only 4
+  has "$T/d/dispatch.log" "Linear refused a request with HTTP 400: Invalid scope: write required"
+  has "$T/d/dispatch.log" "ABC-4: $failed"
+  ! grep -rqF lin_secret "$T/d" "$STUB/curl-args" || fail "the key was logged or passed as an argument"
+}
+test_resume_does_not_ask_linear() {
+  issues unstarted
+  dispatch once; eventually started 1
+  has "$STUB/moved" "ABC-1 progress-uuid"
+  rm "${STUB:?}/curl-args"
+  finish 1 1 ""
+  dispatch once; eventually started 2
+  has "$STUB/calls/ABC-1/args" --resume
+  [ ! -e "$STUB/curl-args" ] || fail "asked Linear"
+}
+test_new_job_without_a_key_does_not_ask_linear() {
+  issues unstarted
+  unset LINEAR_API_KEY
+  dispatch once; eventually started 1
+  [ ! -e "$STUB/curl-args" ] || fail "asked Linear"
+  ! grep -F Linear "$T/d/dispatch.log" || fail "logged a move"
+}
 test_own_config_starts_a_ticket_once_its_blocker_is_merged() {
   local loop home="$HOME/dispatch-self"
   # In a clone of its own, because the config uses the clone that contains it.
