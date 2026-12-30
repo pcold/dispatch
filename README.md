@@ -165,9 +165,9 @@ pull request and each failed one, with the reason and the SHA. A failed change i
   - `branch-merged`: one is merged, and none is open.
   - `branch-none`: none is open or merged.
   - `branch-unknown`: GitHub did not answer. No session starts then.
-- **Check** is the first problem at the head, in the order of the table, or `pass` if there is none. It is `unreviewed` if
-  a push skipped the [local review](#local-review), unless the verdict of the AI review makes it `blocked`, and `unknown` if the engine could not read the checks. A merge
-  conflict is not part of it, but of the merge state.
+- **Check** is the first problem at the head, in the order of the table, or `pass` if there is none. It is `unreviewed`
+  if a push skipped the [local review](#local-review), unless the verdict of the AI review makes it `blocked`, and
+  `unknown` if the engine could not read the checks. A merge conflict is not part of it, but of the merge state.
 - **Merge state** is `mergeStateStatus/mergeable`, as GitHub reports them. The engine adds `/again` to a conflict if the
   head has had its [conflict round](#conflict-rounds).
 - **Reason** is what `status` or `dispatch.log` shows. `<detail>` is what the engine found, such as names of checks.
@@ -261,13 +261,14 @@ are `DEFECT` and `NEEDS JUSTIFICATION`. If your project requires zero findings, 
 of these is true:
 
 - Its thread is resolved. An ordinary comment has no thread, so hide it as resolved instead. For a `DEFECT`, this counts
-  only if one of the last 100 commits of the pull request was made after the finding and is not a merge.
+  only if one of the last 100 commits of the pull request was made after the finding and is not a merge. This also
+  applies if a later review no longer finds the problem.
 - A worker has answered it. The answer is the last comment in the thread and comes from the GitHub account of the engine.
   The answer to an ordinary comment is another one with a link to it, and the newest one counts. It has one of these
   forms:
   - `🤖 dispatch: Fixed in 1a2b3c4: ...`. The commit is one of the last 100 of the pull request, is not a merge, and was
     made after the finding.
-  - `🤖 dispatch: No change: <reason>`, but not for a `DEFECT`.
+  - `🤖 dispatch: No change: <reason>`. For a `DEFECT`, it counts only if it also names such a commit.
   - `🤖 dispatch: Deferred to ABC-13: <reason>`, only for a `NIT` and only with `DEFER_NITS=1`. The session creates the
     follow-up ticket, so it needs a tool for that.
 
@@ -279,15 +280,20 @@ check stays red until a person asks for a new review.
 
 **Verdict.** The summary of the review ends with a verdict and its commit, such as `**Verdict: BLOCK** at 1a2b3c4`. While
 the verdict at the head is `BLOCK`, it counts as an open finding of its own, and the engine does not accept the result
-`ready`. Once no check is running at the head, the first of these that applies happens instead of the status `done`:
+`ready`. Once no check is running at the head, even if none has run there, the first of these that applies happens instead
+of the status `done`:
 
 1. If there is a merge conflict and the head has had no [conflict round](#conflict-rounds), the ticket gets one.
 2. If the head has had no [fix round](#fix-rounds), the ticket gets one.
 3. The ticket becomes `parked` as `review-cap`.
 
-The ticket still becomes `done` if a check is running when the session ends, if GitHub does not answer or refuses the change
-to a draft, or if the engine cannot save the findings. The ready check then does the same in a later pass, if the session
-reported the head.
+If the review blocks on findings other than a `DEFECT`, answers are enough only after a new review. The session answers the
+findings and asks for one at the same head.
+
+The ticket still becomes `done` if a check is running when the session ends, if GitHub does not answer or refuses the
+change to a draft, or if the engine cannot read the checks or save the findings. The ready check then judges the verdict
+in a later pass, if the session reported the head. While it cannot read the checks, for example because there are more
+than 100, the ticket waits in `in_review`.
 
 A thread of the review with another label must be resolved, as any other thread. If the summary of the review counts
 findings that block, but the engine recognizes none of them, the action is `wait`.
@@ -321,16 +327,17 @@ lint, a formatter, a test or a harness rule. This needs a [Linear API key](#line
 
 ### Fix rounds
 
-If a finding that blocks is open once at least one check has run at the head and none is still running, and GitHub reports
-no merge conflict, the engine makes the pull request a draft and resumes the session for a fix round. With a conflict, the
-rules of [conflict rounds](#conflict-rounds) apply instead, unless the head has had one and the [verdict](#review-findings)
-is `BLOCK`. The prompt lists all open findings at the head, also
-the NITs. It tells the session to put every fix, including those for failed checks, into one push, and to ask for a new
-review only after that push. If answers are enough, the session pushes nothing and reports the same head, and the next
-pass checks that head again.
+If a finding that blocks is open once at least one check has run at the head and none is still running, and GitHub
+reports no merge conflict, the engine makes the pull request a draft and resumes the session for a fix round. With a
+conflict, the rules of [conflict rounds](#conflict-rounds) apply instead, unless the head has had one and the
+[verdict](#review-findings) is `BLOCK`. The prompt lists all open findings at the head, also the NITs. It tells the
+session to put every fix, including those for failed checks, into one push, and to ask for a new review only after that
+push. If answers are enough, the session pushes nothing and reports the same head, and the next pass checks that head
+again.
 
 - Each head gets one round. If findings are still open after it, the pull request stays a draft and `status` shows them.
-  If the [verdict](#review-findings) at that head is `BLOCK`, the engine also parks the ticket.
+  If the [verdict](#review-findings) at that head is `BLOCK`, the engine parks the ticket instead, and `dispatch.log`
+  has the findings.
 - The engine does not limit the rounds of a ticket. Put a limit into your prompt, and let the session end with
   `parked review-cap`. `round` in the state file has the number of rounds and the head of the last one.
 - A round waits for a slot, a hold and blockers as any other resume, and has its full number of resumes.
@@ -345,9 +352,9 @@ fixes go into the same push.
 
 - The rules of a fix round for slots, holds, blockers and resumes apply here too.
 - Each head gets one conflict round, also if it had a fix round. If GitHub still reports conflicts at that head after
-  the round, the pull request stays a draft and `status` says so. With the verdict `BLOCK` at that head,
-  [another order](#review-findings) applies. `conflict` in the state file has the number of
-  conflict rounds and the head of the last one.
+  the round, the pull request stays a draft and `status` says so. With the verdict `BLOCK` at that head, [another
+  order](#review-findings) applies. `conflict` in the state file has the number of conflict rounds and the head of the
+  last one.
 - The engine does not decide whether the merge needs a new review. The session asks for one unless the review carried
   its verdict to the new head. The shared review of [pcold/actions](https://github.com/pcold/actions) does not carry
   it across a merge that had a conflict.
@@ -451,8 +458,7 @@ the session say which one it was: `base`, `labels`, `comments` or `blocker`.
   every 5 minutes.
 - Pushes that do not change the base, edited comments, approvals and resolved threads are not inputs.
 - The engine records the inputs when it parks the ticket, usually when it collects the result of the session. A change
-  before that, for example while the
-  loop is stopped, does not count. Add another comment then.
+  before that, for example while the loop is stopped, does not count. Add another comment then.
 - If GitHub does not answer, the ticket stays parked. If that happens when it is parked, or if an older engine parked it,
   the next check that gets an answer records the inputs.
 - The engine asks GitHub and Linear separately about the blocker. If one of them does not answer when the ticket is

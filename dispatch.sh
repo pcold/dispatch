@@ -599,9 +599,9 @@ ready_check() { # <pr info> <sha>; prints a value of the check column of PR_ACTI
     elif $commit.oid != $sha then "unlisted"
     elif $all.totalCount > ($runs | length) then "too-many"
     elif any($runs[]; .result == "PENDING" or .result == "EXPECTED") then "running"
-    elif $last == [] then "no-checks"
     # Only now, so that a round knows the result of the checks, but before the failures, which it fixes too.
     elif .blocked then "blocked \(.findings | join(", "))"
+    elif $last == [] then "no-checks"
     elif .findings != [] then "unaddressed \(.findings | join(", "))"
     elif $failed != [] then "failed \($failed | unique | join(", "))"
     elif $missing != [] then "review-missing \($missing | join(", "))"
@@ -1058,6 +1058,7 @@ Every push starts CI and can start a review, and both cost money. So handle what
   cheap and in scope in the same push. Answer the others in one line.
 - Ask for a new review only after that push. If answers are enough, do not push, do not ask for a review, do not edit the
   pull request, and report the same head again. They are never enough while the verdict of the review at the head is BLOCK.
+  If no DEFECT is open then, answer the findings and ask for one new review of the same head.
 
 Answer each finding in its thread, and then resolve the thread (resolveReviewThread). If it is not in a thread, write a
 comment on the pull request with the link to the comment with the finding. Start the answer with one of these:
@@ -1066,7 +1067,7 @@ comment on the pull request with the link to the comment with the finding. Start
 - "🤖 dispatch: No change: <reason>", but not for a DEFECT$defer
 
 The engine does not mark the pull request ready while a finding that blocks has no such answer. It refuses the result
-"ready" while the verdict of the review at the head is BLOCK. After one more round at the same head it parks the ticket.
+"ready" while the verdict of the review at the head is BLOCK. If that head has had a round for this, it parks the ticket.
 
 END
   [ -z "$LOCAL_REVIEW" ] || cat << 'END'

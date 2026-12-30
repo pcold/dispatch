@@ -2328,9 +2328,11 @@ test_ready_is_refused_while_the_verdict_is_block() {
   queue 1; dispatch once; eventually started 1
   has "$prompt" "Only a commit settles a DEFECT"
   dispatch hold 1
+  echo "unparked=This ticket was parked." >> "$T/d/state/ABC-1.state"
   pr "$FINDINGS | $DISPUTED | .isDraft = false"
   finish 1; dispatch once
   eq "$(state 1 status) $(state 1 reason) $(cat "$STUB/flips")" "waiting fix round 1: $left 7 draft=true"
+  eq "$(state 1 unparked)" ""
   dispatch release 1; dispatch once; eventually started 2
   has "$prompt" "- DEFECT at a.sh:5: https://r/0"
   has "$prompt" "- verdict BLOCK at 0123456, which only a new commit or a new review can change: https://github.com/o/r/pull/7#issuecomment-1"
@@ -2357,6 +2359,8 @@ test_only_a_final_verdict_at_the_head_refuses_ready() {
   accepted '.comments = [verdicts("BLOCK at 89abcde")]'
   accepted '.comments = [verdicts("BLOCK at 0123456") | .author.login = "person"]'
   accepted '.comments = [verdicts("BLOCK at 0123456")] | .headRefName = "other"'
+  accepted '.comments = [verdicts("BLOCK at 0123456")] | .isCrossRepository = true'
+  accepted '.comments = [verdicts("BLOCK at 0123456")] | .state = "MERGED"'
   # A running check can be another review of the same head. The ready check judges the verdict after it.
   pr "$FINDINGS | $DISPUTED | .checks[0].status = \"QUEUED\""
   finish 1; dispatch once
@@ -2369,6 +2373,20 @@ test_only_a_final_verdict_at_the_head_refuses_ready() {
   pr "$FINDINGS | .headRefOid = \"89abcdef$SHA\" | .oid = .headRefOid | .comments = [verdicts(\"BLOCK at 89abcde\")]"
   finish 1; dispatch once
   eq "$(state 1 status) $(state 1 reason)" "waiting fix round 2: unaddressed review findings: verdict BLOCK at 89abcde"
+}
+test_verdict_counts_at_a_head_without_checks() {
+  queue 1; dispatch once; eventually started 1; dispatch hold 1
+  pr "$FINDINGS | $DISPUTED | .checks = []"
+  finish 1; dispatch once
+  eq "$(state 1 status) $(state 1 round)" "waiting 1 $SHA"
+}
+test_ready_is_not_parked_before_the_pull_request_is_a_draft() {
+  queue 1; dispatch once; eventually started 1; round_done
+  pr "$FINDINGS | $DISPUTED | .isDraft = false"
+  touch "$STUB/flip-down"; finish 1; dispatch once
+  eq "$(state 1 status)" "done"
+  rm "${STUB:?}/flip-down"; dispatch once
+  eq "$(state 1 status) $(cat "$STUB/flips")" "parked 7 draft=true"
 }
 test_verdict_counts_at_a_head_without_a_local_review() {
   workflow; config LOCAL_REVIEW=review.yml
