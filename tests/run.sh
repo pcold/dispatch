@@ -2167,6 +2167,13 @@ test_mark_of_a_person_after_the_engine_was_killed_is_kept() {
   marked User 02
   checked ".isDraft = false | $bad" in_review "failed checks: test" ""
 }
+test_mark_of_a_person_just_before_that_of_the_engine_is_kept() {
+  reported
+  pushed 01
+  touch "$STUB/flip-late"; checked . in_review "PR #7 is marked ready, not confirmed yet" ""; rm "${STUB:?}/flip-late"
+  marked User 02
+  checked '.isDraft = false | .checks[0].conclusion = "FAILURE"' in_review "failed checks: test" ""
+}
 test_ready_check_refuses() {
   local back="7 draft=true" old='.startedAt = "2025-01-01T00:00:00Z"' new='.startedAt = "2027-01-01T00:00:00Z"'
   reported

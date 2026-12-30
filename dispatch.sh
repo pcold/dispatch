@@ -442,7 +442,7 @@ stays_ready() { # <ticket> <pr>; 0 if a person marked it ready and nobody has pu
   [[ ! "$pushed" > "$at" ]]
 }
 set_draft() { # <ticket> <draft|ready> <pr> <sha> <reason>; leaves a pull request ready if stays_ready
-  local undo="" at="" unread="$1: could not read who marked PR #$3 ready, or when its branch was last pushed"
+  local undo="" at="" said code unread="$1: could not read who marked PR #$3 ready, or when its branch was last pushed"
   if [ "$2" = ready ]; then
     read -r at _ <<< "$(last_mark "$1" "$3")"
     [ -n "$at" ] || { log "$unread"; return 1; }
@@ -451,9 +451,13 @@ set_draft() { # <ticket> <draft|ready> <pr> <sha> <reason>; leaves a pull reques
     stays_ready "$1" "$3"
     case "$?" in 0) return 0 ;; 2) log "$unread"; return 1 ;; esac
   fi
-  if gh pr ready "$3" -R "$GH_REPO" ${undo:+"$undo"} < /dev/null > /dev/null 2>> "$DISPATCH_HOME/dispatch.log"; then
-    # Only now. If the engine is stopped before this, its mark counts as that of a person, and never the other way around.
-    [ "$2" != ready ] || sset "$1" marked "$3 $at"
+  said="$(gh pr ready "$3" -R "$GH_REPO" ${undo:+"$undo"} 2>&1 > /dev/null < /dev/null)"
+  code="$?"
+  [ -z "$said" ] || printf '%s\n' "$said" >> "$DISPATCH_HOME/dispatch.log"
+  if [ "$code" = 0 ]; then
+    # Only now, so that a mark counts as that of a person if the engine is killed before this. gh also succeeds if somebody
+    # else has just marked the pull request ready, and says so.
+    if [ "$2" = ready ] && [[ "$said" != *"is already"* ]]; then sset "$1" marked "$3 $at"; fi
     log "$1: PR #$3 -> $2 at $4: $5"
   else
     log "$1: could not change PR #$3 to $2 at $4: $5"

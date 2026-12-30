@@ -233,7 +233,7 @@ pull request and each failed one, with the reason and the SHA. A failed change i
   - The engine recognizes its own mark, although it can have the GitHub account of that person. It cannot tell a session with
     the same account from the person. It also does not recognize its own mark after `cleanup`, if an older engine made it, if
     GitHub changed the pull request but reported an error, or if the engine was killed right after the change. All of these
-    count as a person.
+    count as a person. Only if a person marks it ready within the same second as the engine, that counts as the engine.
   - If GitHub does not say who marked it or when the last push was, the pull request stays as it is, and the next pass
     asks again.
 - The table also applies if a person made the pull request a draft, and if the ticket is held or blocked. To keep the
