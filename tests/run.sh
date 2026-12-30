@@ -5,13 +5,14 @@
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SHA=0123456789abcdef0123456789abcdef01234567
+GRACE=10 # half seconds that the processes of the last test have to end
 
 fail() { echo "    $*" >&2; exit 1; }
 eq() { [ "$1" = "$2" ] || fail "expected '$2', got '$1'"; }
 has() { grep -qF -- "$2" "$1" || fail "$1 does not contain '$2'"; }
 eventually() { # <command...>
   local i=0
-  until "$@"; do i=$((i + 1)); [ "$i" -lt 100 ] || fail "timed out: $*"; sleep 0.1; done
+  until "$@"; do i=$((i + 1)); [ "$i" -lt 500 ] || fail "timed out: $*"; sleep 0.02; done
 }
 
 setup() {
@@ -19,7 +20,8 @@ setup() {
   export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com
   export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
   # The tests can run in a dispatched session, which has settings of its own engine.
-  unset GIT_CONFIG_COUNT BASH_MAX_TIMEOUT_MS LINEAR_API_KEY "${!DISPATCH_@}"
+  # A copy of the suite must not write to the summary of the CI job.
+  unset GIT_CONFIG_COUNT BASH_MAX_TIMEOUT_MS LINEAR_API_KEY GITHUB_STEP_SUMMARY "${!DISPATCH_@}"
   mkdir -p "$STUB/release" "$STUB/linear" "$HOME" "$T/d/tickets"
   printf '%s\n' usage example-plugin:poteto-mode my-mode > "$STUB/commands"
   printf '#!/bin/sh\necho "$@" >> "%s/notified"\n' "$T" > "$T/notify"
@@ -3564,7 +3566,7 @@ suite_with() { # <tests>; prints the path of a copy of this suite with these tes
   # The copy uses the scripts of this repository, so it can still stop its loops when the directory of this run is gone.
   {
     sed '/^echo "bash /,$d' "$ROOT/tests/run.sh"
-    printf 'ROOT=%q\n%s\n' "$ROOT" "$1"
+    printf 'ROOT=%q GRACE=2\n%s\n' "$ROOT" "$1"
     sed -n '/^echo "bash /,$p' "$ROOT/tests/run.sh"
   } > "$T/copy.sh"
   echo "$T/copy.sh"
@@ -3634,6 +3636,19 @@ test_loop_of_an_interrupted_suite_is_stopped() {
     rm "${T:?}/started"
   done
 }
+test_summary_lists_the_slowest_tests() {
+  local suite
+  # Without the real setup, because only the times matter here.
+  suite="$(suite_with 'setup() { mkdir -p "$T/stub/release"; }
+  for n in 1 2 3 4 5 6 7 8 9 10 11; do eval "test_copy_$n() { :; }"; done
+  test_copy_7() { sleep 0.5; }
+  test_copy_9() { sleep 1; exit 1; }')"
+  ! GITHUB_STEP_SUMMARY="$T/summary" TMPDIR="$T" "$BASH" "$suite" '^test_copy' > "$T/out" 2>&1 || fail "the suite passed"
+  grep -qE '^FAIL test_copy_9 \([0-9]+[.,][0-9]+ s\)$' "$T/out" || fail "the output has no time"
+  has "$T/summary" "### Slowest tests, bash $BASH_VERSION"
+  eq "$(sed -n 's/^| \(test_[a-z0-9_]*\) |.*/\1/p' "$T/summary" | head -n 2 | tr '\n' ' ')" "test_copy_9 test_copy_7 "
+  eq "$(grep -c '^| test_' "$T/summary")" 10
+}
 
 echo "bash $BASH_VERSION"
 # npm writes node_modules/.package-lock.json at the end of an installation.
@@ -3655,21 +3670,35 @@ clean_up() {
 }
 trap clean_up EXIT
 trap 'exit 1' HUP INT TERM
-failed=0 requests="$SUITE/requests"
+run_test() { # <name>, with its directory in T
+  if (setup && "$1" && only_declared_transitions); then result="ok  "; else result=FAIL; failed=1; fi
+  # Let every remaining stub session exit before its directory is removed.
+  for n in 1 2 3 4 5; do printf '0\n\n' > "$T/stub/release/ABC-$n"; done
+  for n in {1..25}; do [ -n "$(survivors)" ] || break; sleep 0.02; done
+}
+failed=0 requests="$SUITE/requests" TIMEFORMAT=%1R
 mkdir "$requests"
 for name in $(declare -F | awk '{ print $3 }' | grep '^test_' | grep -e "${1:-.}"); do
   T="$SUITE/$name"
   mkdir "$T"
-  if (setup && "$name" && only_declared_transitions); then echo "ok   $name"; else echo "FAIL $name"; failed=1; fi
-  # Let every remaining stub session exit before its directory is removed.
-  for n in 1 2 3 4 5; do printf '0\n\n' > "$T/stub/release/ABC-$n"; done
-  for n in 1 2 3 4 5; do [ -n "$(survivors)" ] || break; sleep 0.1; done
+  # Only the time goes to the file. The test keeps the standard error of the suite.
+  { time run_test "$name" 2>&3 3>&-; } 3>&2 2> "$SUITE/time"
+  seconds="$(cat "$SUITE/time")"
+  echo "$result $name ($seconds s)"
+  echo "$seconds $name" >> "$SUITE/times"
   [ ! -d "$T/stub/requests" ] || mv "$T/stub/requests" "$requests/$name"
   rm -rf "${T:?}"
 done
 # A job can need a moment to end after its session.
-for n in 1 2 3 4 5 6 7 8 9 10; do [ -n "$(survivors)" ] || break; sleep 0.5; done
+for ((n = 0; n < GRACE; n++)); do [ -n "$(survivors)" ] || break; sleep 0.5; done
 left="$(survivors)"
 [ -z "$left" ] || { printf 'FAIL processes outlived the tests:\n%s\n' "$left"; failed=1; }
 node "$ROOT/tests/graphql.mjs" "$requests" || failed=1 # only once, because each start of node takes time
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f "$SUITE/times" ]; then
+  {
+    printf '### Slowest tests, bash %s\n\n| Test | Seconds |\n| --- | ---: |\n' "$BASH_VERSION"
+    sort -rn "$SUITE/times" | head -n 10 | awk '{ print "| " $2 " | " $1 " |" }'
+    printf '\nAll tests took %s s.\n' "$SECONDS"
+  } >> "$GITHUB_STEP_SUMMARY"
+fi
 exit "$failed"

@@ -70,8 +70,8 @@ echo '{"type":"system","subtype":"init","session_id":"'"$session"'"}'
 [ ! -f "$STUB/build" ] || ("$DISPATCH_ENGINE/build-lock.sh" bash "$STUB/build" > /dev/null 2>&1 &)
 i=0
 until [ -f "$STUB/release/$ticket" ]; do
-  i=$((i + 1)); if [ "$i" -ge 600 ] || [ ! -d "$STUB" ]; then exit 99; fi
-  sleep 0.1
+  i=$((i + 1)); if [ "$i" -ge 3000 ] || [ ! -d "$STUB" ]; then exit 99; fi
+  sleep 0.02
 done
 tail -n +2 "$STUB/release/$ticket" | jq -Rsc --arg s "$session" '{type: "result", session_id: $s, result: .}'
 code="$(head -n 1 "$STUB/release/$ticket")"
