@@ -915,7 +915,7 @@ test_build_lock_never_outlives_its_job() {
   read -r build child < "$T/pids"
   sleep 60 & waiter="$!"
   DISPATCH_JOB_PID="$waiter" BUILD_LOCK="$T/d/build.lock" "$BASH" "$ROOT/build-lock.sh" touch "$T/late" 2>/dev/null &
-  kill "$waiter"
+  kill -9 "$waiter" # a SIGTERM can get lost while the shell still starts the command
   wait "$!"; eq "$?" 1
   kill -9 "$(state 1 pid)"; eventually gone "$(state 1 pid)"
   DISPATCH_JOB_PID="$waiter" BUILD_LOCK="$T/free.lock" "$BASH" "$ROOT/build-lock.sh" touch "$T/late" 2>/dev/null
@@ -3630,7 +3630,8 @@ test_loop_of_an_interrupted_suite_is_stopped() {
     kill "-${signal% *}" -- "${signal#* }$pid"
     ! wait "$pid" || fail "the suite passed after $signal"
     trap - EXIT
-    eq "$signal: $(ps -axww -o pgid=,stat=,command= | awk -v group="$pid" '$1 == group && $2 !~ /^Z/')" "$signal: "
+    # A stopped loop can leave its last pause (LOOP_SLEEP=1) behind, which ends by itself.
+    eq "$signal: $(ps -axww -o pgid=,stat=,command= | awk -v group="$pid" '$1 == group && $2 !~ /^Z/ && $3 " " $4 != "sleep 1"')" "$signal: "
     [ ! -e "$T/started.next" ] || fail "the suite went on after $signal"
     eq "$(find "$T" -maxdepth 1 -name 'dispatch-tests.*')" ""
     rm "${T:?}/started"
