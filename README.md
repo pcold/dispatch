@@ -145,8 +145,9 @@ path of the workflow in the repository, such as `.github/workflows/claude-review
 
 The same git hook then reviews the pushed commit against `origin/<BASE_BRANCH>`, after the project's own `pre-push` hook. It
 takes the inputs, such as the contract and the models, from the workflow in that commit. It fetches the version of
-`pcold/actions` that the workflow names and uses its prompt, model choice and verdict. The review runs through `claude -p` on
-the subscription, also if the CI pays for its own with API credits.
+`pcold/actions` that the workflow names and uses its prompt, model choice and verdict. If the workflow names the local path
+`./.github/workflows/claude-review.yml`, as in `pcold/actions` itself, the hook uses `claude-review/` in the pushed commit
+instead. The review runs through `claude -p` on the subscription, also if the CI pays for its own with API credits.
 
 - With a DEFECT, the push is refused, and the session gets all findings. It fixes them and pushes again. Other findings are
   printed too, but do not stop the push.
@@ -157,8 +158,9 @@ the subscription, also if the CI pays for its own with API credits.
 - If a DEFECT is wrong, the session commits a test that pins the behavior and says so in the commit message. The review
   reads the commits, and also the title and the description of the open pull request.
 - A review that does not finish refuses the push too, but does not use a fix attempt. This happens if GitHub or Claude
-  does not answer, if the contract does not exist, or if the hook cannot read the workflow. As inputs it reads `|` blocks
-  and plain or quoted text on one line. It reads no expressions such as `${{ vars.MODEL }}`, and no `\` in double quotes.
+  does not answer, if the contract does not exist, if the workflow names any other review, or if the hook cannot read the
+  workflow. As inputs it reads `|` blocks and plain or quoted text on one line. It reads no expressions such as
+  `${{ vars.MODEL }}`, and no `\` in double quotes.
 - Each commit is reviewed once. If a push fails after its review, for example because an SSH connection was closed
   meanwhile, the next push of the same commit needs no new review.
 - A review can take as long as `timeout-minutes` of the workflow, by default 25 minutes and at most 28, without any output
