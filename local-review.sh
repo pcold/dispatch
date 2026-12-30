@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # local-review.sh <sha> <branch>: runs the review of the CI on a commit, and fails unless it finds no DEFECT.
 # git-hook.sh starts it before a push, in the worktree of the ticket. DISPATCH_LOCAL_REVIEW is the path of the project's
-# review workflow, and DISPATCH_REVIEWS is the file that gets one line of JSON for each round.
+# review workflow, and DISPATCH_REVIEWS is the file that gets one line of JSON for each review. reviews.sh decides when they stop.
 set -u
 umask 077
 sha="$1" branch="$2" engine="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-fix_attempts=1 # a DEFECT after these parks the ticket, so no push gets a third review
 refuse() { echo "dispatch: refused to push $branch: $*" >&2; exit 1; }
 
 plain_git() { # git in a repository of its own, so that no setting of the clone, the user or the session applies
@@ -32,38 +31,30 @@ review() { # prints the result as JSON
   [ -n "$ref" ] || { echo "$DISPATCH_LOCAL_REVIEW does not use the review of pcold/actions" >&2; return 1; }
   git init -q "$tmp/action" && git -C "$tmp/action" fetch -q --depth 1 https://github.com/pcold/actions "$ref" &&
     git -C "$tmp/action" checkout -q FETCH_HEAD || return
+  "$engine/reviews.sh" "$DISPATCH_REVIEWS" earlier > "$tmp/earlier" || return
   cd "$tmp/tree" && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 node "$engine/local-review.mjs" "$tmp/action" \
-    "$DISPATCH_LOCAL_REVIEW" "$tmp/changes" "$base" "$sha"
+    "$DISPATCH_LOCAL_REVIEW" "$tmp/changes" "$base" "$sha" "$tmp/earlier"
 }
 
 # A head keeps its result, so that a push that failed afterwards does not pay for another review.
-record="$(jq -sc --arg head "$sha" '(last | select(.parks)) // ([.[] | select(.head == $head)] | last) // empty' \
-  "$DISPATCH_REVIEWS" 2> /dev/null)"
+record="$(jq -sc --arg head "$sha" '[.[] | select(.head == $head)] | last // empty' "$DISPATCH_REVIEWS" 2> /dev/null)"
 if [ -z "$record" ]; then
+  "$engine/reviews.sh" "$DISPATCH_REVIEWS" gate || exit 1
   # Even if the review does not finish, the engine must see that the ticket needs one.
   : >> "$DISPATCH_REVIEWS" || refuse "could not write the local reviews"
   tmp="$(mktemp -d)" || refuse "no temporary directory"
   trap 'rm -rf "${tmp:?}"' EXIT
   echo "dispatch: reviewing $sha before the push. This can take many minutes." >&2
   result="$(review)" || refuse "the local review did not finish. Push again to repeat it."
-  last="$(tail -n 1 "$DISPATCH_REVIEWS" 2> /dev/null)"
-  # The same head twice in a row is one round. Two pushes of it can run at once.
   record="$(printf '%s' "$result" | jq -c --arg ticket "$(basename "$DISPATCH_REVIEWS" .reviews)" --arg head "$sha" \
-    --argjson last "${last:-null}" --argjson fix_attempts "$fix_attempts" '
-      {ticket: $ticket, time: (now | floor), head: $head, round: (if ($last.defects // 0) == 0 then 1
-        elif $last.head == $head then $last.round else $last.round + 1 end)} + . |
-      .parks = (.defects > 0 and .round > $fix_attempts)')"
+    '{ticket: $ticket, time: (now | floor), head: $head} + .')"
   if [ -z "$record" ] || ! printf '%s\n' "$record" >> "$DISPATCH_REVIEWS"; then
     refuse "could not save the local review"
   fi
 fi
-read -r reviewed defects round parks verdict <<< "$(printf '%s' "$record" |
-  jq -r '"\(.head) \(.defects) \(.round) \(.parks) \(.verdict)"')"
-echo "dispatch: local review of $reviewed: $verdict, $defects DEFECT" >&2
+read -r defects verdict <<< "$(printf '%s' "$record" | jq -r '"\(.defects) \(.verdict)"')"
+echo "dispatch: local review of $sha: $verdict, $defects DEFECT" >&2
 printf '%s' "$record" | jq -r '.findings[] | "- \(.severity) at \(.path):\(.line): \(.body)"' >&2
 [ "$defects" != 0 ] || exit 0
-[ "$parks" != true ] ||
-  refuse "a DEFECT is left after fix attempt $fix_attempts of $fix_attempts, so the engine parks the ticket." \
-    "End with DISPATCH_RESULT: parked review-cap"
-refuse "the local review found a DEFECT. Fix the findings, commit and push again." \
-  "This is fix attempt $round of $fix_attempts."
+"$engine/reviews.sh" "$DISPATCH_REVIEWS" gate || exit 1
+refuse "the local review found a DEFECT. Fix the findings, commit and push again. The next review must find fewer than $defects."

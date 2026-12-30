@@ -14,7 +14,7 @@ fi
 pushes="$DISPATCH_PUSH_GUARD/pushes" new=""
 refuse() { echo "dispatch: refused to push to $*" >&2; exit 1; }
 over_cap() { # <remote>
-  : > "$DISPATCH_PUSH_GUARD/refused"
+  echo "of CI_CAP=$DISPATCH_CI_CAP" > "$DISPATCH_PUSH_GUARD/refused"
   refuse "$1: the ticket has used its $DISPATCH_CI_CAP pushes (CI_CAP). End with DISPATCH_RESULT: parked review-cap"
 }
 refs="$(cat)" # <local ref> <local id> <remote ref> <remote id> on each line; the local ref can contain spaces
@@ -47,11 +47,16 @@ fi
 if [ -x "$hook" ]; then
   if [ -n "$refs" ]; then printf '%s\n' "$refs"; fi | "$hook" "$@" || exit
 fi
-if [ -n "${DISPATCH_LOCAL_REVIEW:-}" ]; then
-  while read -r sha branch; do
-    [ -z "$sha" ] || "$DISPATCH_ENGINE/local-review.sh" "$sha" "$branch" < /dev/null || exit 1
-  done <<< "$heads"
-fi
+while read -r sha branch; do
+  [ -n "$sha" ] || continue
+  # The dispatch.sh of an older engine sets no cap here either.
+  if [ -n "$new" ] && [ -n "${DISPATCH_REVIEW_CAP:-}" ]; then
+    "$DISPATCH_ENGINE/reviews.sh" "$DISPATCH_REVIEWS" fetch "$DISPATCH_GH_REPO" "$branch" ||
+      refuse "$1: could not read the reviews of its pull request. Push again."
+    [ -n "${DISPATCH_LOCAL_REVIEW:-}" ] || "$DISPATCH_ENGINE/reviews.sh" "$DISPATCH_REVIEWS" gate || exit 1
+  fi
+  [ -z "${DISPATCH_LOCAL_REVIEW:-}" ] || "$DISPATCH_ENGINE/local-review.sh" "$sha" "$branch" < /dev/null || exit 1
+done <<< "$heads"
 [ -n "$new" ] || exit 0
 # Another push can have used up the cap while the hooks above ran. So this check and the count are one step under a lock.
 # shellcheck disable=SC2016

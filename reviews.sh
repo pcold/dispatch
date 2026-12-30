@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# reviews.sh <reviews file> <command>: the AI reviews of a ticket, and whether they still make progress.
+# state/ABC-12.reviews has one line of JSON for each local review, and state/ABC-12.ci-reviews one for each review of the CI.
+#   fetch <repository> <branch>  adds the last review of the open pull request, if it is a new one
+#   stop      prints why no other review or fix round may start, or nothing. DISPATCH_REVIEW_CAP is the limit
+#   gate      fails if "stop" prints something, and tells the engine that a push was refused for it
+#   earlier   prints the DEFECTs so far, for the next local review
+#   status    prints the number of reviews and the last DEFECT counts
+#   reset     a person lets the ticket go on, so what is there does not count any more
+# shellcheck disable=SC2016
+set -u
+umask 077
+file="$1" ci="${1%.reviews}.ci-reviews" cap="${DISPATCH_REVIEW_CAP:-5}"
+
+judge() { # <jq filter>; its input has the reviews that count, in their order, and their number
+  cat "$ci" "$file" 2> /dev/null | jq -rs --argjson cap "$cap" '
+    (map(select(.old) | .ci // 0) | max // 0) as $before | map(select(.old | not)) | sort_by(.time) |
+    # Two pushes can run at once and record the same review.
+    reduce .[] as $new ([]; if any(.[]; .ci == $new.ci and (.ci or .head == $new.head)) then . else . + [$new] end) |
+    # The CI counts its own reviews, so one that nobody has seen here counts too.
+    {reviews: ., count: ((map(select(.ci == null)) | length) + ([(map(.ci // 0) | max // 0) - $before, 0] | max))} |
+    def defects: .findings[]? | select(.severity == "DEFECT");
+    def places: map("\(.path):\(.line)") | join(", ") | if . == "" then . else ": " + . end;
+    '"$1"
+}
+stop() {
+  judge '.reviews[-1] as $new | .reviews[-2] as $old | ($new.defects // 0) as $now | ($old.defects // 0) as $then |
+    [$new | defects | select(.posted)] as $back |
+    if $now > 0 and ($new.again or ($back != [] and any(.reviews[:-1][]; .defects > 0))) then
+      "a DEFECT that was already reported is back\($back | places)"
+    elif $now > 0 and $then > 0 and $now >= $then then
+      "the DEFECT count did not drop, from \($then) to \($now)\([$new | defects] | places)"
+    elif .count >= $cap then
+      "all \($cap) reviews are used (REVIEW_CAP)" + if $now > 0 then ", and the last one found a DEFECT" else "" end
+    else empty end | gsub("[[:cntrl:]]"; " ")'
+}
+fetch() { # <repository> <branch>
+  local answer line
+  answer="$(gh api graphql -f owner="${1%%/*}" -f repo="${1#*/}" -f branch="$2" -f query='
+    query($owner: String!, $repo: String!, $branch: String!) { repository(owner: $owner, name: $repo) {
+      pullRequests(headRefName: $branch, states: OPEN, first: 30) { nodes {
+        isCrossRepository
+        comments(last: 100) { nodes { author { login } createdAt body } }
+        reviewThreads(last: 100) { nodes { path line originalLine
+          first: comments(first: 1) { nodes { author { login } createdAt body } } } }
+        commits(last: 100) { nodes { commit { oid committedDate } } }
+      } }
+    } }' < /dev/null)" || return
+  # The format is that of the shared review in pcold/actions. While a review runs, there is no verdict.
+  line="$(printf '%s' "$answer" | jq -c --argjson last "$(tail -n 1 "$ci" 2> /dev/null | grep . || echo null)" '
+    def by_review: .author.login == "github-actions";
+    [.data.repository.pullRequests.nodes[] | select(.isCrossRepository | not)][0] // empty | . as $pr |
+    [.comments.nodes[] | select(by_review and (.body | startswith("<!-- claude-review -->"))) | .body][0] // empty |
+    [splits("\r?\n")] as $lines |
+    def found($regex): [$lines[] | capture($regex) | .x] | last;
+    found("^<!-- claude-review-head: (?<x>[0-9a-f]{40}) ") as $head |
+    found("^\\*\\*Verdict: [A-Z ]+\\*\\* at `(?<x>[0-9a-f]{7})`$") as $at |
+    (found("^<!-- claude-review-history: (?<x>[0-9]+) ") // "1" | tonumber) as $number |
+    (found("^- DEFECT: (?<x>[0-9]+)$") // "0" | tonumber) as $defects |
+    select($head and $at and ($head | startswith($at)) and $number > ($last.ci // 0)) |
+    ([$pr.commits.nodes[].commit | select(.oid == $head) | .committedDate][0] // "") as $since |
+    # The review writes a comment only for a new finding, but counts every one that still stands.
+    [($pr.reviewThreads.nodes[] | {path, line: (.line // .originalLine)} + .first.nodes[0]), $pr.comments.nodes[] |
+      select(by_review and .createdAt > $since) | . as $comment | .body |
+      capture("^(`(?<path>.+?):(?<line>[0-9]+)` )?\\*\\*DEFECT\\*\\* ") |
+      {severity: "DEFECT", path: ($comment.path // .path), line: ($comment.line // .line), body: $comment.body}] as $new |
+    {ci: $number, time: (now | floor), head: $head, defects: $defects, findings: $new, again: ($defects > 0 and ($last.old | not) and
+      ($last.defects // 0) > 0 and ($defects > ($new | length) or $last.head == $head))}')" || return
+  [ -z "$line" ] || printf '%s\n' "$line" >> "$ci"
+}
+
+case "$2" in
+  fetch) fetch "$3" "$4" ;;
+  stop) stop ;;
+  gate)
+    why="$(stop)" || exit 1
+    [ -n "$why" ] || exit 0
+    echo "$why" > "$DISPATCH_PUSH_GUARD/refused"
+    echo "dispatch: refused to push, because $why. End with DISPATCH_RESULT: parked review-cap" >&2
+    exit 1
+    ;;
+  earlier) judge '.reviews[] | defects | "- \(.path):\(.line): \(.body)"' ;;
+  status) judge '"reviews=\(.count) defects=\(.reviews[-5:] | map(.defects) | join(","))"' ;;
+  reset)
+    for name in "$file" "$ci"; do
+      [ ! -s "$name" ] || { jq -c '.old = true' "$name" > "$name.tmp" && mv -f "$name.tmp" "$name"; } || exit 1
+    done
+    ;;
+esac

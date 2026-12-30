@@ -139,29 +139,29 @@ the subscription, also if the CI pays for its own with API credits.
 
 - With a DEFECT, the push is refused, and the session gets all findings. It fixes them and pushes again. Other findings are
   printed too, but do not stop the push.
-- The second reviewed commit in a row with a DEFECT parks the ticket as `review-cap`, so there is never a third review
-  before the same push. The engine does so when the session ends, whatever it reports, and `dispatch.log` has the places
-  of the DEFECTs. A push that passes gives the ticket its fix attempt again, and so does a new [input](#parked-tickets)
-  of the parked ticket.
+- This goes on while each review finds fewer DEFECTs than the one before. Every review covers the whole diff, and gets the
+  DEFECTs of the earlier ones, so that it can say which of them still stand or are back.
+- Without [progress](#progress-of-the-reviews), the hook refuses every further push, and the engine parks the ticket as
+  `review-cap` when the session ends, whatever it reports.
 - If a DEFECT is wrong, the session commits a test that pins the behavior and says so in the commit message. The review
   reads the commits, and also the title and the description of the open pull request.
-- A review that does not finish refuses the push too, but does not use a fix attempt. This happens if GitHub or Claude
+- A review that does not finish refuses the push too, but does not count. This happens if GitHub or Claude
   does not answer, if the contract does not exist, or if the hook cannot read the workflow. As inputs it reads `|` blocks
   and plain or quoted text on one line. It reads no expressions such as `${{ vars.MODEL }}`, and no `\` in double quotes.
 - Each commit is reviewed once. If a push fails after its review, for example because an SSH connection was closed
   meanwhile, the next push of the same commit needs no new review.
 - A review can take as long as `timeout-minutes` of the workflow, by default 25 minutes and at most 28, without any output
   of the session. Keep `STALL_TIMEOUT` above that. It also counts for `PROGRESS_TIMEOUT` and `JOB_BUDGET`, so raise them
-  if a ticket needs more fix attempts. The engine raises the limit for one command of a session to 30 minutes. The whole push
+  if a ticket needs several reviews. The engine raises the limit for one command of a session to 30 minutes. The whole push
   must fit into that, with the project's own `pre-push` hook, or it is stopped and its review is lost.
 - `REPO_DIR` must be a full clone, neither shallow nor partial.
 - `git push --no-verify` skips the review. If the session then reports a head that has not passed, the
   [ready check](#ready-check) keeps the pull request a draft. This applies from the first push of the ticket that starts a
   review, also if that review does not finish.
 
-`state/ABC-12.reviews` has one line of JSON for each review, with the fields `ticket`, `time`, `head`, `round`, `verdict`,
-`defects`, `model`, `findings` and `parks`. `cleanup` moves the lines to `local-reviews.jsonl`. Compare them with
-[`findings.jsonl`](#review-findings) to see what only the CI found.
+`state/ABC-12.reviews` has one line of JSON for each review, with the fields `ticket`, `time`, `head`, `verdict`, `defects`,
+`model` and `findings`, and with `old` if it no longer counts. `cleanup` moves the lines to `local-reviews.jsonl`.
+Compare them with [`findings.jsonl`](#review-findings) to see what only the CI found.
 
 ## Ready check
 
@@ -233,10 +233,10 @@ pull request and each failed one, with the reason and the SHA. A failed change i
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `too-many` | any | `wait` | `more than 100 checks at the head, which the engine cannot read` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `running` | any | `wait` | `checks are still running` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | any | `*/CONFLICTING` | `conflict` | `PR #<pr> has merge conflicts` |
-| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | any | `*/CONFLICTING/capped` | `park` | `PR #<pr> has merge conflicts, and no round is left under <detail>` |
+| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | any | `*/CONFLICTING/capped` | `park` | `PR #<pr> has merge conflicts, and no round is left because <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `blocked` | any | `round` | `unaddressed review findings: <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `still-blocked` | any | `park` | `the review verdict is BLOCK after a fix round at this head: <detail>` |
-| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `capped` | any | `park` | `no fix round is left under <detail>` |
+| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `capped` | any | `park` | `no fix round is left because <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | any | `*/CONFLICTING/again` | `draft` | `PR #<pr> still has merge conflicts after a conflict round at this head` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `no-checks` | any | `draft` | `no check has run at the head` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `unaddressed` | any | `round` | `unaddressed review findings: <detail>` |
@@ -386,8 +386,8 @@ again.
 - Each head gets one round. If findings are still open after it, the pull request stays as it is and `status` shows them.
   If the [verdict](#review-findings) at that head is `BLOCK`, the engine parks the ticket instead, and `dispatch.log`
   has the findings.
-- A ticket gets at most `REVIEW_CAP` rounds. See [Caps](#caps). `round` in the state file has the number of rounds and the
-  head of the last one.
+- A ticket gets rounds as long as its reviews make [progress](#progress-of-the-reviews). `round` in the state file has
+  the number of rounds and the head of the last one.
 - A round waits for a slot, a hold and blockers as any other resume, and has its full number of resumes.
 
 ### Conflict rounds
@@ -407,12 +407,34 @@ fixes go into the same push.
   its verdict to the new head. The shared review of [pcold/actions](https://github.com/pcold/actions) does not carry
   it across a merge that had a conflict.
 
+### Progress of the reviews
+
+Fixes and full reviews go on without a person while the ticket makes progress. The engine starts no other fix round, and
+the hook refuses every further push, if one of these is true. The reason of the parked ticket says which:
+
+- A DEFECT that was already reported is back or still stands.
+- The number of DEFECTs did not drop since the review before. After a review without a DEFECT, any number is a new start.
+- The ticket has used `REVIEW_CAP` reviews in total, [local ones](#local-review) and those of the CI, whatever the
+  progress.
+
+`status` shows the number of reviews of each ticket and the DEFECT counts of the last five, such as
+`reviews=3 defects=4,2,1`.
+
+- The engine reads the reviews of the CI from the summary comment of the shared review of
+  [pcold/actions](https://github.com/pcold/actions), before each push and when it checks the pull request. That comment
+  has the number of reviews. The engine sees only the last review, so one that it missed has no DEFECT count.
+- The CI review comments only on a new DEFECT, but counts all that stand. So if it counts more than it has commented on
+  since the last push, one is back.
+- If the CI reviews the same head again and still finds a DEFECT, that one still stands.
+- A push starts the review of the CI by itself, and the engine cannot stop that one. So with `LOCAL_REVIEW`, the CI can
+  add one more review after the last local one.
+- [Self-reviews](#self-reviews) do not count, because they have limits of their own.
+
 ### Caps
 
 Reviews and CI runs cost money, also on runners of your own. So each ticket has two caps:
 
-- `REVIEW_CAP` is the number of fix rounds. Only a finding that blocks or the [verdict](#review-findings) `BLOCK` starts
-  one, so a NIT that does not block never counts. Conflict rounds do not count either.
+- `REVIEW_CAP` is the number of [reviews](#progress-of-the-reviews), local ones and those of the CI.
 - `CI_CAP` is the number of pushes from the sessions of the ticket, because a push starts one CI run. This includes the
   pushes of conflict rounds and those before the pull request is open. A git hook counts them. Another try to push the
   same head does not count again. A push that the remote rejects counts, but a dry run or one that a hook refuses does not.
@@ -420,21 +442,23 @@ Reviews and CI runs cost money, also on runners of your own. So each ticket has 
 
 A ticket may use its caps fully. It is parked as `review-cap` when it needs more:
 
-- A finding that blocks or the verdict `BLOCK` would start another fix round, and `REVIEW_CAP` or `CI_CAP` is used up.
-- A merge conflict would start another conflict round, and `CI_CAP` is used up. If a finding that blocks is open too, a
-  used-up `REVIEW_CAP` also parks the ticket, because the conflict round would fix that finding.
-- The hook has refused a push because of `CI_CAP`, and the session then ends without a ready pull request. If it reports
+- A finding that blocks or the verdict `BLOCK` would start another fix round, and the reviews make no
+  [progress](#progress-of-the-reviews), or `REVIEW_CAP` or `CI_CAP` is used up.
+- A merge conflict would start another conflict round, and `CI_CAP` is used up. If a finding that blocks is open too, the
+  rule for fix rounds also applies, because the conflict round would fix that finding.
+- The hook has refused a push because of a cap, and the session then ends without a ready pull request. If it reports
   another [reason](#parked-tickets) to park, that one counts.
-- The [local review](#local-review) parks the ticket.
+- The hook has refused a push because the last review found a DEFECT and no other one may start. This counts whatever the
+  session reports.
 - The [verdict](#review-findings) at the head is still `BLOCK` after its rounds.
 - The session itself reports `parked review-cap`, for example because of a limit in your prompt.
 
 The engine then makes the pull request a draft, unless [a person decided that it is ready](#ready-check), and escalates
-once, as for every [parked ticket](#parked-tickets). If the
-engine or its hook finds a cap used up, the message also names that cap. If the engine cannot change the pull request or
-save the event, the next pass tries again. To go on, raise the cap if you want, and then give the ticket a new
-[input](#parked-tickets), such as a comment on its pull request. That sets both counts to zero if the reason is
-`review-cap`, and so does `cleanup`.
+once, as for every [parked ticket](#parked-tickets). If the engine or its hook finds a cap used up, the message also says
+which one, or why there was no progress. If the engine cannot change the pull request or save the event, the next pass
+tries again. To go on, raise the cap if you want, and then give the ticket a new [input](#parked-tickets), such as a
+comment on its pull request. That sets both counts to zero if the reason is `review-cap`. `cleanup` also forgets both, but
+the CI goes on with its own number of reviews of an open pull request.
 
 A review and a fix within one session is no fix round of the engine. `CI_CAP` limits these, because each needs a push.
 
@@ -446,7 +470,7 @@ only read, unless your Claude settings allow more. The engine tells sessions to 
 prompt says whether they must review.
 
 With [`LOCAL_REVIEW`](#local-review), the script refuses every review, also `interrogate`, because each push already runs
-one, with the same limit of two before a push. Otherwise, it enforces these limits:
+one. Otherwise, it enforces these limits:
 
 - The first review before each push always runs.
 - A second one before the same push runs only if the first found something that blocks, and the diff has changed since.
@@ -523,14 +547,14 @@ its state file is exactly one of these:
 
 | Reason | Meaning |
 | --- | --- |
-| `review-cap` | The ticket has used all the reviews, review rounds or pushes that it may have. See [Caps](#caps). |
+| `review-cap` | The reviews make no [progress](#progress-of-the-reviews), or the ticket has used all the reviews or pushes that it may have. See [Caps](#caps). |
 | `size-limit` | The change is larger than the project allows. |
 | `nit-hold` | Only minor review findings are left, and the project does not let the session go on. |
 | `awaiting-human` | A person must decide or do something first. |
 | `blocked-by:ABC-10` | Another ticket must be finished first. |
 
-- The engine checks only `review-cap`, with the [caps](#caps), the limit of the [local review](#local-review) and the
-  [verdict](#review-findings) `BLOCK` after a round. It tells the session about the reasons, and your prompt says when
+- The engine checks only `review-cap`, with the [caps](#caps), the [progress](#progress-of-the-reviews) of the reviews
+  and the [verdict](#review-findings) `BLOCK` after a round. It tells the session about the reasons, and your prompt says when
   they apply.
 - `DISPATCH_RESULT: stuck <reason>` also parks the ticket if the text after `stuck` starts with one of these reasons,
   and a space, `,`, `;`, `:` or the end of the line follows, with or without one `.` before it. With any other text, for
@@ -539,7 +563,8 @@ its state file is exactly one of these:
 - `blocked-by:` needs the full ID of a ticket of `LINEAR_TEAM`. Without one, it counts as other text.
 - The queue and a restart of `run` refuse a parked ticket. A queue line for it is dropped, and `dispatch.log` says why.
 - Each time a ticket is parked, the engine runs `NOTIFY_CMD` and sends the event `parked` once. Later passes and
-  restarts do not repeat it. `status` lists the parked tickets with their reasons.
+  restarts do not repeat it. `status` lists the parked tickets with their reasons, and for `review-cap` also with what
+  stopped them.
 - If its pull request is merged, the ticket becomes `merged`.
 
 When it parks a ticket, the engine records these inputs, and later compares them. If one of them is new, whatever the
@@ -610,7 +635,7 @@ key](#linear-api-key) and the [webhook](#webhook), settings come only from this 
 | `MAX_TURNS` | unset | Passed to `claude` as `--max-turns`. A session that reaches it ends without a result, so it is resumed. |
 | `AUTO_COMPACT_WINDOW` | `200000` | Size of the context in tokens near which Claude compacts it, from `100000` to `1000000`. An empty value is an error. It overrides the auto-compact settings of the machine, except managed settings and `DISABLE_COMPACT`. Claude lowers it to the context window of the model if that is smaller. `dispatch.log` has the value of each launch. |
 | `MAX_RESUMES` | `2` | How often a ticket is resumed on its own before it is `stuck`. `0` turns this off, but not the retries by a restart or the queue, or the resume of a [parked ticket](#parked-tickets). |
-| `REVIEW_CAP` | `3` | How many fix rounds a ticket gets before it is parked. See [Caps](#caps). |
+| `REVIEW_CAP` | `5` | How many reviews a ticket gets in total before it is parked, local ones and those of the CI. See [Progress of the reviews](#progress-of-the-reviews). |
 | `CI_CAP` | `10` | How many pushes a ticket gets before it is parked. See [Caps](#caps). |
 | `REVIEW_CONTRACT` | `.github/review-contract.md` | File in the project with the rules for [self-reviews](#self-reviews). |
 | `HIGH_RISK_PATHS` | paths of migrations, authentication, security, Terraform and workflows | Globs, separated by spaces or line breaks. Only a diff that changes a matching file can have an `interrogate` review, and only without `LOCAL_REVIEW`. `""` turns it off. |
@@ -700,11 +725,12 @@ resumes a session, so it does not try a failed move again then. Without the key,
 
 ## Files in `DISPATCH_HOME`
 
-- `state/ABC-12.state` has one `key=value` line each for status, reason, attempt, resumes, pid, log, budget, progress,
-  commit, worktree, branch, session, began, exit_code, result, round, conflict, inputs, checked, unparked and marked.
+- `state/ABC-12.state` has one `key=value` line each for status, reason, why, attempt, resumes, pid, log, budget, progress,
+  commit, worktree, branch, session, began, exit_code, result, round, conflict, ci_reviews, inputs, checked, unparked
+  and marked.
   `state/ABC-12.exit` is an exit code that the loop has not collected yet. `state/ABC-12.held` marks a held ticket.
   `state/ABC-12.round` has the tasks of a fix round or conflict round that has not ended. `state/ABC-12.reviews` has the
-  [local reviews](#local-review).
+  [local reviews](#local-review), and `state/ABC-12.ci-reviews` the [reviews of the CI](#progress-of-the-reviews).
 - `logs/ABC-12-<attempt>.*` has the prompt, stream-json output and stderr of each session.
 - `state/merged-prs.json` is the list of recent merges that the last pass used to check blockers.
 - `findings.jsonl` is the [log of the review findings](#review-findings), and `local-reviews.jsonl` that of the
