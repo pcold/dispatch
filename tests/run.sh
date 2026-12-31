@@ -27,27 +27,51 @@ setup() {
   printf '#!/bin/sh\necho "$@" >> "%s/notified"\n' "$T" > "$T/notify"
   chmod +x "$T/notify"
   git init -q --bare "$T/origin.git"
+  git -C "$T/origin.git" symbolic-ref HEAD refs/heads/main
   git clone -q "$T/origin.git" "$T/repo" 2>/dev/null
   git -C "$T/repo" checkout -q -b main
-  git -C "$T/repo" commit -q --allow-empty -m base
-  git -C "$T/repo" push -q origin main
   echo 'Do @@TICKET@@ on @@BRANCH@@. Gate: @@GATES@@' > "$T/prompt.md"
   cat > "$T/config.sh" << END
 LINEAR_TEAM=ABC
 GH_REPO=example-owner/example-repo
-REPO_DIR="$T/repo"
-DISPATCH_HOME="$T/d"
-WORKTREE_ROOT="$T/wt"
-PROMPT_FILE="\$CONFIG_DIR/prompt.md"
+PROMPT_FILE="$T/prompt.md"
+LOCAL_REVIEW=
 GATES='make a && make "b|c" \\1'
 LOOP_SLEEP=1
 NOTIFY_CMD="$T/notify"
 END
+  cat > "$T/machine.sh" << END
+REPO_DIR="$T/repo"
+DISPATCH_HOME="$T/d"
+WORKTREE_ROOT="$T/wt"
+END
+  mkdir "$T/repo/.dispatch"
+  cp "$T/config.sh" "$T/repo/.dispatch/config.sh"; cp "$T/config.sh" "$T/published.sh"
+  git -C "$T/repo" add .dispatch; git -C "$T/repo" commit -q -m base
+  git -C "$T/repo" push -q origin main
+  git -C "$T/repo" remote set-head origin main # as in a clone of a repository that has commits
 }
-config() { printf '%s\n' "$@" >> "$T/config.sh"; }
-dispatch() { "$BASH" "$ROOT/dispatch.sh" "$T/config.sh" "$@"; }
-start_loop() { # [config]; the only way for a test to start a loop, because the trap stops it however the test ends
-  "$BASH" "$ROOT/dispatch.sh" "${1:-$T/config.sh}" run & loop="$!"
+config() { # <line...>; adds each one to the file that can set its key
+  local line
+  for line in "$@"; do
+    case "$line" in
+      REPO_DIR=* | DISPATCH_HOME=* | WORKTREE_ROOT=* | DISPATCH_WEBHOOK_*) printf '%s\n' "$line" >> "$T/machine.sh" ;;
+      *) printf '%s\n' "$line" >> "$T/config.sh" ;;
+    esac
+  done
+}
+publish_config() { # commits config.sh to main of the origin as .dispatch/config.sh, if it has changed
+  ! cmp -s "$T/config.sh" "$T/published.sh" || return 0
+  {
+    printf 'commit refs/heads/main\ncommitter t <t@example.com> now\ndata 6\nconfig\nfrom refs/heads/main^0\n'
+    printf 'M 100644 inline .dispatch/config.sh\ndata %s\n' "$(wc -c < "$T/config.sh" | tr -d ' ')"
+    cat "$T/config.sh"
+  } | git -C "$T/origin.git" fast-import --quiet --date-format=now && cp -f "$T/config.sh" "$T/published.sh"
+}
+dispatch() { publish_config; "$BASH" "$ROOT/dispatch.sh" "$T/machine.sh" "$@"; }
+start_loop() { # the only way for a test to start a loop, because the trap stops it however the test ends
+  publish_config
+  "$BASH" "$ROOT/dispatch.sh" "$T/machine.sh" run & loop="$!"
   # shellcheck disable=SC2064
   trap "'$ROOT/kill-tree.sh' $loop" EXIT
 }
@@ -194,7 +218,7 @@ test_undeclared_transition_is_logged() {
   cp "$ROOT"/*.sh "$T/engine/"
   sed '/^queued stuck$/d' "$ROOT/dispatch.sh" > "$T/engine/dispatch.sh"
   echo 1 >> "$T/d/queue.txt"
-  "$BASH" "$T/engine/dispatch.sh" "$T/config.sh" once
+  "$BASH" "$T/engine/dispatch.sh" "$T/machine.sh" once
   eq "$(state 1 status)" stuck
   has "$T/d/dispatch.log" "ABC-1: undeclared transition: queued stuck"
   rm "$T/d/dispatch.log" # the runner fails a test that leaves this message
@@ -260,11 +284,11 @@ test_max_jobs() {
   finish 1; dispatch once; eventually started 3
   eq "$(state 1 status) $(state 2 status) $(state 3 status)" "done running running"
 }
-dispatch2() { "$BASH" "$ROOT/dispatch.sh" "$T/config2.sh" "$@"; }
+dispatch2() { "$BASH" "$ROOT/dispatch.sh" "$T/machine2.sh" "$@"; }
 two_instances() { # <slots> <number...>; "dispatch" and "dispatch2" share the slots, and the second one gets these tickets
   local n
   config MAX_JOBS=3 "SLOT_DIR='$T/slots'" "MACHINE_MAX_JOBS=$1"
-  sed -e "s|$T/d\"|$T/d2\"|" -e "s|$T/wt|$T/wt2|" "$T/config.sh" > "$T/config2.sh"
+  sed -e "s|$T/d\"|$T/d2\"|" -e "s|$T/wt|$T/wt2|" "$T/machine.sh" > "$T/machine2.sh"
   mkdir -p "$T/d2/tickets"
   for n in "${@:2}"; do echo "Fix: the Thing #$n" > "$T/d2/tickets/ABC-$n.md"; echo "$n" >> "$T/d2/queue.txt"; done
 }
@@ -348,6 +372,8 @@ test_max_jobs_applies_below_the_slots() {
   queue 1 2
   dispatch once; dispatch once; eventually started 1
   eq "$(cat "$T/d/queue.txt")" 2
+  # The limit of the project is lower only for the first instance.
+  config MAX_JOBS=3; publish_config
   dispatch2 once; eventually started 3
 }
 test_daemon_does_not_keep_the_slot() {
@@ -420,7 +446,6 @@ test_foreign_directory_is_left_alone() {
 test_api_billing_never_reaches_child() {
   export ANTHROPIC_API_KEY=x ANTHROPIC_AUTH_TOKEN=x ANTHROPIC_BASE_URL=x CLAUDE_CODE_USE_BEDROCK=1
   export CLAUDE_CODE_USE_VERTEX=1 CLAUDE_CODE_USE_FOUNDRY=1 CLAUDE_CODE_OAUTH_TOKEN=x
-  config 'export ANTHROPIC_API_KEY=from-config'
   queue 1
   dispatch once; eventually started 1
   ! grep -E '^(ANTHROPIC_|CLAUDE_CODE_USE_)' "$STUB/calls/ABC-1/env" || fail "billing variable reached claude"
@@ -492,7 +517,7 @@ test_missing_mode_stops_the_engine() {
   printf '%s\n' usage poteto-mode-2 my-poteto-mode poteto-mode:other > "$STUB/commands"
   for command in run once; do
     # With a time limit, because a loop that starts would never end.
-    ! perl -e 'alarm 10; exec @ARGV' "$BASH" "$ROOT/dispatch.sh" "$T/config.sh" "$command" 2> "$T/err" ||
+    ! perl -e 'alarm 10; exec @ARGV' "$BASH" "$ROOT/dispatch.sh" "$T/machine.sh" "$command" 2> "$T/err" ||
       fail "$command started without the skill"
     has "$T/err" "claude has no skill for MODE /poteto-mode in $T/repo"
   done
@@ -674,50 +699,183 @@ test_jobs_survive_a_loop_restart() {
   eq "$(state 1 status)" "done"
   stop_loop
 }
-test_config_is_validated() {
+test_config_is_validated() { # with install, because status does not fetch a changed config
   local key value
-  for key in LINEAR_TEAM GH_REPO REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE GATES; do
-    grep -v "^$key=" "$T/config.sh" > "$T/partial.sh"
-    ! env "$key=/ambient" "$BASH" "$ROOT/dispatch.sh" "$T/partial.sh" status 2> "$T/err" || fail "$key not required"
+  cp "$T/config.sh" "$T/whole.sh"; cp "$T/machine.sh" "$T/whole-machine.sh"
+  for key in LINEAR_TEAM GH_REPO REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE GATES LOCAL_REVIEW; do
+    grep -v "^$key=" "$T/whole.sh" > "$T/config.sh"; grep -v "^$key=" "$T/whole-machine.sh" > "$T/machine.sh"
+    ! (export "$key=/ambient"; dispatch once) 2> "$T/err" || fail "$key not required"
     has "$T/err" "$key is required"
   done
+  cp -f "$T/whole.sh" "$T/config.sh"; cp -f "$T/whole-machine.sh" "$T/machine.sh"
+  dispatch once || fail "refused the whole config"
   config MAX_JOBS=0
-  ! dispatch status 2> "$T/err" || fail "accepted MAX_JOBS=0"
+  ! dispatch install 2> "$T/err" || fail "accepted MAX_JOBS=0"
   config MAX_JOBS=1
   for key in JOB_BUDGET PROGRESS_TIMEOUT MAX_TURNS REVIEW_CAP CI_CAP; do
     for value in 0 1h; do
       config "$key=$value"
-      ! dispatch status 2> "$T/err" || fail "accepted $key=$value"
+      ! dispatch install 2> "$T/err" || fail "accepted $key=$value"
       has "$T/err" "$key must be a positive integer"
     done
     config "$key=5"
-    dispatch status > /dev/null || fail "refused $key=5"
+    dispatch install > /dev/null || fail "refused $key=5"
   done
   config SLOT_DIR=slots
-  ! dispatch status 2> "$T/err" || fail "accepted a relative SLOT_DIR"
+  ! dispatch install 2> "$T/err" || fail "accepted a relative SLOT_DIR"
   has "$T/err" "SLOT_DIR must be an absolute path"
   config "SLOT_DIR='$T/slots'"
-  ! MACHINE_MAX_JOBS=3 dispatch status 2> "$T/err" || fail "accepted SLOT_DIR without MACHINE_MAX_JOBS"
+  ! MACHINE_MAX_JOBS=3 dispatch install 2> "$T/err" || fail "accepted SLOT_DIR without MACHINE_MAX_JOBS"
   has "$T/err" "MACHINE_MAX_JOBS must be a positive integer"
   config MACHINE_MAX_JOBS=3
-  dispatch status > /dev/null || fail "refused MACHINE_MAX_JOBS=3"
-  for value in my-mode "'/my-mode now'" "\$'/my-mode\\nmore'" /; do
+  dispatch install > /dev/null || fail "refused MACHINE_MAX_JOBS=3"
+  for value in my-mode "'/my-mode now'" '"/my-mode\nmore"' /; do
     config "MODE=$value"
-    ! dispatch status 2> "$T/err" || fail "accepted MODE=$value"
+    ! dispatch install 2> "$T/err" || fail "accepted MODE=$value"
     has "$T/err" "MODE must be one slash command"
   done
   config MODE=/my-plugin:my-mode
-  LINEAR_API_KEY=lin_secret dispatch status > /dev/null || fail "refused a key from the environment"
+  LINEAR_API_KEY=lin_secret dispatch install > /dev/null || fail "refused a key from the environment"
   for value in @@TITLE@@ @@DESCRIPTION@@; do
     config "TICKET_TEMPLATE='$value'"
-    ! dispatch status 2> "$T/err" || fail "accepted TICKET_TEMPLATE=$value"
+    ! dispatch install 2> "$T/err" || fail "accepted TICKET_TEMPLATE=$value"
     has "$T/err" "TICKET_TEMPLATE must contain @@TITLE@@ and @@DESCRIPTION@@"
   done
   config TICKET_TEMPLATE=
   config LINEAR_API_KEY=lin_secret
-  ! dispatch status 2> "$T/err" || fail "accepted LINEAR_API_KEY in the config"
-  has "$T/err" "LINEAR_API_KEY must come from the environment"
-  ! LINEAR_API_KEY=lin_secret dispatch status 2> /dev/null || fail "accepted the key of the environment in the config"
+  ! dispatch install 2> "$T/err" || fail "accepted LINEAR_API_KEY in the config"
+  has "$T/err" "cannot set LINEAR_API_KEY"
+  ! LINEAR_API_KEY=lin_secret dispatch install 2> /dev/null || fail "accepted the key of the environment in the config"
+}
+test_config_comes_from_the_default_branch() {
+  # Neither the branch that is checked out nor its files count.
+  echo MAX_JOBS=7 > "$T/repo/.dispatch/config.sh"
+  config MAX_JOBS=2; dispatch once
+  has <(dispatch status) "running: 0 of 2"
+  git -C "$T/origin.git" branch -q trunk main
+  config MAX_JOBS=3; publish_config
+  dispatch once
+  has <(dispatch status) "running: 0 of 3"
+  git -C "$T/origin.git" symbolic-ref HEAD refs/heads/trunk
+  dispatch once
+  has <(dispatch status) "running: 0 of 2"
+  # The last one that is known serves while origin does not answer.
+  mv "$T/origin.git" "$T/away"
+  dispatch once 2> "$T/err" || fail "did not start without origin"
+  has "$T/err" "as of its last fetch"; has "$T/d/dispatch.log" "as of its last fetch"
+  has <(dispatch status) "running: 0 of 2"
+}
+test_other_commands_use_the_config_of_the_loop() {
+  local loop
+  config MAX_JOBS=2; queue 1; start_loop; eventually started 1
+  # The loop fetches such a change too, but goes on with its own config.
+  config MAX_JOBS=3 MAX_JOB=4; publish_config
+  git -C "$T/repo" fetch -q origin
+  has <(dispatch status) "running: 1 of 2"
+  dispatch hold 2 || fail "a later config stopped hold"
+  ! dispatch once 2> "$T/err" || fail "accepted the later config"
+  has "$T/err" "cannot set MAX_JOB"
+  has <(dispatch status) "running: 1 of 2"
+  stop_loop
+}
+test_update_of_the_clone_does_not_get_the_webhook() {
+  printf '#!/bin/sh\nenv | cut -d= -f1 >> "%s/hook-env"\n' "$T" > "$T/repo/.git/hooks/reference-transaction"
+  chmod +x "$T/repo/.git/hooks/reference-transaction"
+  config MAX_JOBS=2; publish_config # so that the fetch has something to update
+  DISPATCH_WEBHOOK_URL=https://hooks.example DISPATCH_WEBHOOK_SECRET=x LINEAR_API_KEY=x dispatch install
+  has "$T/hook-env" PATH
+  ! grep -e DISPATCH_WEBHOOK -e LINEAR_API_KEY "$T/hook-env" || fail "passed on a secret"
+}
+test_project_without_a_config_is_refused() {
+  git -C "$T/repo" rm -rq .dispatch
+  git -C "$T/repo" commit -q -m "no config"; git -C "$T/repo" push -q origin main
+  ! dispatch once 2> "$T/err" || fail "started without a config"
+  has "$T/err" "no .dispatch/config.sh on the default branch"
+}
+test_each_key_has_only_one_file() {
+  local line
+  cp "$T/config.sh" "$T/whole.sh"; cp "$T/machine.sh" "$T/whole-machine.sh"
+  # What the project sets, a key that it does not set, and a key that does not exist.
+  for line in MAX_JOBS=2 LOCAL_REVIEW=review.yml "GATES='make test'" MAX_JOB=2; do
+    cp -f "$T/whole-machine.sh" "$T/machine.sh"; echo "$line" >> "$T/machine.sh"
+    ! dispatch once 2> "$T/err" || fail "accepted $line in the machine file"
+    has "$T/err" "machine.sh line 4 cannot set ${line%%=*}"
+  done
+  cp -f "$T/whole-machine.sh" "$T/machine.sh"
+  # Also variables of the shell and of the engine.
+  for line in MAX_JOB=2 "IFS=," PATH=/bin ENGINE=/tmp "DISPATCH_HOME='$T/d3'" "REPO_DIR='$T/other'" DISPATCH_WEBHOOK_SECRET=private; do
+    { echo "$line"; cat "$T/whole.sh"; } > "$T/config.sh"
+    ! dispatch once 2> "$T/err" || fail "accepted $line in the project"
+    has "$T/err" ".dispatch/config.sh line 1 cannot set ${line%%=*}"
+    ! grep -qF private "$T/err" || fail "printed a private value"
+  done
+}
+test_config_is_never_run() {
+  local line
+  export RAN="$T/ran"
+  cp "$T/config.sh" "$T/whole.sh"; cp "$T/machine.sh" "$T/whole-machine.sh"
+  for line in 'return 0' '[ x = y ] || return 0' 'touch "$RAN"' 'f() { touch "$RAN"; }' 'function f {' '}' \
+    'export WORKTREE_ROOT=/x' 'unset WORKTREE_ROOT' 'WORKTREE_ROOT+=/x' 'WORKTREE_ROOT = /x' ' WORKTREE_ROOT=/x' '=/x'; do
+    { cat "$T/whole-machine.sh"; echo "$line"; } > "$T/machine.sh"
+    ! dispatch once 2> "$T/err" || fail "accepted $line"
+    has "$T/err" "machine.sh line 4 is not KEY=value"
+  done
+  for line in '$(touch "$RAN")' '"$(touch "$RAN")"' '`touch "$RAN"`' '"`touch $RAN`"' '/x; touch "$RAN"' '/x # comment' '"/x" # comment' \
+    '"/x" "y"' "'/x' 'y'" '"/x' "'/x" '"' '"/x\"' '"/x\y"' '$HOME' '"$RAN"' '"${HOME}"' '"$HOMES"' '"$"' '/~x' '/x*' '/x ' $'/x\r' $'"/x"\r' '(/x)'; do
+    { cat "$T/whole-machine.sh"; echo "WORKTREE_ROOT=$line"; } > "$T/machine.sh"
+    ! dispatch once 2> "$T/err" || fail "accepted the value $line"
+    has "$T/err" "machine.sh line 4: cannot read the value of WORKTREE_ROOT"
+  done
+  cp -f "$T/whole-machine.sh" "$T/machine.sh"
+  # The file of the project goes the same way.
+  for line in 'return 0' 'MAX_JOBS=$(touch "$RAN")'; do
+    { echo "# comment"; echo; echo "$line"; cat "$T/whole.sh"; } > "$T/config.sh"
+    ! dispatch once 2> "$T/err" || fail "accepted $line in the project"
+    has "$T/err" ".dispatch/config.sh line 3"
+  done
+  [ ! -e "$RAN" ] || fail "ran a line of a config"
+}
+test_values_can_be_quoted() {
+  local home="$T/a \$HOME \"b\" \\n"
+  mkdir -p "$home/tickets"; echo "Fix: one" > "$home/tickets/ABC-1.md"; echo "Fix: two" > "$home/tickets/ABC-2.md"
+  # Single quotes keep every character. A value that a variable adds is not read again.
+  config MAX_JOBS=2 "DISPATCH_HOME='$home'" 'WORKTREE_ROOT="$DISPATCH_HOME/wt"' \
+    "GATES='a \"\$HOME\" \$(b) \`c\` \\n \\\\ # d; e'" "" "  # comment" 'BRANCH_PREFIX=x_1/y.z-2'
+  printf 'MODEL="other-model"' >> "$T/config.sh" # without a line break at the end
+  echo 1 > "$home/queue.txt"; dispatch once; eventually test -s "$STUB/calls/ABC-1/stdin"
+  has "$STUB/calls/ABC-1/stdin" 'on x_1/y.z-2/abc-1-fix-one. Gate: a "$HOME" $(b) `c` \n \\ # d; e'
+  has "$STUB/calls/ABC-1/args" other-model
+  [ -d "$home/wt/abc-1" ] || fail "did not use WORKTREE_ROOT"
+  # Double quotes have three variables and a few escapes. The last line of a key counts.
+  config "" 'GATES="$HOME/x $REPO_DIR. '"'q'"' \"r\" \$HOME \\n \`s\` # t\nnext"'
+  echo 2 > "$home/queue.txt"; dispatch once; eventually test -s "$STUB/calls/ABC-2/stdin"
+  has "$STUB/calls/ABC-2/stdin" "Gate: $HOME/x $T/repo. 'q' \"r\" \$HOME \\n \`s\` # t"
+  grep -qx next "$STUB/calls/ABC-2/stdin" || fail "no line break"
+}
+test_committed_configs_are_accepted() {
+  local file
+  for file in .dispatch/config.sh example/config.sh; do
+    # Also with the keys that are commented out.
+    sed -E 's/^#([A-Z_]+=)/\1/' "$ROOT/$file" > "$T/config.sh"
+    dispatch install || fail "the engine refuses $file"
+  done
+  cp -f "$ROOT/example/machine.sh" "$T/machine.sh"
+  git clone -q "$T/origin.git" "$HOME/code/example-repo"
+  dispatch install || fail "the engine refuses example/machine.sh"
+  [ -d "$HOME/example-dispatch/state" ] || fail "did not use the folders of example/machine.sh"
+}
+test_install_creates_only_the_folders_and_the_queue() {
+  # The prompt can come later.
+  config "DISPATCH_HOME='$T/new'" "WORKTREE_ROOT='$T/new/worktrees'" "SLOT_DIR='$T/slots'" MACHINE_MAX_JOBS=2 \
+    'PROMPT_FILE="$DISPATCH_HOME/prompt.md"'
+  dispatch install
+  eq "$(cd "$T/new" && find . | sort | tr '\n' ' ')" ". ./events ./logs ./queue.txt ./rules ./state ./tickets ./worktrees "
+  [ -d "$T/slots" ] || fail "did not create SLOT_DIR"
+  echo 1 > "$T/new/queue.txt"
+  dispatch install
+  eq "$(cat "$T/new/queue.txt")" 1
+  ! dispatch status 2> "$T/err" || fail "accepted a config without its prompt"
+  has "$T/err" "cannot read PROMPT_FILE"
 }
 test_build_lock() {
   local lock="$ROOT/build-lock.sh" i
@@ -855,12 +1013,12 @@ test_auto_compact_window() {
   finish 1
   for value in "''" 200k 0200000 -200000 99999 1000001 99999999999999999999; do
     config "AUTO_COMPACT_WINDOW=$value"
-    ! dispatch status 2> "$T/err" || fail "accepted AUTO_COMPACT_WINDOW=$value"
+    ! dispatch install 2> "$T/err" || fail "accepted AUTO_COMPACT_WINDOW=$value"
     has "$T/err" "config: AUTO_COMPACT_WINDOW must be a number of tokens from 100000 to 1000000"
   done
-  for value in "unset AUTO_COMPACT_WINDOW" AUTO_COMPACT_WINDOW=100000 AUTO_COMPACT_WINDOW=1000000; do
+  for value in AUTO_COMPACT_WINDOW=100000 AUTO_COMPACT_WINDOW=1000000; do
     config "$value"
-    dispatch status > /dev/null || fail "refused $value"
+    dispatch install > /dev/null || fail "refused $value"
   done
   config AUTO_COMPACT_WINDOW=150000
   queue 2
@@ -869,10 +1027,11 @@ test_auto_compact_window() {
   has "$T/d/dispatch.log" "$(state 2 session), auto-compact window 150000"
 }
 second_dispatcher() { # starts its own ABC-1 and prints the pid of that job
-  sed -e "s|$T/d\"|$T/d2\"|" -e "s|$T/wt|$T/wt2|" "$T/config.sh" > "$T/config2.sh"
-  echo BRANCH_PREFIX=other >> "$T/config2.sh"
+  sed -e "s|$T/d\"|$T/d2\"|" -e "s|$T/wt|$T/wt2|" "$T/machine.sh" > "$T/machine2.sh"
+  cp "$T/config.sh" "$T/first.sh"; config BRANCH_PREFIX=other; publish_config
   mkdir "$T/d2"; cp -R "$T/d/tickets" "$T/d2/tickets"; echo 1 > "$T/d2/queue.txt"
-  "$BASH" "$ROOT/dispatch.sh" "$T/config2.sh" once
+  "$BASH" "$ROOT/dispatch.sh" "$T/machine2.sh" once
+  mv -f "$T/first.sh" "$T/config.sh"
   sed -n 's/^pid=//p' "$T/d2/state/ABC-1.state"
 }
 test_stopping_a_session_leaves_others_alone() {
@@ -1001,8 +1160,7 @@ test_size_limit_parks() { parks size-limit "DISPATCH_RESULT: parked size-limit";
 test_nit_hold_parks() { parks nit-hold "DISPATCH_RESULT: parked nit-hold"; }
 test_awaiting_human_parks() { parks awaiting-human "DISPATCH_RESULT: parked awaiting-human" 1; }
 test_blocked_by_parks() {
-  # The blocker is merged already, so that is no change.
-  merged other "ABC-9: x"
+  merged other "ABC-8: x"
   parks blocked-by:ABC-9 "DISPATCH_RESULT: parked blocked-by:ABC-9"
 }
 BASE1=1111111111111111111111111111111111111111 BASE2=2222222222222222222222222222222222222222
@@ -1028,14 +1186,14 @@ stays_parked() { # <what changed>
   dispatch once
   eq "$1: $(state 1 status) $(state 1 attempt)" "$1: parked 1"
 }
-unparks() { # <reason> <what changed>
+unparks() { # <reason> <what changed> [reason at first, if it was another one]
   dispatch once; eventually started 2
   eq "$(state 1 status) $(state 1 attempt) $(state 1 resumes)" "running 2 0"
   has "$STUB/calls/ABC-1/args" --resume
   has "$T/d/dispatch.log" "ABC-1: no longer parked, because of a change: $2"
   has "$STUB/calls/ABC-1/stdin" "This ticket was parked: $1. Since then there is a new input: $2."
   eventually test -s "$T/notified"
-  eq "$(cat "$T/notified")" "parked ABC-1 $1"
+  eq "$(cat "$T/notified")" "parked ABC-1 ${3:-$1}"
 }
 test_label_unparks_review_cap() {
   parked_with_inputs review-cap
@@ -1101,48 +1259,153 @@ test_finished_blocker_unparks_blocked_by() {
   merged other "ABC-8: x"; stays_parked "merge of another ticket"
   merged other "ABC-9: x"; unparks blocked-by:ABC-9 blocker
 }
-test_blocker_that_is_closed_in_linear_unparks() {
+test_blocker_that_is_done_in_linear_unparks() {
   export LINEAR_API_KEY=key
   echo started > "$STUB/linear/ABC-9"
   parked_with_inputs blocked-by:ABC-9
   touch "$STUB/linear-down"; stays_parked "Linear is down"
   rm "${STUB:?}/linear-down"; echo completed > "$STUB/linear/ABC-9"; unparks blocked-by:ABC-9 blocker
 }
-test_blocker_of_which_one_source_is_unknown() {
-  local case down before recorded later after
+test_blocker_that_finished_before_the_park_unparks_once() {
+  queue 1
+  dispatch once; eventually started 1
+  merged other "ABC-9: x"
+  finish 1 0 "DISPATCH_RESULT: parked blocked-by:ABC-9"; dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "parked blocked-by:ABC-9"
+  unparks blocked-by:ABC-9 blocker
+  has "$T/d/dispatch.log" "ABC-1: every blocker is finished"
+  # A session that does not accept that must not run again and again.
+  # A push that a cap refused in the same session does not hide why.
+  mkdir -p "$T/d/push-guard/ABC-1"; echo "of CI_CAP=1" > "$T/d/push-guard/ABC-1/refused"
+  finish 1 0 "DISPATCH_RESULT: parked blocked-by:ABC-9"; dispatch once; dispatch once
+  eq "$(state 1 status) $(state 1 reason) $(state 1 attempt)" "parked awaiting-human 2"
+  has "$T/d/dispatch.log" "ABC-1: parked: awaiting-human: its session reported blocked-by:ABC-9 again"
+  repeat_is_notified() { grep -q "^parked ABC-1 awaiting-human: its session reported blocked-by:ABC-9 again" "$T/notified"; }
+  eventually repeat_is_notified
+}
+test_blocker_that_one_source_does_not_know() {
   export LINEAR_API_KEY=key
-  finished() { if [ "$1" = merged ]; then merged other "ABC-9: x"; else echo completed > "$STUB/linear/ABC-9"; fi; }
-  # <what is down when the ticket is parked> <what is finished before> <recorded then> <recorded later> [what is finished after, which restarts it]
-  while read -r case down before recorded later after; do
-    rm -f "${STUB:?}/order"
-    merged other "ABC-8: x"
-    echo started > "$STUB/linear/ABC-9"
-    [ "$before" = none ] || finished "$before"
-    queue 1
-    dispatch once; eventually started 1
-    touch "$STUB/$down"
-    finish 1 0 "DISPATCH_RESULT: parked blocked-by:ABC-9"; dispatch once; dispatch once
-    eq "$case: $(state 1 status) $(state 1 inputs)" "$case: parked 0 0 0 ${recorded/,/ } 0 0 0"
-    [ "$case" = still-down ] || rm "${STUB:?}/$down"
-    dispatch once; dispatch once
-    eq "$case: $(state 1 status) $(state 1 inputs)" "$case: parked 0 0 0 ${later/,/ } 0 0 0"
-    if [ "$after" = no-restart ]; then finished merged; finished closed; else finished "$after"; fi
-    dispatch once
-    if [ "$after" = no-restart ]; then eq "$case: $(state 1 status)" "$case: parked"; else
-      eventually started 2; finish 1 0 "DISPATCH_RESULT: parked size-limit"; dispatch once
-    fi
-    rm -f "${STUB:?}/$down"
-    dispatch cleanup 1
-  done << 'END'
-github-finished search-down merged -,0 1,0 no-restart
-linear-finished linear-down closed 0,- 0,1 no-restart
-github-later search-down none -,0 0,0 merged
-linear-later linear-down none 0,- 0,0 closed
-linear-error-finished linear-error closed 0,- 0,1 no-restart
-linear-error-later linear-error none 0,- 0,0 closed
-linear-error-merged linear-error none 0,- 0,0 merged
-still-down linear-down none 0,- 0,- merged
-END
+  echo started > "$STUB/linear/ABC-9"
+  parked_with_inputs blocked-by:ABC-9
+  merged other "ABC-8: x"
+  touch "$STUB/search-down" "$STUB/linear-error"; stays_parked "no answer"
+  echo completed > "$STUB/linear/ABC-9"; stays_parked "an error with HTTP 200"
+  rm "${STUB:?}/linear-error"; unparks blocked-by:ABC-9 blocker
+}
+test_every_parked_ticket_is_checked_for_its_blocker_in_each_pass() {
+  local n
+  config MAX_JOBS=3
+  queue 1 2 3
+  dispatch once; eventually started 3
+  for n in 1 2 3; do finish "$n" 0 "DISPATCH_RESULT: parked blocked-by:ABC-9"; done
+  dispatch once
+  merged other "ABC-9: x"; dispatch once; eventually started 6
+  eq "$(for n in 1 2 3; do state "$n" status; done | tr '\n' ' ')" "running running running "
+}
+test_parked_ticket_waits_for_the_blockers_in_its_file_too() {
+  parked_with_inputs blocked-by:ABC-9
+  echo "Blocked by: ABC-10, ABC-11" >> "$T/d/tickets/ABC-1.md"
+  merged other "ABC-9: x"; stays_parked "blockers in the ticket file"
+  has <(dispatch status) "parked: ABC-1 (blocked-by:ABC-10) "
+  jq -n '[9, 10, 11] | map({headRefName: "other", title: "ABC-\(.): x"})' > "$STUB/merged.json"
+  unparks blocked-by:ABC-10 blocker blocked-by:ABC-9
+}
+test_blocker_in_the_file_that_is_reported_after_it_finished() {
+  parked_with_inputs blocked-by:ABC-9
+  echo "Blocked by: ABC-10, ABC-11" >> "$T/d/tickets/ABC-1.md"
+  jq -n '[9, 10, 11] | map({headRefName: "other", title: "ABC-\(.): x"})' > "$STUB/merged.json"
+  unparks blocked-by:ABC-9 blocker
+  finish 1 0 "DISPATCH_RESULT: parked blocked-by:ABC-11"; dispatch once; dispatch once
+  eq "$(state 1 status) $(state 1 reason) $(state 1 attempt)" "parked awaiting-human 2"
+}
+test_older_engine_parked_it_for_a_blocker() {
+  parked_with_inputs blocked-by:ABC-9
+  # That engine saved the blocker only in the reason, and recorded here that it was merged before.
+  sed -e '/^blocker=/d' -e 's/^\(inputs=[^ ]* [^ ]* [^ ]*\) 0 0 /\1 1 - /' "$T/d/state/ABC-1.state" > "$T/state"
+  mv -f "$T/state" "$T/d/state/ABC-1.state"
+  echo "Blocked by: ABC-10" >> "$T/d/tickets/ABC-1.md"
+  merged other "ABC-10: x"; stays_parked "blocker in the reason"
+  merged other "ABC-9: x"; stays_parked "blocker in the ticket file"
+  jq -n '[9, 10] | map({headRefName: "other", title: "ABC-\(.): x"})' > "$STUB/merged.json"
+  unparks blocked-by:ABC-10 blocker blocked-by:ABC-9
+}
+notes() { sent '"\(.event) \(.note),"'; }
+test_canceled_blocker_changes_the_reason_of_a_parked_ticket() {
+  local down
+  webhook
+  export LINEAR_API_KEY=key
+  echo started > "$STUB/linear/ABC-9"
+  parked_with_inputs blocked-by:ABC-9
+  merged other "ABC-8: x"
+  echo canceled > "$STUB/linear/ABC-9"
+  touch "$STUB/search-down"; stays_parked "GitHub does not say if it is merged"
+  eq "$(state 1 reason)" "blocked-by:ABC-9"
+  rm "${STUB:?}/search-down"; stays_parked "canceled"; stays_parked "canceled before"
+  # A missing answer does not change the reason, so the next one does not report it again.
+  for down in linear-down linear-error search-down gh-down; do
+    touch "$STUB/$down"; stays_parked "$down"
+    eq "$down: $(state 1 reason)" "$down: blocker-canceled:ABC-9"
+    rm "${STUB:?}/$down"; stays_parked "after $down"
+  done
+  has <(dispatch status) "parked: ABC-1 (blocker-canceled:ABC-9) "
+  has "$T/d/dispatch.log" "ABC-1: parked: blocker-canceled:ABC-9"
+  two_lines() { [ "$(wc -l < "$T/notified" | tr -d ' ')" = 2 ]; }
+  eventually two_lines
+  eq "$(sort "$T/notified" | tr '\n' ,)" "parked ABC-1 blocked-by:ABC-9,parked ABC-1 blocker-canceled:ABC-9,"
+  eq "$(notes)" "parked blocked-by:ABC-9, parked blocker-canceled:ABC-9, "
+  # A person can reopen the issue and finish it.
+  echo started > "$STUB/linear/ABC-9"; stays_parked "open again"
+  eq "$(state 1 reason)" "blocked-by:ABC-9"
+  echo completed > "$STUB/linear/ABC-9"; dispatch once; eventually started 2
+}
+test_comment_unparks_a_ticket_whose_blocker_is_canceled() {
+  export LINEAR_API_KEY=key
+  echo started > "$STUB/linear/ABC-9"
+  parked_with_inputs blocked-by:ABC-9
+  # The new reason must not hide a comment that no pass has seen yet.
+  inputs '.[0].comments.nodes += [owner(2; "Go on without it.")]'
+  echo canceled > "$STUB/linear/ABC-9"; dispatch once; eventually started 2
+  has "$STUB/calls/ABC-1/stdin" "This ticket was parked: blocker-canceled:ABC-9. Since then there is a new input: comments."
+}
+test_canceled_blocker_parks_a_queued_ticket() {
+  export LINEAR_API_KEY=lin_secret
+  queue 1
+  echo "Blocked by: ABC-11, ABC-12" >> "$T/d/tickets/ABC-1.md"
+  echo started > "$STUB/linear/ABC-11"; echo canceled > "$STUB/linear/ABC-12"
+  # Open pull requests of other tickets, which must stay as they are.
+  echo '[{"number":8,"state":"OPEN","headRefOid":"x","isDraft":false}]' > "$STUB/prs.json"
+  dispatch once; dispatch once
+  eq "$(state 1 status) $(state 1 reason) $(cat "$T/d/queue.txt")" "parked blocker-canceled:ABC-12 "
+  eventually test -s "$T/notified"
+  eq "$(cat "$T/notified")" "parked ABC-1 blocker-canceled:ABC-12"
+  # A person decides that it does not need that blocker.
+  sed 's/, ABC-12//' "$T/d/tickets/ABC-1.md" > "$T/ticket"; mv -f "$T/ticket" "$T/d/tickets/ABC-1.md"
+  dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "parked blocked-by:ABC-11"
+  rm "${STUB:?}/prs.json"
+  echo completed > "$STUB/linear/ABC-11"; dispatch once; eventually started 1
+  eq "$(state 1 status) $(cat "$STUB/flips" 2>/dev/null)" "running "
+  has "$STUB/calls/ABC-1/args" --session-id
+}
+test_canceled_blocker_parks_a_ticket_that_waits_or_is_stuck() {
+  export LINEAR_API_KEY=lin_secret
+  queue 1
+  dispatch once; eventually started 1
+  echo "Blocked by: ABC-12" >> "$T/d/tickets/ABC-1.md"
+  echo canceled > "$STUB/linear/ABC-12"
+  finish 1 0 ""; dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "parked blocker-canceled:ABC-12"
+  echo completed > "$STUB/linear/ABC-12"; dispatch once; eventually started 2
+  finish 1 0 "DISPATCH_RESULT: stuck x"; dispatch once
+  echo canceled > "$STUB/linear/ABC-12"
+  echo 1 >> "$T/d/queue.txt"; dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "parked blocker-canceled:ABC-12"
+}
+test_merged_blocker_that_is_canceled_is_finished() {
+  export LINEAR_API_KEY=lin_secret
+  blocked_ticket
+  echo canceled > "$STUB/linear/ABC-12"
+  merged other "ABC-12: x"; dispatch once; eventually started 1
 }
 test_pull_request_is_a_draft_before_a_parked_ticket_is_queued() {
   parked_with_inputs awaiting-human
@@ -1154,20 +1417,21 @@ test_pull_request_is_a_draft_before_a_parked_ticket_is_queued() {
   has "$T/d/dispatch.log" "ABC-1: PR #7 -> draft at $SHA: a resume is queued: a change: comments"
 }
 test_inputs_that_github_does_not_answer_are_no_change() {
-  merged other "ABC-9: x"
   queue 1
   dispatch once; eventually started 1
   touch "$STUB/gh-down"
-  finish 1 0 "DISPATCH_RESULT: parked blocked-by:ABC-9"; dispatch once
-  eq "$(state 1 status) $(state 1 inputs)" "parked "
+  finish 1 0 "DISPATCH_RESULT: parked awaiting-human"; dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "running could not park it yet; see dispatch.log"
+  rm "${STUB:?}/gh-down"; dispatch once
   # Like a ticket that an older engine parked. The first answer is what later ones are compared with.
-  rm "${STUB:?}/gh-down"; stays_parked "first answer"
-  eq "$(state 1 inputs)" "0 0 0 1 - 0 0 0"
+  sed '/^inputs=/d' "$T/d/state/ABC-1.state" > "$T/state"; mv -f "$T/state" "$T/d/state/ABC-1.state"
+  stays_parked "first answer"
+  eq "$(state 1 inputs)" "0 0 0 0 0 0 0 0"
   touch "$STUB/gh-down"; stays_parked "GitHub is down"
-  rm "${STUB:?}/gh-down" "${STUB:?}/merged.json"; stays_parked "the blocker is not found any more"
+  rm "${STUB:?}/gh-down"
   echo '[{"headRefOid": "x", "labels": {"nodes": []}, "comments": {"nodes": []}, "reviews": {"nodes": []}, "marks": {"nodes": []}, "threads": {"nodes": []}}]' > "$STUB/inputs.json"
   echo '{"message": "Not Found"}' > "$STUB/base"; stays_parked "no answer about the base"
-  eq "$(state 1 inputs)" "0 0 0 1 - 0 0 0"
+  eq "$(state 1 inputs)" "0 0 0 0 0 0 0 0"
 }
 test_parked_tickets_take_turns() {
   local n calls
@@ -1265,6 +1529,169 @@ test_stalls_are_resumed_until_a_rule_blocks() {
   finish 1 0 "DISPATCH_RESULT: parked review-cap"; dispatch once
   eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
 }
+test_park_opens_a_draft_that_says_why() {
+  local head
+  export LINEAR_API_KEY=lin_secret
+  queue 1
+  dispatch once; eventually started 1
+  printf '#!/bin/sh\nexit 1\n' > "$T/repo/.git/hooks/pre-push"; chmod +x "$T/repo/.git/hooks/pre-push"
+  git -C "$T/wt/abc-1" commit -q --allow-empty -m "local work"
+  head="$(git -C "$T/wt/abc-1" rev-parse HEAD)"
+  : > "$STUB/gh-calls"; rm -rf "${STUB:?}/requests"
+  finish 1 0 "DISPATCH_RESULT: parked awaiting-human: Which key, A or ghp_secret1?"; dispatch once
+  eq "$(origin_ref "$(state 1 branch)")" "$head"
+  has "$STUB/opened" "--draft --base main --head $(state 1 branch) --title ABC-1: Fix: the Thing #1 --body 🤖 dispatch:"
+  eq "$(cat "$STUB/states")" "$head failure awaiting-human: Which key, A or [redacted]?"
+  has <(dispatch status) "parked: ABC-1 (awaiting-human: Which key, A or ghp_secret1?) "
+  # The state is only on the pull request: once, and in no issue on GitHub or in Linear.
+  dispatch once; dispatch once
+  eq "$(state 1 status) $(wc -l < "$STUB/opened" | tr -d ' ') $(wc -l < "$STUB/states" | tr -d ' ')" "parked 1 1"
+  ! grep -q "^issue" "$STUB/gh-calls" || fail "used an issue"
+  ! grep -rqE "issueCreate|commentCreate" "$STUB/requests" || fail "wrote to Linear"
+}
+test_every_reason_is_on_the_pull_request() {
+  local n
+  config MAX_JOBS=4
+  queue 1 2 3 4
+  dispatch once; eventually started 4
+  echo "[{\"number\":7,\"state\":\"OPEN\",\"isDraft\":true,\"headRefOid\":\"$SHA\"}]" > "$STUB/prs.json"
+  finish 1 0 "DISPATCH_RESULT: parked review-cap"
+  finish 2 0 "DISPATCH_RESULT: parked size-limit"
+  finish 3 0 "DISPATCH_RESULT: parked blocked-by:ABC-9"
+  finish 4 0 "DISPATCH_RESULT: parked: $(printf 'é%.0s' {1..200})"
+  dispatch once
+  eq "$(LC_ALL=C sort "$STUB/states")" "$SHA failure awaiting-human: $(printf 'é%.0s' {1..124})
+$SHA failure blocked-by:ABC-9
+$SHA failure review-cap
+$SHA failure size-limit"
+  [ ! -e "$STUB/opened" ] || fail "opened a second pull request"
+}
+test_park_that_github_did_not_show_is_shown_later() {
+  queue 1; dispatch once; eventually started 1
+  finish 1 0 "DISPATCH_RESULT: parked size-limit"; dispatch once
+  eq "$(state 1 status) $(state 1 inputs)" "parked 0 0 0 0 0 0 0 0"
+  [ ! -e "$STUB/opened" ] || fail "opened a pull request without commits"
+  # As an older engine leaves a ticket whose branch has commits, but no pull request.
+  git -C "$T/wt/abc-1" commit -q --allow-empty -m "local work"
+  touch "$STUB/create-down"; stays_parked "no pull request"
+  has "$T/d/dispatch.log" "ABC-1: could not open a pull request for $(state 1 branch)"
+  rm "${STUB:?}/create-down"; touch "$STUB/state-down"
+  # Its own pull request has a base, which none had before, and is no input.
+  echo "$BASE2" > "$STUB/base"; stays_parked "opened by the engine"
+  [ ! -e "$STUB/states" ] || fail "set a status while GitHub was down"
+  rm "${STUB:?}/state-down"; stays_parked "status"
+  eq "$(cat "$STUB/states")" "$(git -C "$T/wt/abc-1" rev-parse HEAD) failure size-limit"
+  # The status follows the head.
+  open_pr; stays_parked "push"
+  eq "$(tail -n 1 "$STUB/states")" "$SHA failure size-limit"
+}
+test_draft_of_the_engine_is_no_input_if_the_answer_got_lost() {
+  queue 1; dispatch once; eventually started 1
+  finish 1 0 "DISPATCH_RESULT: parked size-limit"; dispatch once
+  git -C "$T/wt/abc-1" commit -q --allow-empty -m "local work"
+  touch "$STUB/create-lost" "$STUB/state-lost"; echo "$BASE1" > "$STUB/base"
+  stays_parked "create"; stays_parked "opened by the engine"; stays_parked "again"
+  eq "$(wc -l < "$STUB/opened" | tr -d ' ')" 1
+  # An answer of a person on that draft counts, and ends the failure that GitHub has.
+  rm "${STUB:?}/state-lost"; inputs '.[0].comments.nodes = [owner(2; "Go on.")]'; unparks size-limit comments
+  eq "$(tail -n 1 "$STUB/states" | cut -d " " -f 2-)" "success not parked"
+}
+test_draft_of_the_engine_needs_a_local_review_to_become_ready() {
+  local head
+  reviewed_session
+  head="$(git -C "$T/wt/abc-1" rev-parse HEAD)"; echo "$BASE1" > "$STUB/base"
+  finish 1 0 "DISPATCH_RESULT: parked awaiting-human: Which one?"; dispatch once
+  eq "$(origin_ref "$THING") $(reviews)" "$head 0"
+  inputs '.[0].comments.nodes = [owner(2; "A")]'; dispatch once; eventually started 2
+  has "$STUB/calls/ABC-1/stdin" "If the engine opened the pull request, it pushed the branch without this review."
+  pr ".headRefOid = \"$head\" | .oid = \"$head\""
+  finish 1 0 "DISPATCH_RESULT: ready 7 $head"; dispatch once; dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "in_review the local review has not passed at $head"
+}
+test_ci_review_of_a_head_that_the_engine_pushed_is_no_second_round() {
+  local head
+  reviewed_session
+  head="$(git -C "$T/wt/abc-1" rev-parse HEAD)"; echo "$BASE1" > "$STUB/base"
+  finds DEFECT; push_refused "fewer than 1"
+  finish 1 0 "DISPATCH_RESULT: parked awaiting-human: Which one?"; dispatch once
+  eq "$(origin_ref "$THING")" "$head"
+  ci_finds 1 1 1 "$head"
+  inputs '.[0].comments.nodes = [owner(2; "A")]'; dispatch once; eventually started 2
+  # The fix gets its review, and the DEFECTs of the CI are what the next one is compared with.
+  work second; push_refused "the DEFECT count did not drop, from 1 to 1"
+  eq "$(local_results)" "BLOCK 1,BLOCK 1"
+}
+test_question_of_awaiting_human_is_kept_whole() {
+  local n=0 text want
+  config MAX_JOBS=5
+  while IFS='|' read -r text want; do
+    n=$((n + 1))
+    queue "$n"; dispatch once; eventually started "$n"
+    finish "$n" 0 "DISPATCH_RESULT: $text"; dispatch once
+    eq "$text: $(state "$n" reason) $(state "$n" why)" "$text: awaiting-human $want"
+  done << 'END'
+parked awaiting-humans must approve|awaiting-humans must approve
+parked awaiting-human-approval: X|awaiting-human-approval: X
+parked: .env needs a key|.env needs a key
+Parked. Awaiting-Human. .env needs a key|.env needs a key
+parked awaiting-human|
+END
+}
+test_title_of_the_draft_names_its_own_ticket() {
+  # The title of another ticket would count as the pull request of that one.
+  queue 1; echo "ABC-10: follow-up" > "$T/d/tickets/ABC-1.md"
+  dispatch once; eventually started 1
+  git -C "$T/wt/abc-1" commit -q --allow-empty -m "local work"
+  finish 1 0 "DISPATCH_RESULT: parked size-limit"; dispatch once
+  has "$STUB/opened" "--title ABC-1: ABC-10: follow-up --body"
+}
+test_first_pull_request_that_a_person_opens_unparks() {
+  queue 1; dispatch once; eventually started 1
+  finish 1 0 "DISPATCH_RESULT: parked size-limit"; dispatch once
+  open_pr; echo "$BASE1" > "$STUB/base"
+  echo "[{\"headRefOid\": \"$SHA\", \"labels\": {\"nodes\": []}, \"comments\": {\"nodes\": []}, \"reviews\": {\"nodes\": []}, \"marks\": {\"nodes\": []}, \"threads\": {\"nodes\": []}}]" > "$STUB/inputs.json"
+  unparks size-limit base
+  [ ! -e "$STUB/opened" ] || fail "opened a second pull request"
+}
+test_closed_pull_request_of_a_parked_ticket_stays_the_only_one() {
+  queue 1
+  dispatch once; eventually started 1
+  git -C "$T/wt/abc-1" commit -q --allow-empty -m "local work"
+  echo "[{\"number\":7,\"state\":\"CLOSED\",\"isDraft\":true,\"headRefOid\":\"$SHA\"}]" > "$STUB/prs.json"
+  finish 1 0 "DISPATCH_RESULT: parked nit-hold"; dispatch once
+  eq "$(state 1 status) $(cat "$STUB/states")" "parked $SHA failure nit-hold"
+  [ ! -e "$STUB/opened" ] || fail "opened a second pull request"
+}
+test_every_reason_makes_a_draft_first() {
+  queue 1
+  dispatch once; eventually started 1
+  open_pr; touch "$STUB/flip-down"
+  finish 1 0 "DISPATCH_RESULT: parked size-limit"; dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "running could not park it yet; see dispatch.log"
+  rm "${STUB:?}/flip-down"; dispatch once
+  eq "$(state 1 status) $(cat "$STUB/flips")" "parked 7 draft=true"
+}
+test_status_ends_when_the_ticket_is_no_longer_parked() {
+  parked_with_inputs awaiting-human
+  open_pr; stays_parked "status"
+  touch "$STUB/state-down"
+  inputs '.[0].comments.nodes += [owner(2; "x")]'; unparks awaiting-human comments
+  eq "$(cat "$STUB/states")" "$SHA failure awaiting-human"
+  rm "${STUB:?}/state-down"; dispatch once; dispatch once
+  eq "$(cat "$STUB/states")" "$SHA failure awaiting-human
+$SHA success not parked"
+  # The same reason at the same head is shown again.
+  finish 1 0 "DISPATCH_RESULT: parked awaiting-human"; dispatch once
+  eq "$(tail -n 1 "$STUB/states")" "$SHA failure awaiting-human"
+  dispatch cleanup 1 > /dev/null
+  eq "$(tail -n 1 "$STUB/states")" "$SHA success not parked"
+}
+test_ready_check_ignores_the_status_of_the_engine() {
+  local own='{context: "dispatch/state", state: "FAILURE", createdAt: "2026-01-02T00:00:00Z"}'
+  reported
+  checked ".checks = [$own]" in_review "no check has run at the head" ""
+  checked ".checks += [$own]" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
+}
 test_cleanup_ends_the_parked_status() {
   queue 1
   dispatch once; eventually started 1
@@ -1283,7 +1710,7 @@ test_blocked_ticket_waits_for_every_blocker() {
   dispatch once; eventually started 2
   eq "$(sort "$STUB/order" | tr '\n' ' ')" "ABC-1 ABC-3 "
   has <(dispatch status) "queued: 2"
-  has <(dispatch status) "ABC-2 queued attempt= pid= branch= blocked by ABC-1"
+  has <(dispatch status) "ABC-2 queued attempt= pid= branch= reviews=0 defects= blocked by ABC-1"
   merged x/abc-1-y; dispatch once
   eq "$(state 2 reason)" "blocked by ABC-4"
   merged x/abc-41-y "ABC-41: x" "See ABC-4"; dispatch once
@@ -1293,6 +1720,7 @@ test_blocked_ticket_waits_for_every_blocker() {
   echo '[{"headRefName":"other","title":"ABC-4: x"},{"headRefName":"x/abc-1-y","title":""}]' > "$STUB/merged.json"
   dispatch once; eventually started 3
   eq "$(state 2 status) $(state 2 reason)" "running "
+  has "$T/d/dispatch.log" "ABC-2: every blocker is finished"
   eq "$(cat "$T/d/queue.txt")" ""
 }
 test_blocker_is_merged_by_branch_name() {
@@ -1332,7 +1760,7 @@ test_ready_blocker_blocks_until_it_is_merged() {
   stays_blocked "ready but not merged"
   merged dispatch/abc-12-fix-the-thing-12; dispatch once; eventually started 2
 }
-test_blocker_is_closed_in_linear() {
+test_blocker_is_done_in_linear() {
   local type
   export LINEAR_API_KEY=lin_secret
   blocked_ticket
@@ -1340,7 +1768,7 @@ test_blocker_is_closed_in_linear() {
   for type in unstarted started duplicate; do
     echo "$type" > "$STUB/linear/ABC-12"; stays_blocked "$type"
   done
-  echo canceled > "$STUB/linear/ABC-12"
+  echo completed > "$STUB/linear/ABC-12"
   touch "$STUB/linear-down"; stays_blocked "Linear is down"
   has "$T/d/dispatch.log" "Linear refused a request with HTTP 500"
   rm "${STUB:?}/linear-down"
@@ -1350,12 +1778,6 @@ test_blocker_is_closed_in_linear() {
   eventually test -f "$STUB/calls/ABC-1/env"
   ! grep -qx LINEAR_API_KEY "$STUB/calls/ABC-1/env" || fail "the session got the key"
   ! grep -rqF lin_secret "$T/d" "$STUB/curl-args" || fail "the key was logged or passed as an argument"
-}
-test_blocker_is_done_in_linear() {
-  export LINEAR_API_KEY=lin_secret
-  blocked_ticket
-  echo completed > "$STUB/linear/ABC-12"
-  dispatch once; eventually started 1
 }
 issues() { # <type...>; queues ABC-1 and up, whose Linear issues have these state types
   local type n=0
@@ -1413,14 +1835,14 @@ test_new_job_without_a_key_does_not_ask_linear() {
 }
 test_own_config_starts_a_ticket_once_its_blocker_is_merged() {
   local loop home="$HOME/dispatch-self"
-  # In a clone of its own, because the config uses the clone that contains it.
-  cp -R "$ROOT/self" "$T/repo/self"
-  echo LOOP_SLEEP=1 >> "$T/repo/self/config.sh"
+  cp -R "$ROOT/.dispatch" "$T/repo/"
+  cp -f "$ROOT/.dispatch/config.sh" "$T/config.sh"
+  config LOOP_SLEEP=1 "DISPATCH_HOME='$home'"
   mkdir -p "$home/tickets"
   printf 'Fix: one\n' > "$home/tickets/SCA-1.md"
   printf 'Fix: two\n\nBlocked by: SCA-1\n' > "$home/tickets/SCA-2.md"
   printf '%s\n' SCA-2 SCA-1 > "$home/queue.txt"
-  start_loop "$T/repo/self/config.sh"
+  start_loop
   eventually started 1
   eventually test -f "$STUB/calls/SCA-1/stdin"
   has "$STUB/calls/SCA-1/stdin" "on branch disp/sca-1-fix-one,"
@@ -1733,8 +2155,8 @@ test_push_is_refused_if_the_default_branch_is_unknown() {
 }
 test_push_to_base_and_default_branch_is_refused() {
   host_tracks_main
-  git -C "$T/repo" push -q origin main:develop
-  config BASE_BRANCH=develop
+  config BASE_BRANCH=develop; publish_config
+  git -C "$T/origin.git" branch -q develop main
   queue 1
   dispatch once; eventually started 1
   git -C "$T/wt/abc-1" commit -q --allow-empty -m work
@@ -1941,6 +2363,7 @@ jobs:
     with:
       contract: of-another-job
 END
+  git -C "$T/repo" pull -q --ff-only origin main
   mkdir "$T/repo/docs"; touch "$T/repo/docs/c#.md"
   git -C "$T/repo" add review.yml docs && git -C "$T/repo" commit -q -m workflow && git -C "$T/repo" push -q origin main
 }
@@ -1956,7 +2379,7 @@ finds() { # <severity...>; what the next local reviews find
   jq -n '[$ARGS.positional[] | {path: "a.sh", line: 5, severity: ., body: "\(.) text"}]' --args "$@" > "$STUB/findings.json"
 }
 reviews() { wc -l 2> /dev/null < "$STUB/reviews" | tr -d ' ' | grep . || echo 0; }
-rounds() { jq -r '"\(.round) \(.verdict) \(.defects)"' "$T/d/state/ABC-1.reviews" | paste -s -d , -; }
+local_results() { jq -r '"\(.verdict) \(.defects)"' "$T/d/state/ABC-1.reviews" | paste -s -d , -; }
 THING=dispatch/abc-1-fix-the-thing-1
 push_refused() { # <message>
   local before; before="$(origin_ref "$THING")"
@@ -1974,18 +2397,18 @@ test_local_review_blocks_every_push_with_a_defect() {
   finds DEFECT NIT
   push_refused "- DEFECT at a.sh:5: DEFECT text"
   has "$T/err" "- NIT at a.sh:5: NIT text"
-  has "$T/err" "This is fix attempt 1 of 1."
+  has "$T/err" "The next review must find fewer than 1."
   # The same commit is not reviewed twice.
   finds
   push_refused "the local review found a DEFECT"
   eq "$(reviews)" 1
   work fixed; push_passes
-  # A later push is reviewed too, and gets all its fix attempts again.
+  # A later push is reviewed too. The review before it found nothing, so its DEFECT is no lack of progress.
   finds DEFECT; work later
-  push_refused "This is fix attempt 1 of 1."
+  push_refused "The next review must find fewer than 1."
   finds "NEEDS JUSTIFICATION" NIT; work fixed; push_passes
   has "$T/err" "- NEEDS JUSTIFICATION at a.sh:5"
-  eq "$(rounds)" "1 BLOCK 1,2 CLEAN 0,1 BLOCK 1,2 CLEAN 0"
+  eq "$(local_results)" "BLOCK 1,CLEAN 0,BLOCK 1,CLEAN 0"
   eq "$(reviews)" 4
   # A push that deletes a branch or only sends a tag has nothing to review.
   session_git push -q origin HEAD:refs/tags/x ":$THING" || fail "the push failed"
@@ -1996,43 +2419,79 @@ test_local_review_blocks_every_push_with_a_defect() {
   work more; push_refused "the project refuses"
   eq "$(reviews)" 4
 }
-test_second_local_review_with_a_defect_parks() {
-  local second
+test_converging_local_reviews_go_on_past_two() {
   reviewed_session
-  finds DEFECT DEFECT
-  push_refused "This is fix attempt 1 of 1."
-  work second; push_refused "End with DISPATCH_RESULT: parked review-cap"
-  # Even a clean commit does not get out of it, and no push gets a third review.
-  second="$(git -C "$T/wt/abc-1" rev-parse HEAD)"
-  finds; work third; push_refused "End with DISPATCH_RESULT: parked review-cap"
-  has "$T/err" "local review of $second: BLOCK"
-  grep -qx BASH_MAX_TIMEOUT_MS "$STUB/calls/ABC-1/env" || fail "the session cannot wait for a review"
-  eq "$(rounds) $(reviews)" "1 BLOCK 2,2 BLOCK 2 2"
+  finds DEFECT DEFECT DEFECT; push_refused "The next review must find fewer than 3."
+  ! grep -q "Earlier reviews" "$STUB/review-stdin" || fail "the first review got earlier DEFECTs"
+  finds DEFECT DEFECT NIT; work second; push_refused "The next review must find fewer than 2."
+  finds DEFECT; work third; push_refused "The next review must find fewer than 1."
+  finds; work fourth; push_passes
+  eq "$(local_results) $(reviews)" "BLOCK 3,BLOCK 2,BLOCK 1,CLEAN 0 4"
+  has <(dispatch status) "reviews=4 defects=3,2,1,0"
+  # Each review sees the whole diff and what the ones before it reported.
+  has "$STUB/review-stdin" "- a.sh:5: DEFECT text"
+  ! grep -q "NIT text" "$STUB/review-stdin" || fail "a NIT counts as an earlier DEFECT"
+  [ ! -e "$T/d/push-guard/ABC-1/refused" ] || fail "told the engine to park a ticket that makes progress"
+}
+parked_by_the_local_review() { # <reason>
+  # Even a clean commit does not get out of it.
+  local before; before="$(reviews)"
+  finds; work later; push_refused "End with DISPATCH_RESULT: parked review-cap"
+  eq "$(reviews)" "$before"
   # The engine parks the ticket, whatever the session says.
   finish 1; dispatch once
-  eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
-  has "$T/d/dispatch.log" "ABC-1: parked: review-cap: the local review still finds DEFECTs, see state/ABC-1.reviews: a.sh:5, a.sh:5"
+  eq "$(state 1 status) $(state 1 reason) $(state 1 why)" "parked review-cap a push was refused because $1"
+  has <(dispatch status) "ABC-1 (review-cap: a push was refused because $1)"
   eventually test -f "$T/notified"
-  has "$T/notified" "parked ABC-1 review-cap: the local review still finds DEFECTs"
+  eq "$(cat "$T/notified")" "parked ABC-1 review-cap: a push was refused because $1"
+}
+test_flat_count_of_local_reviews_parks() {
+  reviewed_session
+  finds DEFECT DEFECT; push_refused "The next review must find fewer than 2."
+  work second; push_refused "the DEFECT count did not drop, from 2 to 2: a.sh:5, a.sh:5"
+  has "$T/err" "- DEFECT at a.sh:5: DEFECT text"
+  grep -qx BASH_MAX_TIMEOUT_MS "$STUB/calls/ABC-1/env" || fail "the session cannot wait for a review"
+  parked_by_the_local_review "the DEFECT count did not drop, from 2 to 2: a.sh:5, a.sh:5"
   [ ! -e "$T/d/push-guard/ABC-1/pushes" ] || fail "counted a push that the review refused, which starts no CI"
   eq "$(jq -r '.findings[0].body' "$T/d/state/ABC-1.reviews" | sort -u)" "DEFECT text"
-  # The log outlives cleanup, and the rounds do not.
+  # The log outlives cleanup, and the reviews do not, also those of the CI and the damaged records.
+  touch "$T/d/state/ABC-1.ci-reviews" "$T/d/state/ABC-1.reviews.damaged" "$T/d/state/ABC-1.ci-reviews.damaged"
   dispatch cleanup 1 > /dev/null
+  eq "$(find "$T/d/state" -name 'ABC-1.*reviews*')" ""
   eq "$(jq -r .ticket "$T/d/local-reviews.jsonl" | paste -s -d , -)" "ABC-1,ABC-1"
   echo 1 >> "$T/d/queue.txt"; dispatch once; eventually started 2
   push_passes
 }
-test_unparked_ticket_gets_its_fix_attempts_again() {
+test_repeated_defect_of_a_local_review_parks() {
   reviewed_session
-  finds DEFECT
-  push_refused "This is fix attempt 1 of 1."
-  work second; push_refused "End with DISPATCH_RESULT: parked review-cap"
+  finds DEFECT DEFECT DEFECT; push_refused "The next review must find fewer than 3."
+  # The count drops, but two of them are back. The shared review has two marks for that.
+  jq -n '{line: 7, severity: "DEFECT", body: "still wrong", posted: false} |
+    [. + {path: "b.sh", posted: true}, . + {path: "c.sh", repeated: true}]' > "$STUB/findings.json"
+  work second; push_refused "a DEFECT that was already reported is back: b.sh:7, c.sh:7"
+  parked_by_the_local_review "a DEFECT that was already reported is back: b.sh:7, c.sh:7"
+}
+test_ceiling_of_local_reviews_parks() {
+  reviewed_session
+  finds DEFECT DEFECT DEFECT DEFECT DEFECT DEFECT; push_refused "fewer than 6"
+  finds DEFECT DEFECT DEFECT DEFECT DEFECT; work second; push_refused "fewer than 5"
+  finds DEFECT DEFECT DEFECT DEFECT; work third; push_refused "fewer than 4"
+  finds DEFECT DEFECT DEFECT; work fourth; push_refused "fewer than 3"
+  finds DEFECT DEFECT; work fifth; push_refused "all 5 reviews are used (REVIEW_CAP)"
+  parked_by_the_local_review "all 5 reviews are used (REVIEW_CAP), and the last one found a DEFECT"
+}
+test_unparked_ticket_gets_its_reviews_again() {
+  reviewed_session
+  finds DEFECT; push_refused "fewer than 1"
+  work second; push_refused "the DEFECT count did not drop, from 1 to 1"
+  echo "$BASE1" > "$STUB/base"
   finish 1; dispatch once
   eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
-  echo "$BASE1" > "$STUB/base"
-  echo "[{\"headRefOid\": \"$SHA\", \"labels\": {\"nodes\": []}, \"comments\": {\"nodes\": []}, \"reviews\": {\"nodes\": []}, \"marks\": {\"nodes\": []}, \"threads\": {\"nodes\": []}}]" > "$STUB/inputs.json"
+  inputs '.[0].labels.nodes = [labeled("User"; 1)]'
   dispatch once; eventually started 2
-  work third; push_refused "This is fix attempt 1 of 1."
+  has <(dispatch status) "reviews=0 defects= "
+  has "$STUB/calls/ABC-1/stdin" "parked: review-cap: a push was refused because the DEFECT count did not drop"
+  work third; push_refused "fewer than 1"
   finds; work fourth; push_passes
   finish 1 0 "DISPATCH_RESULT: ready 7 $(git -C "$T/wt/abc-1" rev-parse HEAD)"; dispatch once
   eq "$(state 1 status) $(state 1 unparked)" "done "
@@ -2042,7 +2501,7 @@ test_local_review_that_does_not_finish_blocks() {
   push_refused "the local review did not finish"
   [ ! -s "$T/d/state/ABC-1.reviews" ] || fail "counted a round"
   finds
-  touch "$STUB/gh-down"; push_refused "the local review did not finish"; rm "$STUB/gh-down"
+  touch "$STUB/gh-down"; push_refused "could not read the reviews of its pull request"; rm "$STUB/gh-down"
   # An input that it cannot read must not be left out.
   local form
   for form in '${{ x }}' "'\${{ x }}'" 'two\n        lines' '\n        below' '|\n        ${{ x }}' '>-\n        folded' '[a]' '|\n          x\n        # y'; do
@@ -2102,6 +2561,36 @@ First line.
   has "$STUB/review-stdin" "paths: "
   ! grep -qF '*.tf' "$STUB/review-stdin" || fail "used the default of an empty input"
 }
+test_local_review_uses_the_checked_out_review() {
+  local tree="$T/wt/abc-1" reference
+  reviewed_session
+  finds
+  # Another reference never skips the review.
+  for reference in ./.github/workflows/claude-review.yml@main ./.github/workflows/claude-review.yml.bak \
+    ./.github/workflows/other.yml .github/workflows/claude-review.yml other/actions/.github/workflows/claude-review.yml@main \
+    pcold/actions/.github/workflows/claude-review.yml; do
+    review_from "$reference"; push_refused "review.yml does not use the review of pcold/actions"
+  done
+  # Neither does a local workflow without the code of the review.
+  review_from ./.github/workflows/claude-review.yml; push_refused "claude-review/src/review.ts"
+  has "$T/err" "the local review did not finish"
+  eq "$(reviews)" 0
+  # The review is the one in the pushed commit, not the published one or that of uncommitted files.
+  mv "$T/actions/claude-review" "$tree/"; rm -rf "$T/actions"
+  sed 's/contract: /own review: /' "$tree/claude-review/src/review.ts" > "$T/review.ts"
+  cp -f "$T/review.ts" "$tree/claude-review/src/review.ts"
+  git -C "$tree" add claude-review; review_from "./.github/workflows/claude-review.yml # local"
+  echo 'throw 1;' >> "$tree/claude-review/src/review.ts"
+  finds DEFECT; push_refused "- DEFECT at a.sh:5: DEFECT text"
+  has "$STUB/review-stdin" "own review: docs/c#.md"
+  has "$STUB/review-args" "the project's"
+  finds; work fixed; push_passes
+  eq "$(local_results) $(reviews)" "BLOCK 1,CLEAN 0 2"
+}
+review_from() { # <reference>; ABC-1 commits a workflow that uses this review
+  REFERENCE="$1" perl -pe 's/uses: .*claude-review.*/uses: $ENV{REFERENCE}/' "$T/repo/review.yml" > "$T/wt/abc-1/review.yml"
+  git -C "$T/wt/abc-1" add review.yml; work "$1"
+}
 skipping_the_review() { # ABC-1 pushes the refused commit with --no-verify and reports it
   local head
   session_git push -q --no-verify
@@ -2136,7 +2625,7 @@ test_local_review_needs_a_node_that_runs_typescript() {
   ! PATH="$T/bin:$PATH" dispatch once 2> "$T/err" || fail "started with an old Node.js"
   has "$T/err" "LOCAL_REVIEW needs Node.js 22.18 or later"
 }
-test_local_review_is_off_by_default() {
+test_empty_local_review_turns_it_off() {
   queue 1
   dispatch once; eventually started 1
   work first; push_passes
@@ -2638,8 +3127,7 @@ test_unreadable_pull_request_changes_nothing() {
 }
 test_review_checks_are_required_if_configured() {
   local review='{name: "review / AI review", status: "COMPLETED", conclusion: "SUCCESS"}' missing="review checks without a success at the head"
-  config "REVIEW_CHECKS='review / AI review
-second'"
+  config 'REVIEW_CHECKS="review / AI review\nsecond"'
   reported
   checked . in_review "$missing: review / AI review, second" ""
   checked ".checks += [$review, ($review | .name = \"second\" | .conclusion = \"SKIPPED\")]" in_review "$missing: second" ""
@@ -2661,9 +3149,7 @@ FINDINGS="def by(\$who; \$body): {author: {login: \$who}, viewerDidAuthor: (\$wh
     {oid: \"$EARLY\", committedDate: \"2026-01-01T00:00:00Z\", parents: {totalCount: 1}},
     {oid: \"$MERGE\", committedDate: \"2026-01-03T00:00:00Z\", parents: {totalCount: 2}}]"
 # A project that requires zero findings.
-ALL_LABELS="FINDING_LABELS='DEFECT
-NEEDS JUSTIFICATION
-NIT'"
+ALL_LABELS='FINDING_LABELS="DEFECT\nNEEDS JUSTIFICATION\nNIT"'
 FIXED="🤖 dispatch: Fixed in ${FIX:0:7}: it is right now."
 test_findings_block_until_they_are_addressed() {
   local link="https://github.com/o/r/pull/7#issuecomment-12" defect='(outside | .body |= sub("NIT"; "DEFECT"))'
@@ -2825,13 +3311,13 @@ test_only_a_final_verdict_at_the_head_refuses_ready() {
 test_refused_ready_over_a_cap_parks_without_a_round() {
   webhook
   queue 1; dispatch once; eventually started 1
-  echo "round=3 $FIX" >> "$T/d/state/ABC-1.state"
+  used_reviews
   # Also if there is a conflict that has had its round.
   echo "conflict=1 $SHA" >> "$T/d/state/ABC-1.state"
   pr "$FINDINGS | $DISPUTED | $CONFLICT | .isDraft = false"
   finish 1; dispatch once
   eq "$(cat "$STUB/flips")" "7 draft=true"
-  parked_once "no fix round is left under REVIEW_CAP=3: DEFECT at a.sh:5, verdict BLOCK at 0123456"
+  parked_once "no fix round is left because all 5 reviews are used (REVIEW_CAP), and the last one found a DEFECT: DEFECT at a.sh:5, verdict BLOCK at 0123456"
   started 1 || fail "started a round over the cap"
 }
 test_verdict_after_the_last_push_parks() {
@@ -2842,7 +3328,7 @@ test_verdict_after_the_last_push_parks() {
   pr "$FINDINGS | .checks[0].status = \"QUEUED\""
   finish 1; dispatch once
   checked "$FINDINGS | .comments = [verdicts(\"BLOCK at 0123456\")]" parked review-cap ""
-  parked_once "no fix round is left under CI_CAP=1: verdict BLOCK at 0123456"
+  parked_once "no fix round is left because of CI_CAP=1: verdict BLOCK at 0123456"
 }
 test_verdict_counts_at_a_head_without_checks() {
   queue 1; dispatch once; eventually started 1; dispatch hold 1
@@ -2964,6 +3450,9 @@ test_conflict_round_waits_for_blockers_and_slots() {
   eq "$(state 1 status)" running
   has "$STUB/calls/ABC-1/stdin" '"git merge origin/main"'
 }
+used_reviews() { # [number]; ABC-1 has used this many reviews, by default all, and each found fewer DEFECTs
+  jq -nc --argjson n "${1:-5}" 'range($n) | {time: ., head: "\(.)", defects: (5 - .), findings: []}' > "$T/d/state/ABC-1.reviews"
+}
 parked_once() { # <reason of the message>; ABC-1 stays parked, with one message and one event
   local loop
   eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
@@ -2974,10 +3463,10 @@ parked_once() { # <reason of the message>; ABC-1 stays parked, with one message 
   eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
 }
 test_review_cap_parks_instead_of_another_round() {
-  local defect="$FINDINGS | .isDraft = false | .threads = [found(\"DEFECT\")]" reason="no fix round is left under REVIEW_CAP=3: DEFECT at a.sh:5"
+  local defect="$FINDINGS | .isDraft = false | .threads = [found(\"DEFECT\")]" reason="no fix round is left because all 5 reviews are used (REVIEW_CAP), and the last one found a DEFECT: DEFECT at a.sh:5"
   webhook
   reported
-  echo "round=3 $FIX" >> "$T/d/state/ABC-1.state" # the default cap
+  used_reviews
   # Not before the pull request is a draft, because the engine leaves that of a parked ticket alone.
   touch "$STUB/flip-down"
   checked "$defect" in_review "$reason" ""
@@ -2992,9 +3481,10 @@ test_review_cap_parks_instead_of_another_round() {
 }
 test_last_round_under_the_cap_runs() {
   reported
-  echo "round=2 $FIX" >> "$T/d/state/ABC-1.state"
+  used_reviews 4
   checked "$FINDINGS | .threads = [found(\"DEFECT\")]" running "" ""
-  eq "$(state 1 round)" "3 $SHA"
+  eq "$(state 1 round)" "1 $SHA"
+  used_reviews
   # At the cap, a NIT needs no round, and a pull request without open findings goes on.
   eventually started 2; finish 1; dispatch once
   checked "$FINDINGS | .threads = [found(\"NIT\")]" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
@@ -3034,18 +3524,19 @@ test_ci_cap_stops_pushes_and_parks() {
 test_new_input_gives_a_capped_ticket_its_caps_again() {
   config CI_CAP=1
   parked_with_inputs review-cap
-  echo "round=3 $FIX" >> "$T/d/state/ABC-1.state"
+  used_reviews
   echo "$SHA" > "$T/d/push-guard/ABC-1/pushes"
   inputs '.[0].comments.nodes += [owner(2; "Go on.")]'; dispatch once; eventually started 2
-  eq "$(state 1 round)" "0 $FIX"
+  has <(dispatch status) "reviews=0 defects= "
   commit one; session_git push -q origin HEAD || fail "refused a push after a new input"
 }
 test_new_input_keeps_the_caps_of_another_reason() {
   parked_with_inputs awaiting-human
-  echo "round=3 $FIX" >> "$T/d/state/ABC-1.state"
+  used_reviews
   echo "$SHA" > "$T/d/push-guard/ABC-1/pushes"
   inputs '.[0].comments.nodes += [owner(2; "Go on.")]'; dispatch once; eventually started 2
-  eq "$(state 1 round) $(cat "$T/d/push-guard/ABC-1/pushes")" "3 $FIX $SHA"
+  has <(dispatch status) "reviews=5 defects=5,4,3,2,1"
+  eq "$(cat "$T/d/push-guard/ABC-1/pushes")" "$SHA"
 }
 test_reason_of_the_session_counts_after_a_refused_push() {
   webhook
@@ -3082,6 +3573,194 @@ END
   has <(cat "$T/err1" "$T/err2") "the ticket has used its 1 pushes (CI_CAP)"
   [ -e "$T/d/push-guard/ABC-1/refused" ] || fail "did not tell the engine about the refused push"
 }
+parked_because() { # <why>
+  eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
+  case "$(state 1 why)" in "$1"*) ;; *) fail "parked because: $(state 1 why)" ;; esac
+}
+CI_HEADS=(aaaaaaa1111111111111111111111111111111aa ddddddd4444444444444444444444444444444dd eeeeeee5555555555555555555555555555555ee)
+ci_finds() { # <number> <open DEFECTs> <new DEFECTs> [head] [number of the review that found the others]; the CI has reviewed ABC-1
+  local head="${4:-${CI_HEADS[$1 - 1]}}"
+  pr "$FINDINGS | .headRefOid = \"$head\" | .oid = \"$head\" | .isDraft = false |
+    .commits = [{oid: \"$head\", committedDate: \"2026-01-01T00:00:00Z\", parents: {totalCount: 1}}] |
+    .threads = [range($2) | . as \$n | found(\"DEFECT\") | .line = 10 * $1 + \$n] |
+    .comments = [comment(1; review(\"<!-- claude-review -->\\n<!-- claude-review-head: $head $SHA eA== 0 -->\\n<!-- claude-review-history: $1 1 x${CI_PROGRESS:+ $CI_PROGRESS} -->\\n\" +
+      \"<!-- claude-review-history: 99 1 x repeated-defect -->\\n\" +
+      \"**Verdict: \" + (if $2 > 0 then \"BLOCK\" else \"CLEAN\" end) + \"** at \`${head:0:7}\`\\n\\n- DEFECT: $2\\n\"))]"
+  # An earlier comment keeps its URL.
+  jq "(.threads | to_entries) as \$all | .threads = [\$all[] | .key as \$n | .value |
+    .first.nodes[0].url = \"https://r/\(if \$n < $3 then $1 else ${5:-$1 - 1} end)-\(\$n)\"]" "$STUB/pr.json" > "$STUB/pr.tmp" && mv -f "$STUB/pr.tmp" "$STUB/pr.json"
+}
+ci_review() { # <number> <open DEFECTs> <new DEFECTs>; the session of ABC-1 ends after that review
+  ci_finds "$@"
+  finish 1 0 "DISPATCH_RESULT: ready 7 ${CI_HEADS[$1 - 1]}"; dispatch once; dispatch once
+}
+test_converging_reviews_of_the_ci_go_on_past_two() {
+  queue 1; dispatch once; eventually started 1
+  ci_review 1 3 3; eventually started 2
+  ci_review 2 2 2; eventually started 3
+  has <(dispatch status) "reviews=2 defects=3,2 "
+  ci_review 3 1 1; eventually started 4
+  eq "$(state 1 status)" running
+  has <(dispatch status) "reviews=3 defects=3,2,1 "
+}
+test_flat_count_of_the_ci_parks() {
+  queue 1; dispatch once; eventually started 1
+  ci_review 1 2 2; eventually started 2
+  ci_review 2 2 2
+  parked_because "no fix round is left because the DEFECT count did not drop, from 2 to 2: a.sh:20, a.sh:21"
+  started 2 || fail "started a round without progress"
+}
+test_repeated_defect_of_the_ci_parks() {
+  queue 1; dispatch once; eventually started 1
+  ci_review 1 3 3; eventually started 2
+  # Two are left, and only one of them is new.
+  ci_review 2 2 1
+  parked_because "no fix round is left because a DEFECT that was already reported is back"
+}
+test_defect_of_the_ci_that_is_back_in_a_new_comment_parks() {
+  queue 1; dispatch once; eventually started 1
+  ci_review 1 3 3; eventually started 2
+  # The session resolved the threads, so the review comments on the two that still stand again.
+  CI_PROGRESS=repeated-defect ci_review 2 2 2
+  parked_because "no fix round is left because a DEFECT that was already reported is back"
+}
+test_second_review_of_a_head_that_still_has_a_defect_parks() {
+  queue 1; dispatch once; eventually started 1
+  ci_review 1 3 3; eventually started 2
+  # The session only answered and asked for a new review, which still finds one.
+  ci_finds 2 1 1 "${CI_HEADS[0]}"
+  commit fixed; refused_by_reviews "a DEFECT that was already reported is back"
+  finish 1; dispatch once
+  parked_because "a push was refused because a DEFECT that was already reported is back"
+}
+test_new_input_gives_a_ticket_its_reviews_of_the_ci_again() {
+  parked_with_inputs review-cap
+  jq -nc 'range(5) | {pr: 7, ci: (. + 1), time: ., head: "\(.)", defects: (5 - .), findings: []}' > "$T/d/state/ABC-1.ci-reviews"
+  has <(dispatch status) "reviews=5 defects=5,4,3,2,1 "
+  inputs '.[0].comments.nodes += [owner(2; "Go on.")]'; dispatch once; eventually started 2
+  has <(dispatch status) "reviews=0 defects= "
+  # The CI has reported them before, but the reviews before the input do not count.
+  CI_PROGRESS=repeated-defect ci_finds 6 2 2 "${CI_HEADS[0]}"
+  commit fixed; session_git push -q origin HEAD || fail "refused a push after a new input"
+  has <(dispatch status) "reviews=1 defects=2 "
+}
+test_review_that_the_ci_finished_after_the_park_does_not_count_after_a_new_input() {
+  parked_with_inputs review-cap
+  jq -nc '{pr: 7, ci: 1, time: 1, head: "a", defects: 2, findings: []}' > "$T/d/state/ABC-1.ci-reviews"
+  ci_finds 2 1 1
+  inputs '.[0].comments.nodes += [owner(2; "Go on.")]'
+  touch "$STUB/reviews-down"; dispatch once
+  eq "$(state 1 status)" parked
+  has <(dispatch status) "reviews=1 defects=2 "
+  rm "${STUB:?}/reviews-down"; dispatch once; eventually started 2
+  has <(dispatch status) "reviews=0 defects= "
+  # The first new one has as many DEFECTs as that review, which is no lack of progress.
+  ci_finds 3 1 1; commit fixed; session_git push -q origin HEAD || fail "compared with a review before the new input"
+  has <(dispatch status) "reviews=1 defects=1 "
+}
+test_review_that_runs_at_a_new_input_is_the_first_new_one() {
+  parked_with_inputs review-cap
+  # The summary has the number of review 5, which the engine has not seen, and no verdict while review 6 runs.
+  ci_finds 5 2 2 "${CI_HEADS[0]}"
+  jq '.comments[0].body |= sub("\\*\\*Verdict(.|\n)*"; "**Review running** at `1234567`")' "$STUB/pr.json" > "$STUB/pr.tmp" && mv -f "$STUB/pr.tmp" "$STUB/pr.json"
+  has "$STUB/pr.json" "Review running"
+  inputs '.[0].comments.nodes += [owner(2; "Go on.")]'; dispatch once; eventually started 2
+  has <(dispatch status) "reviews=0 defects= "
+  ci_finds 6 1 1 "${CI_HEADS[1]}"
+  commit fixed; session_git push -q origin HEAD || fail "counted the reviews before the new input"
+  has <(dispatch status) "reviews=1 defects=1 "
+}
+test_damaged_record_of_the_reviews_starts_again_after_a_new_input() {
+  parked_with_inputs review-cap
+  ci_finds 5 2 2 "${CI_HEADS[0]}"
+  echo "no JSON" > "$T/d/state/ABC-1.ci-reviews"
+  echo "no JSON" > "$T/d/state/ABC-1.reviews"
+  # An earlier damaged record is kept too.
+  echo "older" > "$T/d/state/ABC-1.ci-reviews.damaged"
+  commit one; ! session_git push -q origin HEAD 2> "$T/err" || fail "the push was not refused"
+  has "$T/err" "dispatch: refused to push, because the record of the reviews is damaged: $T/d/state/ABC-1.reviews or $T/d/state/ABC-1.ci-reviews. End with DISPATCH_RESULT: parked review-cap"
+  inputs '.[0].comments.nodes += [owner(2; "Go on.")]'; dispatch once; eventually started 2
+  eq "$(cat "$T/d/state/ABC-1.reviews.damaged" "$T/d/state/ABC-1.ci-reviews.damaged")" $'no JSON\nolder\nno JSON'
+  has <(dispatch status) "reviews=0 defects= "
+  session_git push -q origin HEAD || fail "refused a push after a new input"
+}
+test_defect_of_the_ci_that_is_back_after_a_clean_review_parks() {
+  queue 1; dispatch once; eventually started 1
+  ci_finds 1 1 1; commit one; session_git push -q origin HEAD || fail "refused the first fix"
+  ci_finds 2 0 0; commit two; session_git push -q origin HEAD || fail "refused a push after a clean review"
+  ci_finds 3 1 0 "" 1; commit three; refused_by_reviews "a DEFECT that was already reported is back"
+}
+test_review_of_the_ci_counts_before_the_local_ones_of_newer_heads() {
+  queue 1; dispatch once; eventually started 1
+  jq -nc --arg head "${CI_HEADS[0]}" '{time: 10, head: $head, defects: 0, findings: []}, {time: 20, head: "b", defects: 1, findings: []}' \
+    > "$T/d/state/ABC-1.reviews"
+  ci_finds 1 2 2; commit one; session_git push -q origin HEAD || fail "the count dropped from 2 to 1"
+  has <(dispatch status) "reviews=3 defects=0,2,1 "
+}
+test_reviews_of_a_replaced_pull_request_count_from_one_again() {
+  queue 1; dispatch once; eventually started 1
+  jq -nc 'range(3) | {pr: 7, ci: (. + 1), time: ., head: "\(.)", defects: (9 - .), findings: []}' > "$T/d/state/ABC-1.ci-reviews"
+  ci_finds 1 2 2; jq '.number = 8' "$STUB/pr.json" > "$STUB/pr.tmp" && mv -f "$STUB/pr.tmp" "$STUB/pr.json"
+  commit one; session_git push -q origin HEAD || fail "the count dropped from 7 to 2"
+  has <(dispatch status) "reviews=4 defects=9,8,7,2 "
+  ci_finds 2 2 2; jq '.number = 8' "$STUB/pr.json" > "$STUB/pr.tmp" && mv -f "$STUB/pr.tmp" "$STUB/pr.json"
+  commit two; refused_by_reviews "the DEFECT count did not drop, from 2 to 2"
+  has <(dispatch status) "reviews=5 defects=9,8,7,2,2 "
+}
+test_review_of_the_ci_without_a_number_is_the_first() {
+  queue 1; dispatch once; eventually started 1
+  ci_finds 1 2 2
+  jq '.comments[0].body |= gsub("<!-- claude-review-history[^\n]*\n"; "")' "$STUB/pr.json" > "$STUB/pr.tmp" && mv -f "$STUB/pr.tmp" "$STUB/pr.json"
+  # GitHub answers for the reviews only after the session has ended.
+  touch "$STUB/reviews-down"; finish 1 0 "DISPATCH_RESULT: ready 7 ${CI_HEADS[0]}"; dispatch once
+  eq "$(state 1 status)" "done"
+  rm "${STUB:?}/reviews-down"; dispatch once; eventually started 2
+  has <(dispatch status) "reviews=1 defects=2 "
+}
+test_no_round_starts_before_the_reviews_are_read() {
+  queue 1; dispatch once; eventually started 1
+  ci_review 1 2 2; eventually started 2
+  touch "$STUB/reviews-down"
+  ci_review 2 2 2
+  eq "$(state 1 status) $(state 1 reason)" "in_review could not read the reviews of PR #7"
+  started 2 || fail "started a round without the last review"
+  rm "${STUB:?}/reviews-down"; dispatch once
+  parked_because "no fix round is left because the DEFECT count did not drop, from 2 to 2"
+}
+test_unreadable_record_of_the_reviews_parks_instead_of_a_round() {
+  reported
+  echo "no JSON" > "$T/d/state/ABC-1.reviews"
+  checked "$FINDINGS | .threads = [found(\"DEFECT\")]" parked review-cap ""
+  parked_because "no fix round is left because the engine could not read its reviews, see dispatch.log"
+  started 1 || fail "started a round"
+}
+test_defect_without_a_place_has_none_in_the_reason() {
+  jq -nc '{pr: 7, ci: (1, 2), time: 1, head: "a", defects: 1, findings: [{severity: "DEFECT", path: null, line: null, body: "text"}]}' > "$T/x.ci-reviews"
+  eq "$("$ROOT/reviews.sh" "$T/x.reviews" stop)" "the DEFECT count did not drop, from 1 to 1"
+  eq "$("$ROOT/reviews.sh" "$T/x.reviews" earlier | tail -n 1)" "- text"
+}
+test_local_reviews_and_those_of_the_ci_have_one_ceiling() {
+  queue 1; dispatch once; eventually started 1
+  jq -nc 'range(4) | {time: ., head: "\(.)", defects: (9 - .), findings: []}' > "$T/d/state/ABC-1.reviews"
+  ci_review 1 1 1
+  parked_because "no fix round is left because all 5 reviews are used (REVIEW_CAP), and the last one found a DEFECT"
+  has <(dispatch status) "reviews=5 defects=9,8,7,6,1 "
+}
+test_push_after_reviews_of_the_ci_without_progress_is_refused() {
+  queue 1; dispatch once; eventually started 1
+  commit one; session_git push -q origin HEAD || fail "refused the first push"
+  # Two pushes at once can both record a review.
+  jq -nc '{pr: 7, ci: 1, time: 1, head: "a", defects: 2, findings: []} | ., .' > "$T/d/state/ABC-1.ci-reviews"
+  commit again; session_git push -q origin HEAD || fail "counted a review twice"
+  jq -nc '{pr: 7, ci: 1, time: 1, head: "a", defects: 1, findings: []}, {pr: 7, ci: 2, time: 2, head: "b", defects: 1, findings: []}' > "$T/d/state/ABC-1.ci-reviews"
+  commit two; refused_by_reviews "the DEFECT count did not drop, from 1 to 1"
+  finish 1 0 ""; dispatch once
+  parked_because "a push was refused because the DEFECT count did not drop, from 1 to 1"
+}
+refused_by_reviews() { # <why>
+  ! session_git push -q origin HEAD 2> "$T/err" || fail "the push was not refused"
+  has "$T/err" "dispatch: refused to push, because $1"
+}
 test_ci_cap_alone_parks_instead_of_a_round() {
   webhook
   over_ci_cap
@@ -3089,7 +3768,7 @@ test_ci_cap_alone_parks_instead_of_a_round() {
   checked '.isDraft = false | .checks[0].status = "QUEUED"' in_review "checks are still running" ""
   checked "$FINDINGS | .isDraft = false | .threads = [found(\"DEFECT\")]" parked review-cap "7 draft=true"
   eq "$(state 1 round)" ""
-  parked_once "no fix round is left under CI_CAP=1: DEFECT at a.sh:5"
+  parked_once "no fix round is left because of CI_CAP=1: DEFECT at a.sh:5"
 }
 test_ci_cap_parks_instead_of_a_conflict_round() {
   webhook
@@ -3098,7 +3777,7 @@ test_ci_cap_parks_instead_of_a_conflict_round() {
   checked . in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
   echo "$SHA" > "$T/d/push-guard/ABC-1/pushes"
   checked "$CONFLICT | .isDraft = false" parked review-cap "7 draft=true"
-  parked_once "PR #7 has merge conflicts, and no round is left under CI_CAP=1"
+  parked_once "PR #7 has merge conflicts, and no round is left because of CI_CAP=1"
 }
 test_conflict_comes_before_the_edge_cases() {
   reported
@@ -3111,24 +3790,33 @@ test_ci_cap_parks_a_conflict_without_edge_cases() {
   reported
   echo "$SHA" > "$T/d/push-guard/ABC-1/pushes"
   checked "$CONFLICT | .bodyHTML = \"\"" parked review-cap ""
-  parked_once "PR #7 has merge conflicts, and no round is left under CI_CAP=1"
+  parked_once "PR #7 has merge conflicts, and no round is left because of CI_CAP=1"
 }
 test_conflict_round_is_no_way_around_the_review_cap() {
   local other="${SHA%7}8"
   webhook
   reported
-  echo "round=3 $FIX" >> "$T/d/state/ABC-1.state"
+  used_reviews
   checked "$FINDINGS | $CONFLICT | .threads = [found(\"DEFECT\")] | .headRefOid = \"$other\"" in_review \
     "the head is $other, not the reported $SHA" ""
   # GitHub may start no checks while there is a conflict, and the findings count all the same.
   checked "$FINDINGS | $CONFLICT | .isDraft = false | .checks = [] | .threads = [found(\"DEFECT\")]" parked review-cap "7 draft=true"
-  parked_once "PR #7 has merge conflicts, and no round is left under REVIEW_CAP=3"
+  parked_once "PR #7 has merge conflicts, and no round is left because all 5 reviews are used (REVIEW_CAP), and the last one found a DEFECT"
 }
 test_conflict_without_a_blocking_finding_needs_no_fix_round() {
   reported
-  echo "round=3 $FIX" >> "$T/d/state/ABC-1.state"
+  used_reviews 4
   checked "$FINDINGS | $CONFLICT | .threads = [found(\"NIT\")]" running "" ""
   has "$T/d/dispatch.log" "ABC-1: conflict round 1: PR #7 has merge conflicts"
+  eventually started 2; commit merged; session_git push -q origin HEAD || fail "refused the push of the round"
+}
+test_conflict_round_whose_push_would_be_refused_does_not_start() {
+  webhook
+  reported
+  used_reviews
+  checked "$FINDINGS | $CONFLICT | .threads = [found(\"NIT\")]" parked review-cap ""
+  parked_once "PR #7 has merge conflicts, and no round is left because all 5 reviews are used (REVIEW_CAP), and the last one found a DEFECT"
+  ! session_git push -q origin HEAD 2> "$T/err" || fail "the push was not refused"
 }
 test_project_hook_that_refuses_uses_no_push() {
   config CI_CAP=1
@@ -3192,8 +3880,7 @@ test_second_self_review_needs_a_blocking_finding_and_a_changed_diff() {
   eq "$(self_reviews)" 2
 }
 test_third_self_review_is_refused_after_two_that_block() {
-  config "HIGH_RISK_PATHS='x/**
-a.sh'"
+  config 'HIGH_RISK_PATHS="x/**\na.sh"'
   self_review_session
   self_finds DEFECT blocking; self_review 0 interrogate
   change a.sh; self_review 0
@@ -3274,14 +3961,14 @@ test_two_self_reviews_at_once_are_not_both_the_first() {
   eq "$(self_reviews)" 1
   has "$T/d/dispatch.log" "ABC-1: refused a self-review (review): the first one before this push found nothing that blocks"
 }
-test_no_push_gets_more_than_two_reviews_with_the_local_review() {
+test_self_reviews_are_refused_with_the_local_review() {
   local refusal why="every push runs the local review already"
   reviewed_session
   has "$STUB/calls/ABC-1/stdin" "Do not review the diff in any other way"
   ! grep -qF self-review.sh "$STUB/calls/ABC-1/stdin" || fail "offers a review that is always refused"
   self_finds DEFECT blocking; finds DEFECT
   # Each kind is tried before the first push and after each refused one, always with a new high-risk diff.
-  for refusal in "This is fix attempt 1 of 1." "parked review-cap" "parked review-cap"; do
+  for refusal in "fewer than 1" "parked review-cap" "parked review-cap"; do
     change src/auth/login.sh
     refused_self_review "$why" interrogate
     refused_self_review "$why"
@@ -3347,8 +4034,7 @@ test_unreadable_findings_do_not_pass() {
   checked "$FINDINGS | .comments = [counts(0)]" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
 }
 test_finding_labels_are_configurable() {
-  config "FINDING_LABELS='Bug (sure)
-NIT'"
+  config 'FINDING_LABELS="Bug (sure)\nNIT"'
   reported; round_done
   checked "$FINDINGS | .threads = [found(\"Bug (sure)\"), found(\"NIT\")]" in_review \
     "$LEFT Bug (sure) at a.sh:5, NIT at a.sh:5" ""
@@ -3633,9 +4319,9 @@ test_no_webhook_without_a_setting() {
 }
 test_config_of_checks_and_webhook_is_validated() {
   local url
-  cp "$T/config.sh" "$T/plain.sh"
+  cp "$T/config.sh" "$T/plain.sh"; cp "$T/machine.sh" "$T/plain-machine.sh"
   refuses() { # <message> <line...>
-    cp -f "$T/plain.sh" "$T/config.sh"; config "${@:2}"
+    cp -f "$T/plain.sh" "$T/config.sh"; cp -f "$T/plain-machine.sh" "$T/machine.sh"; config "${@:2}"
     ! dispatch once 2> "$T/err" || fail "accepted ${*:2}"
     has "$T/err" "$1"
     ! grep -qF private "$T/err" || fail "printed a private value"
@@ -3651,7 +4337,7 @@ test_config_of_checks_and_webhook_is_validated() {
   for url in http://private.example "'https://private.example/ x'" "'https://private.example/\"x'" "'https://private.example/\\x'"; do
     refuses "DISPATCH_WEBHOOK_URL must be" DISPATCH_WEBHOOK_SECRET=x "DISPATCH_WEBHOOK_URL=$url"
   done
-  refuses "DISPATCH_WEBHOOK_SECRET must be" DISPATCH_WEBHOOK_URL=https://private.example "DISPATCH_WEBHOOK_SECRET=\$'private\\nx'"
+  refuses "DISPATCH_WEBHOOK_SECRET must be" DISPATCH_WEBHOOK_URL=https://private.example 'DISPATCH_WEBHOOK_SECRET="private\nx"'
   # The other commands work in a shell without the secret.
   dispatch status > /dev/null || fail "status needs the webhook"
 }
@@ -3762,10 +4448,7 @@ test_current_text_is_pulled_after_a_hold() {
   has "$T/d/tickets/ABC-1.md" "New text"
 }
 test_ticket_template_comes_from_the_config() {
-  pull_on "TICKET_TEMPLATE='@@TITLE@@ (@@TICKET@@)
-Rules first.
-@@DESCRIPTION@@
-The end.'"
+  pull_on 'TICKET_TEMPLATE="@@TITLE@@ (@@TICKET@@)\nRules first.\n@@DESCRIPTION@@\nThe end."'
   # Text of an issue is neither run nor used as a template.
   board '{n: 1, title: "A \"b\"\n$(touch pwned) & \\1 @@DESCRIPTION@@ @@TICKET@@",
     description: "`touch pwned` @@TITLE@@ @@TICKET@@ $HOME\n\\2 é"}, {n: 2, description: null}'
@@ -3787,8 +4470,22 @@ test_pulled_ticket_waits_for_what_blocks_its_issue() {
   board '{n: 1, blocks: [["blocks", 12, "started"], ["blocks", 13, "completed"], ["blocks", 14, "canceled"], ["related", 15, "started"],
     ["blocks", 16, "backlog"]] | map({type: .[0], issue: {identifier: "ABC-\(.[1])", state: {type: .[2]}}})}'
   pulls ABC-1
-  eq "$(tail -n 1 "$T/d/tickets/ABC-1.md")" "Blocked by: ABC-12, ABC-16"
+  eq "$(tail -n 1 "$T/d/tickets/ABC-1.md")" "Blocked by: ABC-12, ABC-14, ABC-16"
   eq "$(state 1 reason)" "blocked by ABC-12"
+}
+test_pulled_ticket_parks_if_its_blocker_was_canceled_before() {
+  pull_on MAX_JOBS=2
+  rm "$T/d/state/ABC-1.held" "$T/d/state/ABC-2.held"
+  board '{n: 1, blocks: [["blocks", 14, "canceled"]]}, {n: 2, blocks: [["blocks", 15, "canceled"]]} |
+    .blocks |= map({type: .[0], issue: {identifier: "ABC-\(.[1])", state: {type: .[2]}}})'
+  echo canceled > "$STUB/linear/ABC-14"; echo canceled > "$STUB/linear/ABC-15"
+  merged other "ABC-15: x"
+  pulls; eventually started 1
+  eq "$(cat "$STUB/order") $(state 1 status) $(state 1 reason)" "ABC-2 parked blocker-canceled:ABC-14"
+  # A person decides that it does not need its only blocker.
+  sed '/^Blocked by:/d' "$T/d/tickets/ABC-1.md" > "$T/ticket"; mv -f "$T/ticket" "$T/d/tickets/ABC-1.md"
+  dispatch once; eventually started 2
+  eq "$(state 1 status)" running
 }
 test_pulled_ticket_waits_if_its_issue_has_too_many_relations() {
   pull_on
@@ -3992,14 +4689,14 @@ test_suite_fails_if_a_loop_outlives_it() {
   suite="$(suite_with 'test_copy() {
     # Like a person who reads a file of the test in another terminal.
     perl -e "setpgrp; exec @ARGV" sh -c "sleep 60; :" "$T/reader" & echo "$!" > "$LOOP_PID.reader"
-    "$BASH" "$ROOT/dispatch.sh" "$T/config.sh" run &
+    "$BASH" "$ROOT/dispatch.sh" "$T/machine.sh" run &
     eventually test -s "$T/d/dispatch.pid"; cp "$T/d/dispatch.pid" "$LOOP_PID"
   }')"
   trap '[ ! -s "$T/pid.reader" ] || kill -- "-$(cat "$T/pid.reader")"' EXIT
   ! LOOP_PID="$T/pid" TMPDIR="$T" "$BASH" "$suite" '^test_copy$' > "$T/out" 2>&1 || fail "the suite passed"
   has "$T/out" "ok   test_copy"
   has "$T/out" "FAIL processes outlived the tests:"
-  grep "^ *$(cat "$T/pid") .*/test_copy/config.sh run$" "$T/out" > /dev/null || fail "the loop is not reported"
+  grep "^ *$(cat "$T/pid") .*/test_copy/machine.sh run$" "$T/out" > /dev/null || fail "the loop is not reported"
   gone "$(cat "$T/pid")" || fail "the loop still runs"
   grep "^ *$(cat "$T/pid.reader") .*/test_copy/reader$" "$T/out" > /dev/null || fail "the process in another group is not reported"
   ! gone "$(cat "$T/pid.reader")" || fail "the process in another group was stopped"

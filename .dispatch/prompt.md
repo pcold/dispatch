@@ -7,7 +7,7 @@ You own ticket @@TICKET@@ in @@GH_REPO@@.
 - Before every push, this command must pass: `@@GATES@@`
 - Every push runs the local review on the whole diff against origin/@@BASE_BRANCH@@. Fix every finding, or answer it with a reason under `## Review` in the pull request. Put all fixes into one push.
 - Open one draft pull request against @@BASE_BRANCH@@. Its title starts with "@@TICKET@@: ". Its body has the headings Why, What changed, Scope, Blast Radius, Edge cases, Verification and Review, contains `Closes @@TICKET@@` once, and names no other ticket.
-- Wait for the checks and the review at the head, and fix what they find. A push does not always start a review. If the `review` job skipped the review of a new head, run `gh pr edit <pr> --add-label re-review` once for that head. If the third review of the pull request still has findings that need a push, do not push again, and stop with `DISPATCH_RESULT: parked review-cap`.
+- Wait for the checks and the review at the head, and fix what they find. A push does not always start a review. If the `review` job skipped the review of a new head, run `gh pr edit <pr> --add-label re-review` once for that head.
 - A workflow marks the pull request ready, so do not do it yourself. Before you push to a ready one, run `gh pr ready --undo`.
 - Keep the change to about 200 lines without tests. If it needs more than 400, stop with `DISPATCH_RESULT: parked size-limit` and propose a split in your final message.
 - Never merge, force-push, rebase pushed work or open a stacked pull request. Merge origin/@@BASE_BRANCH@@ only to resolve a conflict.

@@ -1,4 +1,4 @@
-// local-review.mjs <action> <workflow> <changes> <base sha> <head sha>
+// local-review.mjs <action> <workflow> <changes> <base sha> <head sha> <earlier DEFECTs>
 // Reviews the checkout in the current directory as CI does: the prompt, options, risk rules and verdict are the code of
 // pcold/actions in <action>, and the inputs come from the project's <workflow>. Prints the result as JSON.
 import assert from 'node:assert/strict';
@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { accessSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-const [action, workflow, changes, base, head] = process.argv.slice(2);
+const [action, workflow, changes, base, head, earlier] = process.argv.slice(2);
 const load = (file) => import(pathToFileURL(`${action}/claude-review/src/${file}`).href);
 const { composeSummary, nitsBlockFrom, prepareFindings, reviewOptions, reviewPrompt } = await load('review.ts');
 const { highRiskReasons, riskRulesFrom } = await load('risk.ts');
@@ -58,7 +58,7 @@ const defaults = Object.entries(inputs).map(([name, value]) => {
   const inline = /^\{(?:.*?\bdefault: *('(?:[^']|'')*'|[^,}]*))?.*\}$/.exec(value[0]);
   return [name, scalar(inline ? [inline[1]?.trim() ?? '', ...value.slice(1)] : (below(value).default ?? ['']))];
 });
-const uses = /^ *uses: *pcold\/actions\/\.github\/workflows\/claude-review\.yml@/;
+const uses = /^ *uses: *(pcold\/actions|\.)\/\.github\/workflows\/claude-review\.yml(@|\s|$)/;
 const job = Object.values(below(fileMapping(workflow).jobs)).find((lines) => lines.some((line) => uses.test(line)));
 const given = Object.entries(below(below(job).with)).map(([name, value]) => [name, scalar(value)]);
 const environment = {
@@ -68,6 +68,14 @@ const environment = {
   CHANGES_FILE: changes,
 };
 accessSync(required(environment, 'CONTRACT'));
+// In CI, the review can read the threads of the pull request. Here, only this list tells it that a DEFECT is not new.
+const reported = readFileSync(earlier, 'utf8');
+if (reported) {
+  environment.INSTRUCTIONS = `${environment.INSTRUCTIONS ?? ''}
+Earlier reviews of this branch reported the DEFECTs below, and the author has tried to fix them. Review the whole diff as
+always. For a DEFECT below that still stands or is back, posted is true. For any other finding, posted is false.
+${reported}`;
+}
 const risky = highRiskReasons(riskRulesFrom(environment), base, head, process.cwd()).length > 0;
 const model = required(environment, risky ? 'HIGH_RISK_MODEL' : 'STANDARD_MODEL');
 const options = reviewOptions(environment, model);

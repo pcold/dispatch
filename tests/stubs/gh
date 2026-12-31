@@ -11,7 +11,11 @@
 # It fails without that file. A mutation is recorded in $STUB/answers and in the thread, and fails while $STUB/answer-down
 # exists. $STUB/marked.json has the events that marked a pull request ready, by default none, and $STUB/pushed the time of
 # the last push. $STUB/gh-calls has the command of every call, and
-# $STUB/requests/github.* the document of each GraphQL request.
+# $STUB/requests/github.* the document of each GraphQL request. While $STUB/reviews-down exists, only the question for the
+# reviews of the CI fails. "pr create" records the pull request in $STUB/opened and opens number 7 in $STUB/prs.json and
+# $STUB/inputs.json, if the branch is on origin. It fails while $STUB/create-down exists. $STUB/states has each commit status that the engine set.
+# While $STUB/state-down exists, that fails. While $STUB/create-lost or $STUB/state-lost exists, the change is made, but
+# the command fails, as if the answer got lost.
 # shellcheck disable=SC2016
 echo "$1 $2" >> "$STUB/gh-calls"
 [ ! -f "$STUB/gh-down" ] || exit 1
@@ -29,13 +33,37 @@ case "$1 $2" in
         else .isDraft = $d end' "$STUB/$file" > "$STUB/$file.tmp" && mv -f "$STUB/$file.tmp" "$STUB/$file"
     done
     exit ;;
+  "pr create")
+    [ ! -f "$STUB/create-down" ] || { echo "stub: no pull request" >&2; exit 1; }
+    branch="$(printf '%s\n' "$@" | sed -n '/^--head$/{n;p;}')"
+    head="$(git -C "$STUB/../origin.git" rev-parse -q --verify "refs/heads/$branch")" || exit 1
+    printf '%s\n' "$*" >> "$STUB/opened"
+    jq -n --arg head "$head" --arg text "$*" '[{number: 7, state: "OPEN", isDraft: true, headRefOid: $head,
+      body: ($text | sub(".* --body "; ""))}]' > "$STUB/prs.json"
+    jq -n --arg head "$head" '{nodes: []} as $no | [{headRefOid: $head, isCrossRepository: false, labels: $no, comments: $no,
+      reviews: $no, marks: $no, threads: $no}]' > "$STUB/inputs.json"
+    [ ! -f "$STUB/create-lost" ] || exit 1
+    exit ;;
+  "api repos/"*/statuses/*)
+    [ ! -f "$STUB/state-down" ] || { echo "stub: no status" >&2; exit 1; }
+    case "$*" in *" -f context=dispatch/state "*) ;; *) exit 1 ;; esac
+    for arg in "$@"; do case "$arg" in state=*) state="${arg#*=}" ;; description=*) text="${arg#*=}" ;; esac; done
+    echo "${2##*/} $state $text" >> "$STUB/states"
+    [ ! -f "$STUB/state-lost" ] || exit 1
+    exit ;;
   "api graphql")
     mkdir -p "$STUB/requests"
     request="$(mktemp "$STUB/requests/.github.XXXXXX")"
     for arg in "$@"; do case "$arg" in query=*) printf '%s' "${arg#*=}" > "$request" ;; esac; done
     mv -f "$request" "${request/.github/github}"
-    # The question for the inputs of a parked ticket: $STUB/inputs.json has the pull requests of its branch.
-    case "$*" in *'headRefName: $branch'*)
+    # The question for the reviews of the CI, and the one for the inputs of a parked ticket: $STUB/inputs.json has the pull
+    # requests of its branch.
+    case "$*" in *'headRefName: $branch, states: OPEN'*)
+      [ ! -f "$STUB/reviews-down" ] || exit 1
+      [ -f "$STUB/pr.json" ] || { echo '{"data":{"repository":{"pullRequests":{"nodes":[]}}}}'; exit; }
+      exec jq '{data: {repository: {pullRequests: {nodes: [{number: (.number // 7), isCrossRepository: false, comments: {nodes: (.comments // [])},
+        reviewThreads: {nodes: [.threads[] | objects]}, commits: {nodes: [(.commits // [])[] | {commit: .}]}}]}}}}' "$STUB/pr.json" ;;
+    *'headRefName: $branch'*)
       [ -f "$STUB/inputs.json" ] || { echo '{"data":{"repository":{"pullRequests":{"nodes":[]}}}}'; exit; }
       exec jq '{data: {repository: {pullRequests: {nodes: .}}}}' "$STUB/inputs.json" ;;
     *'headRefName timelineItems(last: 20, itemTypes: [READY_FOR_REVIEW_EVENT])'*)
