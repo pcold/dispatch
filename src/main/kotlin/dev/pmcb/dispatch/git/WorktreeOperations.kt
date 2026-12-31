@@ -6,6 +6,8 @@ import dev.pmcb.dispatch.process.ProcessRunner
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import kotlin.io.path.exists
 
+private const val NO_MATCHING_REF = 2
+
 internal class WorktreeOperations(private val runner: ProcessRunner, private val settings: Settings) {
     private val repository = Git(runner, settings[Setting.REPO_DIR])
     private val reader = WorktreeReader(runner, settings)
@@ -33,9 +35,10 @@ internal class WorktreeOperations(private val runner: ProcessRunner, private val
 
     private fun create(checkout: TicketCheckout, stale: Registration?, ready: Ready): PrepareResult {
         val folder = "${ready.folder}"
-        val fetched = repository.attempt("fetch", "-q", "origin")
-        if (!fetched.succeeded) return TemporaryFailure(fetched.errors.trim())
+        repository.read("fetch", "-q", "origin")
         if (ready.folder.exists(NOFOLLOW_LINKS)) return Stuck(StuckReason.OTHER_DIRECTORY, folder)
+        val isNew = checkout.localHead == null && checkout.originHead == null
+        if (isNew && !isBaseOnOrigin()) return Stuck(StuckReason.NO_WORKTREE, "$base does not exist")
         stale?.let(::forget)?.let { return it }
         val start = "refs/remotes/${if (checkout.originHead == null) base else "origin/${ready.branch}"}"
         val added =
@@ -45,6 +48,12 @@ internal class WorktreeOperations(private val runner: ProcessRunner, private val
                 repository.attempt("worktree", "add", "-q", folder, ready.branch)
             }
         return if (added.succeeded) trackOwnBranch(ready) else Stuck(StuckReason.NO_WORKTREE, added.errors.trim())
+    }
+
+    private fun isBaseOnOrigin(): Boolean {
+        val branch = "refs/heads/${settings[Setting.BASE_BRANCH]}"
+        val listed = repository.attempt("ls-remote", "--exit-code", "origin", branch)
+        return listed.exitCode != NO_MATCHING_REF && listed.orThrow("ls-remote").succeeded
     }
 
     private fun forget(stale: Registration): Stuck? {
@@ -76,9 +85,14 @@ internal class WorktreeOperations(private val runner: ProcessRunner, private val
         val branch = checkout.branch ?: return TicketWaits("${ticket.id} has no branch")
         val worktree = checkout.worktree as? Worktree.Created
         if (worktree?.branch != branch) return TicketWaits("${checkout.folder} is not a worktree on $branch")
-        val fetched = repository.attempt("fetch", "-q", "origin")
-        if (!fetched.succeeded) return TemporaryFailure(fetched.errors.trim())
-        return ifGitFails(::TicketWaits) { mergeInto(Ready(branch, checkout.folder)) }
+        return ifGitFails(::TemporaryFailure) {
+            repository.read("fetch", "-q", "origin")
+            if (isBaseOnOrigin()) {
+                ifGitFails(::TicketWaits) { mergeInto(Ready(branch, checkout.folder)) }
+            } else {
+                TicketWaits("$base does not exist")
+            }
+        }
     }
 
     private fun mergeInto(ready: Ready): MergeResult {

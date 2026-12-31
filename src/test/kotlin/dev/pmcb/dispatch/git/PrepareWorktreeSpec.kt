@@ -244,6 +244,31 @@ class PrepareWorktreeSpec : FunSpec({
         }
     }
 
+    test("a base branch that was deleted on origin starts no new branch but an old one goes on") {
+        gitSandbox {
+            origin.git("branch", "release/1")
+            set(Setting.BASE_BRANCH, "release/1")
+            prepare() shouldBe Ready(BRANCH, folder)
+            origin.git("branch", "-D", "release/1")
+
+            prepare(Ticket("ABC-2", "Other")) shouldBe Stuck(StuckReason.NO_WORKTREE, "origin/release/1 does not exist")
+
+            repository.git("branch", "--list", "dispatch/abc-2*") shouldBe ""
+            folder.deleteRecursively()
+            prepare() shouldBe Ready(BRANCH, folder)
+        }
+    }
+
+    test("a preparation that loses the connection to origin after the fetch fails for now") {
+        gitSandbox {
+            beforeCommand = { words -> if ("--exit-code" in words) disconnect() }
+
+            prepare().shouldBeInstanceOf<TemporaryFailure>()
+
+            folder.shouldNotExist()
+        }
+    }
+
     test("a damaged worktree makes the ticket stuck and stays") {
         gitSandbox {
             prepare()

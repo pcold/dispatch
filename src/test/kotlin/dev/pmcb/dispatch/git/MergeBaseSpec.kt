@@ -233,6 +233,31 @@ class MergeBaseSpec : FunSpec({
         }
     }
 
+    test("a merge waits if the base branch was deleted on origin") {
+        gitSandbox {
+            prepare()
+            commit("a", "1")
+            origin.git("checkout", "-q", "-b", "release/1")
+            origin.write("release", "")
+            origin.commit()
+            repository.git("fetch", "-q", "origin")
+            origin.git("checkout", "-q", "main")
+            origin.git("branch", "-D", "release/1")
+            set(Setting.BASE_BRANCH, "release/1")
+
+            waitsUnchanged() shouldBe "origin/release/1 does not exist"
+        }
+    }
+
+    test("a merge that loses the connection to origin after the fetch fails for now") {
+        gitSandbox {
+            prepare()
+            beforeCommand = { words -> if ("--exit-code" in words) disconnect() }
+
+            merge().shouldBeInstanceOf<TemporaryFailure>()
+        }
+    }
+
     test("a merge without a connection to origin fails for now") {
         gitSandbox {
             prepare()
