@@ -38,9 +38,23 @@ jobs:
           "$RUNNER_TEMP/bash-3.2.57/bash" -c '[[ $BASH_VERSION == 3.2.* ]]'
           "$RUNNER_TEMP/bash-3.2.57/bash" tests/run.sh
 
+  kotlin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the size and mapping checks compare with the base branch
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21\n25"
+      - run: ./gradlew check
+
   # The ruleset of main and mark-ready require a check with this name.
   test:
-    needs: suite
+    needs: [suite, kotlin]
     # Must also fail after a suite that failed or was cancelled, because a skipped check counts as passed.
     if: always()
     permissions: {}
@@ -49,4 +63,4 @@ jobs:
     steps:
       - run: '[ "$RESULT" = success ]'
         env:
-          RESULT: ${{ needs.suite.result }}
+          RESULT: ${{ needs.suite.result == 'success' && needs.kotlin.result }}

@@ -11,3 +11,6 @@
 *.token
 .env
 /tests/node_modules/
+/.gradle/
+/.kotlin/
+/build/

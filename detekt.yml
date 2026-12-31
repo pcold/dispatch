@@ -1,0 +1,12 @@
+style:
+  ForbiddenMethodCall/processes:
+    active: true
+    excludes: ['**/src/main/kotlin/dev/pmcb/dispatch/process/**']
+    methods:
+      - { value: 'java.lang.ProcessBuilder.<init>', reason: &process Start every command through ProcessRunner. }
+      - { value: java.lang.Runtime.exec, reason: *process }
+  ForbiddenImport/mocking:
+    active: true
+    forbiddenImports:
+      - { value: io.mockk.**, reason: &mocking 'Fake the outer boundary instead, such as ProcessRunner.' }
+      - { value: org.mockito.**, reason: *mocking }
