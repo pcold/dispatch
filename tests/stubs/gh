@@ -11,7 +11,8 @@
 # It fails without that file. A mutation is recorded in $STUB/answers and in the thread, and fails while $STUB/answer-down
 # exists. $STUB/marked.json has the events that marked a pull request ready, by default none, and $STUB/pushed the time of
 # the last push. $STUB/gh-calls has the command of every call, and
-# $STUB/requests/github.* the document of each GraphQL request.
+# $STUB/requests/github.* the document of each GraphQL request. While $STUB/reviews-down exists, only the question for the
+# reviews of the CI fails.
 # shellcheck disable=SC2016
 echo "$1 $2" >> "$STUB/gh-calls"
 [ ! -f "$STUB/gh-down" ] || exit 1
@@ -34,8 +35,14 @@ case "$1 $2" in
     request="$(mktemp "$STUB/requests/.github.XXXXXX")"
     for arg in "$@"; do case "$arg" in query=*) printf '%s' "${arg#*=}" > "$request" ;; esac; done
     mv -f "$request" "${request/.github/github}"
-    # The question for the inputs of a parked ticket: $STUB/inputs.json has the pull requests of its branch.
-    case "$*" in *'headRefName: $branch'*)
+    # The question for the reviews of the CI, and the one for the inputs of a parked ticket: $STUB/inputs.json has the pull
+    # requests of its branch.
+    case "$*" in *'headRefName: $branch, states: OPEN'*)
+      [ ! -f "$STUB/reviews-down" ] || exit 1
+      [ -f "$STUB/pr.json" ] || { echo '{"data":{"repository":{"pullRequests":{"nodes":[]}}}}'; exit; }
+      exec jq '{data: {repository: {pullRequests: {nodes: [{number: (.number // 7), isCrossRepository: false, comments: {nodes: (.comments // [])},
+        reviewThreads: {nodes: [.threads[] | objects]}, commits: {nodes: [(.commits // [])[] | {commit: .}]}}]}}}}' "$STUB/pr.json" ;;
+    *'headRefName: $branch'*)
       [ -f "$STUB/inputs.json" ] || { echo '{"data":{"repository":{"pullRequests":{"nodes":[]}}}}'; exit; }
       exec jq '{data: {repository: {pullRequests: {nodes: .}}}}' "$STUB/inputs.json" ;;
     *'headRefName timelineItems(last: 20, itemTypes: [READY_FOR_REVIEW_EVENT])'*)
