@@ -481,15 +481,16 @@ test_pid_file_of_a_crash_does_not_look_like_an_update() {
 test_stalled_origin_of_the_engine_does_not_stop_the_loop() {
   local loop loops
   engine_clone
+  # Before the first fetch and until the last stalled one, because a fetch can read its limit before it reads the URL.
+  echo 3 > "$STUB/limit"
   start_loop "$T/engine"; eventually logged "start of version 1, pid $loop"
   # The transport of git keeps its output open after git itself has ended.
   git -C "$T/engine" config protocol.ext.allow always
-  echo 1 > "$STUB/limit"
   git -C "$T/engine" remote set-url origin "ext::sleep 60"
   eventually logged "could not look for an update of the engine"
   queue 1; eventually started 1
-  rm "$STUB/limit"
-  git -C "$T/engine" remote set-url origin "$T/engine.git"; engine_version 2 ''
+  git -C "$T/engine" remote set-url origin "$T/engine.git"
+  rm "$STUB/limit"; engine_version 2 ''
   eventually logged "start of version 2, pid $loop"
 }
 test_stopped_loop_does_not_start_the_check_of_an_update() {
