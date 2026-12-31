@@ -462,6 +462,8 @@ findings files the ticket in its own team and queue.
   then count again.
 - After you set `RULES_DIR`, only new findings count, and the records in `DISPATCH_HOME` do not apply any more. A
   category that has an open ticket can then get a second one for new findings.
+- After you change or unset `RULES_DIR`, the findings and the records in the old directory do not apply any more. For a
+  pull request that the engine still checks, it then logs the findings a second time, so they count again.
 - All dispatchers must run as the same user, and `RULES_DIR` must be on a local disk that the system does not clean.
 
 ### Fix rounds

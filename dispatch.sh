@@ -835,11 +835,13 @@ findings_gate() {
     }'
 }
 log_findings() { # <ticket> <pr> <pr info>; adds each finding once to findings.jsonl, so that recurring ones can be counted
-  local url line
+  local url line id
   while IFS=$'\t' read -r url line; do
     [ -n "$url" ] || continue
+    # The part after the "#" is the id of the comment. The rest changes if the repository is renamed.
+    case "$url" in *'#'*) id="#${url##*#}" ;; *) id="\"url\":\"$url" ;; esac
     # The second file has the findings from before RULES_DIR was set, which may have led to a ticket already.
-    grep -qsF "\"url\":\"$url\"" "$FINDINGS" "$DISPATCH_HOME/findings.jsonl" || printf '%s\n' "$line" >> "$FINDINGS"
+    grep -qsF "$id\"" "$FINDINGS" "$DISPATCH_HOME/findings.jsonl" || printf '%s\n' "$line" >> "$FINDINGS"
   done <<< "$(printf '%s' "$3" | jq -r --arg ticket "$1" --arg repo "$GH_REPO" --argjson pr "$2" \
     '.log[] | "\(.url)\t\({ticket: $ticket, repo: $repo, pr: $pr} + . | tojson)"')"
 }
@@ -1232,7 +1234,7 @@ rule_ticket() { # <category>; reads its findings, prints a ticket if there are e
     def recur($limit): $limit > 0 and length >= $limit;
     # Without RULES_DIR, another name can only be an old one of this repository. An older engine did not log the name.
     map(if $shared == "" then .repo = $repo else .repo //= $repo end) |
-    if (map(select(.severity == "NIT") | [.repo, .pr]) | unique | recur($nits)) or (map(select(.severity != "NIT")) | recur($defects)) then
+    if (map(select(.severity == "NIT") | [.ticket, .pr]) | unique | recur($nits)) or (map(select(.severity != "NIT")) | recur($defects)) then
       "Eliminate a class of review findings: \($category)", "",
       "Owner: \($owner)", "Size: ~150 lines", "",
       "The AI review keeps finding problems of the category \"\($category)\". Add a lint rule, a type or a test that makes the",

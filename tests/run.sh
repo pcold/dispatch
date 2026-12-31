@@ -4808,7 +4808,8 @@ other_project() { # both projects share RULES_DIR, and "dispatch2" is the second
 shared() { # <repo> <severity> <category> <pr...>; like found, for the log that the projects share
   found "${@:2}"
   mkdir -p "$T/rules dir"
-  jq -c --arg repo "$1" '.repo = $repo | .url = "https://r/\($repo)/\(.pr)"' "$T/d/findings.jsonl" >> "$T/rules dir/findings.jsonl"
+  jq -c --arg repo "$1" '.repo = $repo | .url = "https://r/\($repo)/\(.pr)" |
+    if $repo == "other-owner/other-repo" then .ticket = "XYZ-9" else . end' "$T/d/findings.jsonl" >> "$T/rules dir/findings.jsonl"
   rm "$T/d/findings.jsonl"
 }
 test_projects_with_the_same_rules_dir_count_together() {
@@ -4905,6 +4906,30 @@ test_rules_go_on_after_the_repository_is_renamed() {
   echo completed > "$STUB/linear/ABC-103"
   shared example-owner/newer-name DEFECT docs 4 5 6
   filed naming naming docs; filed naming naming docs docs
+}
+test_findings_are_logged_once_after_a_rename() {
+  local name
+  reported
+  for name in old-name new-name; do
+    pr "$FINDINGS | .threads = [review(\"**DEFECT** [naming] It is wrong.\") | thread(.; .) | .isResolved = true] | .comments = [outside]"
+    sed -e "s|https://r/|https://github.com/o/$name/pull/7#discussion_r1|" -e "s|github.com/o/r/|github.com/o/$name/|" "$STUB/pr.json" > "$T/pr.json"
+    cp -f "$T/pr.json" "$STUB/pr.json"
+    dispatch once
+  done
+  has "$STUB/pr.json" "new-name/pull/7#discussion_r10"
+  eq "$(jq -r .url "$T/d/findings.jsonl")" "https://github.com/o/old-name/pull/7#discussion_r10
+https://github.com/o/old-name/pull/7#issuecomment-12"
+  # Another comment, whose id only starts or ends like these.
+  sed -e "s|discussion_r10|discussion_r100|" -e "s|issuecomment-12|issuecomment-2|" "$STUB/pr.json" > "$T/pr.json"
+  cp -f "$T/pr.json" "$STUB/pr.json"
+  dispatch once
+  eq "$(wc -l < "$T/d/findings.jsonl" | tr -d ' ')" 4
+}
+test_pull_request_counts_once_after_a_rename() {
+  linear_on
+  config "RULES_DIR='$T/rules dir'" GH_REPO=example-owner/new-name
+  shared example-owner/example-repo NIT naming 1 2; shared example-owner/new-name NIT naming 2; filed
+  shared example-owner/new-name NIT naming 3; filed naming
 }
 test_record_of_an_older_engine_still_counts() {
   linear_on
