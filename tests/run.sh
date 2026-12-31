@@ -1980,7 +1980,7 @@ test_touches_line_is_compared_with_open_pull_requests() {
   push_pr 7 x/api "Change the API" src/api/a.txt one
   head="$(author rev-parse HEAD)"
   # The changed file is below a path of the first three. The others only look like it.
-  for line in 'Touches: docs, `./src/api/`.' "2) __touches:__ src (all, (also) the tests)" "- **Touches:** [src/api/a.txt](<http://a.txt>)" \
+  for line in 'Touches: docs, `./src/api/`.' "2) __touches:__ /src (all, (also) the tests)" "- **Touches:** [src/api/a.txt](<http://a.txt>)" \
     "Touches: src/ap, SRC/api, a.txt" "It touches: src"; do
     n=$((n + 1)); ticket "$n" "$line"
     dispatch once; eventually started "$n"
@@ -2126,6 +2126,22 @@ test_canceled_blocker_parks_a_ticket_that_is_ready_to_push() {
   caught_up 1 "done, "
   started 1 || fail "started a session, although the work is complete"
   eq "$(on_origin 1)" "$(tip 1)"
+}
+test_catch_up_uses_only_the_branch_of_the_ticket() {
+  local own step n=1
+  for step in refresh release; do
+    [ -d "$T/author" ] || stacked_and_ready
+    own="$(git -C "$T/repo" rev-parse dispatch/abc-1-fix-the-thing-1)"
+    git -C "$T/wt/abc-1" checkout -q -B other origin/x/abc-12-y
+    author push -q -f origin HEAD:refs/heads/other
+    if [ "$step" = refresh ]; then push_pr 7 x/abc-12-y "ABC-12: y" a.txt two; else squash_pr 7; fi
+    n=$((n + 1)); dispatch once; eventually started "$n"
+    has "$T/d/logs/ABC-1-$n.catch-up" "The worktree is not on the branch dispatch/abc-1-fix-the-thing-1."
+    eq "$(origin_ref other) $(on_origin 1)" "$(git -C "$T/wt/abc-1" rev-parse other) "
+    eq "$(git -C "$T/repo" rev-parse dispatch/abc-1-fix-the-thing-1)" "$own"
+    git -C "$T/wt/abc-1" checkout -q dispatch/abc-1-fix-the-thing-1
+    [ "$step" = release ] || { git -C "$T/wt/abc-1" merge -q --no-edit "$(author rev-parse HEAD)"; finish_stacked 1; }
+  done
 }
 test_gate_that_fails_at_the_release_starts_a_session_before_the_push() {
   local session

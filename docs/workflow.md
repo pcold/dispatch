@@ -31,7 +31,7 @@ flowchart TD
   costs["CI and model costs<br/>planned SCA-307"]:::planned
   runner_costs["Self-hosted runner costs<br/>planned SCA-310"]:::planned
 
-  queued -->|launch| running
+  queued -->|launch in its existing worktree| running
   queued -->|first launch| footprint
   footprint -->|no overlap, a stream of its own next to the others| running
   footprint -->|overlap or stack, stacked on the open branch| running

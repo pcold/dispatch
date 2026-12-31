@@ -24,11 +24,11 @@ skip_copies() { # <head of the pull request> <its last commit on BASE_BRANCH>
   step git merge --no-edit -s ours "$2"
 }
 
-branch="$(git symbolic-ref --short HEAD)"
+[ "$(git symbolic-ref -q --short HEAD)" = "$DISPATCH_BRANCH" ] || stop "The worktree is not on the branch $DISPATCH_BRANCH."
 step git fetch -q origin
 if [ "$1" = refresh ]; then
   step git merge --no-edit "$2"
-elif git merge-base --is-ancestor "$4" "refs/remotes/origin/$branch"; then
+elif git merge-base --is-ancestor "$4" "refs/remotes/origin/$DISPATCH_BRANCH"; then
   # After its push, only a conflict round merges BASE_BRANCH again.
   echo "+ skipped, because an earlier attempt has pushed it: git merge origin/$DISPATCH_BASE_BRANCH"
 else
@@ -47,11 +47,11 @@ git diff --quiet HEAD || stop "The worktree has uncommitted changes."
 sha="$(git rev-parse HEAD)"
 if [ "$1" = refresh ]; then echo "ready-to-push $sha" >&3; exit; fi
 
-step git push -q origin "HEAD:refs/heads/$branch"
+step git push -q origin "HEAD:refs/heads/$DISPATCH_BRANCH"
 # An earlier attempt can have opened it.
-url="$(gh pr list -R "$DISPATCH_GH_REPO" --head "$branch" --state open --json url,isCrossRepository |
+url="$(gh pr list -R "$DISPATCH_GH_REPO" --head "$DISPATCH_BRANCH" --state open --json url,isCrossRepository |
   jq -r 'map(select(.isCrossRepository != true))[0].url // empty')"
 text="$DISPATCH_PUSH_GUARD/pull-request.md"
 [ -n "$url" ] || url="$(tail -n +2 "$text" | gh pr create --draft -R "$DISPATCH_GH_REPO" --base "$DISPATCH_BASE_BRANCH" \
-  --head "$branch" --title "$(head -n 1 "$text")" --body-file -)"
+  --head "$DISPATCH_BRANCH" --title "$(head -n 1 "$text")" --body-file -)"
 echo "ready ${url##*/} $sha" >&3

@@ -68,7 +68,7 @@ whole line, because an empty one blocks the ticket. The ticket then goes on by i
 finished. If the session named the blocker, there is no such line to change, but a comment on the pull request lets the
 ticket go on without it. If there is no pull request, run `cleanup` and add the ticket to the queue again.
 
-The statuses `done`, `in_review` and `ready_to_merge` do not finish it, because the pull request is still open. A
+The statuses `done`, `in_review` and `ready_to_merge` are not enough, because the pull request is still open. A
 mention such as `Closes ABC-10` in a description is not enough either.
 
 Text in parentheses is ignored, and `Blocked by: none` blocks nothing. A line that the engine cannot read blocks the
@@ -123,10 +123,9 @@ unmerged branch. Streams without an overlap run in parallel, up to `MAX_JOBS`. W
 
 Steps 3 and 4 are a catch-up. It uses a slot, but no Claude session unless a step fails, or the session had not finished.
 After an interruption, such as a restart of the machine, the next attempt goes on without a session too, unless a merge
-was left unfinished. Step 4 works for a merge commit, a squash and a rebase. If it cannot tell which commits a rebase added, a
-session does the merge.
-The engine never rebases. After the push, it merges `BASE_BRANCH` only in a [conflict round](#conflict-rounds). This also
-covers the overlaps that a footprint did not show.
+was left unfinished. Step 4 works for a merge commit, a squash and a rebase. If it cannot tell which commits a rebase
+added, a session does the merge. The engine never rebases. After the push, it merges `BASE_BRANCH` only in a
+[conflict round](#conflict-rounds). This also covers the overlaps that a footprint did not show.
 
 - A ticket with an open pull request of its own is not stacked because of an overlap.
 - If the pull request below is closed without a merge, the ticket becomes `stuck`. Reopen that pull request and queue the
@@ -848,8 +847,7 @@ resumes a session, so it does not try a failed move again then. Without the key,
 - `push-guard/ABC-12/` has the git hooks and the git config for the ticket's sessions, which each launch restores. It also
   has `pushes` and `refused` for the [caps](#caps), and `self-reviews` and `self-review.lock` for the
   [self-reviews](#self-reviews). `pull-request.md` is the title and description that a [stacked ticket](#streams) gets,
-  and `complete` marks its work as finished.
-  `cleanup` removes all of it.
+  and `complete` marks its work as finished. `cleanup` removes all of it.
 - `loaded-config.sh` is a copy of the config that the last `run` or `once` started with. Changes to it have no effect on
   the next start.
 - `dispatch.log` has launches, results and errors. Each start logs the checksum of `dispatch.sh`.

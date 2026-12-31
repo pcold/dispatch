@@ -476,7 +476,7 @@ touches() ( # <ticket>; prints each path or area of its "Touches:" lines
   { cat "$TICKETS/$1.md" 2>/dev/null; echo; } | tr -d '`*\r' |
     sed -nE 's/^([-+>#_[:space:]]|[0-9]+[.)])*[Tt]ouches(__)?[[:space:]]*:(__)?[[:space:]]*//p' |
     sed -E -e 's/\[([^][]*)\]\([^()]*\)/\1/g' -e ':a' -e 's/[[:space:]]+\([^()]*\)//' -e 'ta' | tr ',' '\n' |
-    sed -E -e 's/^[[:space:]]+//' -e 's/^\.\///' -e 's/[[:space:].;\/]+$//' | grep -vxE '(-|[Nn]one|[Nn]othing)?'
+    sed -E -e 's/^[[:space:]]+//' -e 's/^\.?\/+//' -e 's/[[:space:].;\/]+$//' | grep -vxE '(-|[Nn]one|[Nn]othing)?'
 )
 overlap() { # <paths> <paths>; prints the first path that is in both lists, or that is below a path of the other list
   A="$1" B="$2" LC_ALL=C awk 'BEGIN {
@@ -1646,7 +1646,7 @@ launch() { # <ticket>; uses head and catch_up of start_ticket
   # nohup and /dev/null: the job outlives the loop and never shares its stdin.
   DISPATCH_ENGINE="$ENGINE" BUILD_LOCK="$BUILD_LOCK" DISPATCH_BASE_BRANCH="$BASE_BRANCH" \
     DISPATCH_CI_CAP="$CI_CAP" DISPATCH_REVIEW_CAP="$REVIEW_CAP" DISPATCH_REVIEW_CONTRACT="$REVIEW_CONTRACT" DISPATCH_PERMISSION_MODE="$PERMISSION_MODE" \
-    DISPATCH_HIGH_RISK_PATHS="${HIGH_RISK_PATHS//$'\n'/ }" \
+    DISPATCH_HIGH_RISK_PATHS="${HIGH_RISK_PATHS//$'\n'/ }" DISPATCH_BRANCH="$(sget "$t" branch)" \
     DISPATCH_BLOCKING_LABELS="$(printf '%s\n' "$FINDING_LABELS" | sed -e '/^$/d' -e '/^NIT$/d' | paste -s -d , -)" \
     DISPATCH_LOCAL_REVIEW="$LOCAL_REVIEW" DISPATCH_REVIEWS="$STATE/$t.reviews" DISPATCH_GH_REPO="$GH_REPO" \
     DISPATCH_STACKED_ON="${head:+$(sget "$t" base)}" DISPATCH_CATCH_UP="$catch_up" DISPATCH_GATES="$GATES" \
