@@ -3,7 +3,6 @@ package dev.pmcb.dispatch
 import dev.pmcb.dispatch.process.Command
 import dev.pmcb.dispatch.process.Outcome
 import dev.pmcb.dispatch.process.ProcessRunner
-import dev.pmcb.dispatch.process.secrets
 import java.io.IOException
 import java.io.PrintStream
 import java.nio.file.Path
@@ -16,7 +15,6 @@ import kotlin.io.path.readText
 import kotlin.time.Duration
 
 private const val PROJECT_FILE = ".dispatch/config.sh"
-private val machinePaths = listOf(Key.REPO_DIR, Key.DISPATCH_HOME, Key.WORKTREE_ROOT)
 
 internal data class Config(
     val repository: Path,
@@ -76,29 +74,28 @@ internal class ConfigLoader(
     environment: Map<String, String>,
     private val errors: PrintStream,
 ) {
-    private val inherited =
-        Key.entries.filter { it.name in secrets + "HOME" }.associateWith { environment[it.name].orEmpty() }
+    private val inherited = Settings(environmentSettings.associateWith { environment[it.name].orEmpty() })
 
     fun load(machineFile: String, command: String): Config {
         val isReadableFile = isPathThat(machineFile) { it.isRegularFile() && it.isReadable() }
         if (!isReadableFile) refuse("cannot read the machine file: $machineFile")
-        val machine = loadKeys(machineFile, Path.of(machineFile).readText(), Source.MACHINE_FILE, inherited)
-        machinePaths.forEach { key ->
-            if (machine[key].isNullOrEmpty()) refuse("config: $key is required in $machineFile")
-            if (!isAbsoluteOrEmpty(machine.getValue(key))) refuse("config: $key $ABSOLUTE")
+        val machine = loadSettings(machineFile, Path.of(machineFile).readText(), machineSettings, inherited)
+        machinePaths.forEach { setting ->
+            if (machine.textOf(setting).isEmpty()) refuse("config: ${setting.name} is required in $machineFile")
+            machine[setting]
         }
-        val repository = machine.getValue(Key.REPO_DIR)
-        val home = Path.of(machine.getValue(Key.DISPATCH_HOME))
+        val repository = machine.textOf(Setting.REPO_DIR)
+        val home = machine[Setting.DISPATCH_HOME]
         if (!git(repository, "rev-parse", "--git-dir").succeeded) refuse("config: REPO_DIR is not a git repository")
         return configOf(loadProject(repository, home, command, machine), command)
     }
 
-    private fun loadProject(repository: String, home: Path, command: String, machine: Values): Values {
+    private fun loadProject(repository: String, home: Path, command: String, machine: Settings): Settings {
         if (command in commands) update(repository, home, command)
         val committed = git(repository, "cat-file", "blob", "refs/remotes/origin/HEAD:$PROJECT_FILE")
         val missing = "config: no $PROJECT_FILE on the default branch of origin in $repository"
         if (!committed.succeeded) refuse("$missing. If it is there now, run install")
-        return loadKeys(PROJECT_FILE, committed.output, Source.PROJECT_FILE, machine)
+        return loadSettings(PROJECT_FILE, committed.output, projectSettings, machine)
     }
 
     private fun update(repository: String, home: Path, command: String) {

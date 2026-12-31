@@ -9,7 +9,7 @@ import kotlin.io.path.deleteRecursively
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 
-internal val secrets = setOf("LINEAR_API_KEY", "DISPATCH_WEBHOOK_URL", "DISPATCH_WEBHOOK_SECRET")
+private val secrets = setOf("LINEAR_API_KEY", "DISPATCH_WEBHOOK_URL", "DISPATCH_WEBHOOK_SECRET")
 
 class SystemProcessRunner(environment: Map<String, String>) : ProcessRunner {
     private val inherited = environment - secrets + ("GIT_TERMINAL_PROMPT" to "0")

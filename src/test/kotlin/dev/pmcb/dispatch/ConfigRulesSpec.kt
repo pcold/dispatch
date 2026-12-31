@@ -15,10 +15,33 @@ import kotlin.time.Duration.Companion.seconds
 
 private val emptyMeansDefault =
     listOf(
-        "BASE_BRANCH", "BRANCH_PREFIX", "MAX_JOBS", "SLOT_DIR", "MODEL", "PERMISSION_MODE", "BUILD_LOCK", "LOOP_SLEEP",
-        "STALL_TIMEOUT", "PROGRESS_TIMEOUT", "JOB_BUDGET", "MAX_TURNS", "MAX_RESUMES", "REVIEW_CAP", "CI_CAP",
-        "REVIEW_CONTRACT", "REVIEW_CHECKS", "FINDING_LABELS", "DEFER_NITS", "RULE_AFTER_DEFECTS", "RULE_AFTER_NITS",
-        "PULL_LABEL", "PULL_STATE", "PULL_OWNER", "TICKET_TEMPLATE", "FINDINGS_GATE", "NOTIFY_CMD",
+        Setting.BASE_BRANCH,
+        Setting.BRANCH_PREFIX,
+        Setting.MAX_JOBS,
+        Setting.SLOT_DIR,
+        Setting.MODEL,
+        Setting.PERMISSION_MODE,
+        Setting.BUILD_LOCK,
+        Setting.LOOP_SLEEP,
+        Setting.STALL_TIMEOUT,
+        Setting.PROGRESS_TIMEOUT,
+        Setting.JOB_BUDGET,
+        Setting.MAX_TURNS,
+        Setting.MAX_RESUMES,
+        Setting.REVIEW_CAP,
+        Setting.CI_CAP,
+        Setting.REVIEW_CONTRACT,
+        Setting.REVIEW_CHECKS,
+        Setting.FINDING_LABELS,
+        Setting.DEFER_NITS,
+        Setting.RULE_AFTER_DEFECTS,
+        Setting.RULE_AFTER_NITS,
+        Setting.PULL_LABEL,
+        Setting.PULL_STATE,
+        Setting.PULL_OWNER,
+        Setting.TICKET_TEMPLATE,
+        Setting.FINDINGS_GATE,
+        Setting.NOTIFY_CMD,
     )
 
 private val highRiskPaths =
@@ -95,7 +118,7 @@ class ConfigRulesSpec : FunSpec({
 
     test("a key that is set to nothing has its default") {
         sandbox {
-            emptyMeansDefault.forEach { config("$it=") }
+            emptyMeansDefault.forEach { config("${it.name}=") }
 
             load() shouldBe defaults()
         }
@@ -305,6 +328,47 @@ class ConfigRulesSpec : FunSpec({
     test("a refused MACHINE_MAX_JOBS is reported before the rules that follow it") {
         val message = "config: MACHINE_MAX_JOBS must be a positive integer"
         refuses(message, "SLOT_DIR=/slots", "RULE_AFTER_NITS=many", "LINEAR_TEAM=abc")
+    }
+
+    test("refused settings are reported in the order of dispatch.sh") {
+        val positive = "must be a positive integer"
+        val path = "must be an absolute path"
+        sandbox {
+            val gate = root.resolve("file").apply { writeText("") }
+            val steps =
+                listOf(
+                    Triple("AUTO_COMPACT_WINDOW", "must be a number of tokens from 100000 to 1000000", "200000"),
+                    Triple("MODE", "must be one slash command without arguments, or empty", ""),
+                    Triple("PROMPT_FILE", path, "'$root/prompt.md'"),
+                    Triple("BUILD_LOCK", path, ""),
+                    Triple("NOTIFY_CMD", path, ""),
+                    Triple("FINDINGS_GATE", path, "'$gate'"),
+                    Triple("SLOT_DIR", path, "/slots"),
+                    Triple("MAX_JOBS", positive, "1"),
+                    Triple("LOOP_SLEEP", positive, "1"),
+                    Triple("STALL_TIMEOUT", positive, "1"),
+                    Triple("JOB_BUDGET", positive, "1"),
+                    Triple("PROGRESS_TIMEOUT", positive, "1"),
+                    Triple("REVIEW_CAP", positive, "1"),
+                    Triple("CI_CAP", positive, "1"),
+                    Triple("MAX_TURNS", positive, "1"),
+                    Triple("MACHINE_MAX_JOBS", positive, "1"),
+                    Triple("RULE_AFTER_DEFECTS", "must be a number", "1"),
+                    Triple("RULE_AFTER_NITS", "must be a number", "1"),
+                    Triple("MAX_RESUMES", "must be a number", "1"),
+                    Triple("LINEAR_TEAM", "must be an uppercase team key", "ABC"),
+                    Triple("DEFER_NITS", "must be 1 or empty", ""),
+                    Triple("LOCAL_REVIEW", "must be the path of a workflow in the repository", ""),
+                    Triple("TICKET_TEMPLATE", "must contain @@TITLE@@ and @@DESCRIPTION@@", ""),
+                )
+            steps.forEach { (key) -> config(if (key == "LOCAL_REVIEW") "$key=/wrong" else "$key=wrong") }
+
+            steps.forEach { (key, demand, right) ->
+                dispatch("install") shouldBe Run(1, "dispatch: config: $key $demand\n")
+                config("$key=$right")
+            }
+            dispatch("install") shouldBe Run(1, "dispatch: config: FINDINGS_GATE is not executable\n")
+        }
     }
 
     test("PROMPT_FILE with a slash after a file is refused as it was written") {
