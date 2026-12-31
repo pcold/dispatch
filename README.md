@@ -19,8 +19,8 @@ The engine contains no project settings. Each project keeps its [config](#config
 ## Usage
 
 ```bash
-./dispatch.sh /path/to/machine.sh install   # create the folders and the queue, start the loop now and after each reboot
-./dispatch.sh /path/to/machine.sh uninstall # stop the loop, and do not start it after a reboot
+./dispatch.sh /path/to/machine.sh install   # create the folders and the queue, and register the loop to start by itself
+./dispatch.sh /path/to/machine.sh uninstall # remove the registration, and stop its loop unless cron started it
 ./dispatch.sh /path/to/machine.sh run       # loop until stopped, without install
 ./dispatch.sh /path/to/machine.sh once      # one pass, then exit
 ./dispatch.sh /path/to/machine.sh status    # loop, registration, queue and ticket states
@@ -36,16 +36,17 @@ To set up a project on a machine:
 3. Write the [machine file](#machine-file) outside the repository. Start from [example/machine.sh](example/machine.sh).
 4. If `PROMPT_FILE` is not in the repository, write the prompt.
 5. Run `install`. It fetches and checks the config, and creates the folders and an empty queue. It keeps a queue and
-   folders that exist. Then it [starts the loop](#start-after-a-reboot), which works on the tickets that are ready. If
-   the loop could not start, for example without the prompt or the skill of [`MODE`](#mode), `install` says why, creates
-   only the folders and the queue, and fails.
+   folders that exist. Then it [registers the loop](#start-after-a-reboot), which works on the tickets that are ready.
+   If the loop could not start, for example without the prompt or the skill of [`MODE`](#mode), `install` says why,
+   leaves the registration as it was, and fails.
 
 To start the loop yourself instead, use `run`, which creates the folders too.
 
-Only one dispatcher runs per `DISPATCH_HOME`. Stop it with `kill <loop pid>`, using the pid from `status`. Sessions
-keep running, and the next start collects their results. Restart it after you update the engine. To stop one
-session for good, run `hold ABC-12` and then `pkill -P <ticket pid>`. Use `nohup` to keep the loop running after
-you log out, or [install](#start-after-a-reboot) it.
+Only one dispatcher runs per `DISPATCH_HOME`. Stop one that you started with `run` with `kill <loop pid>`, using the pid
+from `status`. An [installed](#start-after-a-reboot) one starts again after that. Sessions keep running, and the next
+start collects their results. Restart the loop after you update the engine. To stop one session for good, run `hold
+ABC-12` and then `pkill -P <ticket pid>`. Use `nohup` to keep a loop that you started with `run` running after you log
+out.
 
 ## Start after a reboot
 
@@ -54,7 +55,7 @@ it ends:
 
 | System | Registration | Starts |
 | --- | --- | --- |
-| macOS | launchd agent in `~/Library/LaunchAgents` | now, and when you log in to the desktop |
+| macOS | launchd agent in `~/Library/LaunchAgents` | now, and when you log in to the desktop. It stops when you log out of it. |
 | Linux with a systemd user manager | user unit in `~/.config/systemd/user` | now, and at boot |
 | Other Linux | `@reboot` line in the crontab, for a script in `~/.config/dispatch` | at boot, so start the loop yourself until then |
 
@@ -64,12 +65,13 @@ it ends:
 - The registration contains the `PATH` of the shell that runs `install`, but no other variable of it. `git`, `gh` and
   `claude` must work without one such as `GH_TOKEN`. Set the [webhook](#webhook) in the machine file. If the sessions need
   a variable such as `JAVA_HOME`, set it in `env` in the Claude settings of the project.
-- `LINEAR_API_KEY` must come from the service manager, for example from `~/.config/environment.d` with systemd. On macOS,
-  run `launchctl setenv` after each login, and then `kill <loop pid>`, because the loop has already started without the
-  key. Cron cannot give it to the loop. Without the key, the loop runs without [Linear](#linear-api-key), and `install`
-  refuses a config with `PULL_LABEL`.
+- `LINEAR_API_KEY` must come from the service manager. With systemd, set it in `~/.config/environment.d` and run
+  `systemctl --user daemon-reload`. On macOS, run `launchctl setenv` after each login. A loop that already runs gets the
+  key only after `kill <loop pid>`. Cron cannot give it to the loop. Without the key, the loop runs without
+  [Linear](#linear-api-key), and `install` refuses a config with `PULL_LABEL`.
 - `kill <loop pid>` restarts an installed loop, for example after an update of the engine or the config. To stop it, run
-  `uninstall`. With cron, also run `kill <loop pid>` after that. Sessions keep running in each case.
+  `uninstall`. With cron, `kill <loop pid>` restarts only a loop that cron started, and `uninstall` does not stop the
+  loop, so run `kill <loop pid>` after it. Sessions keep running in each case.
 - If another loop with the same `DISPATCH_HOME` runs, the installed one exits, and tries again every minute until it can
   take over.
 - On Linux with systemd, `install` turns on lingering for your user, because systemd otherwise stops the loop when you log
