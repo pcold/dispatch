@@ -13,3 +13,5 @@ MAX_JOBS=3
 JOB_BUDGET=7200
 SLOT_DIR="$HOME/.dispatch-slots"
 MACHINE_MAX_JOBS=6
+# Off until the Kotlin cutover (SCA-462), because these tickets would add rules for bash code that the port replaces.
+RULE_AFTER_NITS=0
