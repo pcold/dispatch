@@ -4033,6 +4033,36 @@ test_review_of_the_ci_counts_before_the_local_ones_of_newer_heads() {
   ci_finds 1 2 2; commit one; session_git push -q origin HEAD || fail "the count dropped from 2 to 1"
   has <(dispatch status) "reviews=3 defects=0,2,1 "
 }
+order_is() { # <DEFECT counts in the right order> <local reviews> <reviews of the CI>; each one is a jq filter
+  jq -nc "def by(\$head; \$defects): {time: 10, head: \$head, defects: \$defects, findings: []}; $2" > "$T/x.reviews"
+  jq -nc "def by(\$n; \$head; \$defects): {pr: 7, ci: \$n, time: 10, head: \$head, defects: \$defects, findings: []}; $3" > "$T/x.ci-reviews"
+  eq "$2, $3: $("$ROOT/reviews.sh" "$T/x.reviews" status)" "$2, $3: reviews=$(echo "$1" | tr , '\n' | wc -l | tr -d ' ') defects=$1"
+}
+test_reviews_of_the_same_second_keep_their_order() {
+  order_is 3,2,1 'by("a"; 3), by("b"; 1)' 'by(1; "a"; 2)'
+  # Two reviews of the CI for one head, also if two pushes at once recorded them in the wrong order.
+  order_is 4,3,2,1 'by("a"; 4), by("b"; 1)' 'by(1; "a"; 3), by(2; "a"; 2)'
+  order_is 4,3,2,1 'by("a"; 4), by("b"; 1)' 'by(2; "a"; 2), by(1; "a"; 3)'
+  # Two pushes at once can also both record the local review of one head.
+  order_is 3,2,1 'by("a"; 3), by("a"; 3), by("b"; 1)' 'by(1; "a"; 2)'
+}
+test_review_of_the_ci_without_a_local_one_of_its_head_comes_last_in_its_second() {
+  order_is 3,2,1 'by("a"; 3), by("b"; 2)' 'by(1; "c"; 1)'
+}
+test_reviews_with_another_form_of_the_time_keep_their_order() {
+  order_is 3,2,1 'by("a"; 3), by("b"; 1) | del(.time)' 'by(1; "a"; 2)'
+  # An older engine saved whole seconds.
+  order_is 3,2,1 'by("a"; 3), (by("b"; 1) | .time = 10.5)' 'by(1; "a"; 2)'
+  order_is 3,2,1 '(by("a"; 3) | .time = 10.25), (by("b"; 1) | .time = 10.5)' 'by(1; "a"; 2)'
+}
+test_reviews_are_saved_with_their_full_time() {
+  local file
+  reviewed_session
+  finds; ci_finds 1 1 1; push_passes
+  for file in reviews ci-reviews; do
+    eq "$file: $(jq '.time > (.time | floor)' "$T/d/state/ABC-1.$file")" "$file: true"
+  done
+}
 test_reviews_of_a_replaced_pull_request_count_from_one_again() {
   queue 1; dispatch once; eventually started 1
   jq -nc 'range(3) | {pr: 7, ci: (. + 1), time: ., head: "\(.)", defects: (9 - .), findings: []}' > "$T/d/state/ABC-1.ci-reviews"
