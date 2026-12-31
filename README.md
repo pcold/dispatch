@@ -226,7 +226,8 @@ pull request and each failed one, with the reason and the SHA. A failed change i
   if a push skipped the [local review](#local-review), unless the verdict of the AI review makes it `blocked`, and
   `unknown` if the engine could not read the checks. A merge conflict is not part of it, but of the merge state.
 - **Merge state** is `mergeStateStatus/mergeable`, as GitHub reports them. The engine adds `/again` to a conflict if the
-  head has had its [conflict round](#conflict-rounds), and `/capped` if a [cap](#caps) allows none.
+  head has had its [conflict round](#conflict-rounds), and `/capped` if the
+  [progress of the reviews](#progress-of-the-reviews) or a [cap](#caps) allows none.
 - **Reason** is what `status` or `dispatch.log` shows. `<detail>` is what the engine found, such as names of checks.
 
 | Action | Meaning |
@@ -437,11 +438,9 @@ the hook refuses every further push, if one of these is true. The reason of the 
 
 - A DEFECT that was already reported is back or still stands.
 - The number of DEFECTs did not drop since the review before. After a review without a DEFECT, any number is a new start.
-- The ticket has used `REVIEW_CAP` reviews in total, [local ones](#local-review) and those of the CI, whatever the
-  progress.
+- The ticket has used `REVIEW_CAP` reviews, [local ones](#local-review) and those of the CI, whatever the progress.
 
-`status` shows the number of reviews of each ticket and the DEFECT counts of the last five, such as
-`reviews=3 defects=4,2,1`.
+`status` shows the number of reviews of each ticket and its last five DEFECT counts: `reviews=3 defects=4,2,1`.
 
 - The engine reads the reviews of the CI from the summary comment of the shared review of
   [pcold/actions](https://github.com/pcold/actions), before each push and when it checks the pull request. That comment
@@ -453,11 +452,9 @@ the hook refuses every further push, if one of these is true. The reason of the 
 - After a new input of a ticket that was parked as `review-cap`, the reviews so far do not count any more. This includes
   one that the CI finished while the ticket was parked, so the ticket stays parked until GitHub answers. A review that is
   still running then is the first one of the new count.
-- The CI review comments only on a new DEFECT, but counts all that stand. So if it counts more than the comments that
-  the engine has not seen before, one is back.
-- If the CI reviews the same head again and still finds a DEFECT, that one still stands.
-- A push starts the review of the CI by itself, and the engine cannot stop that one. So with `LOCAL_REVIEW`, the CI can
-  add one more review after the last local one.
+- A DEFECT of the CI is back if its review says so, or if it counts more of them than it has new comments. If the CI
+  reviews the same head again, every DEFECT that it finds still stands.
+- With `LOCAL_REVIEW`, the CI can add one more review after the last local one, because each push starts one by itself.
 - [Self-reviews](#self-reviews) do not count, because they have limits of their own.
 
 ### Caps

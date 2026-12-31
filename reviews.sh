@@ -7,7 +7,7 @@
 #   earlier   prints the DEFECTs so far, for the next local review
 #   status    prints the number of reviews and the last DEFECT counts
 #   reset <repository> <branch>  a parked ticket goes on, so what is there does not count any more
-# shellcheck disable=SC2016
+# shellcheck disable=SC2002,SC2016 # "cat" hides that a file is missing
 set -u
 umask 077
 file="$1" ci="${1%.reviews}.ci-reviews" cap="${DISPATCH_REVIEW_CAP:-5}"
@@ -63,6 +63,7 @@ fetch() { # <repository> <branch>
     found("^<!-- claude-review-head: (?<x>[0-9a-f]{40}) ")[0] as $head |
     found("^\\*\\*Verdict: [A-Z ]+\\*\\* at `(?<x>[0-9a-f]{7,40})`$")[-1] as $at |
     (found("^<!-- claude-review-history: (?<x>[0-9]+) ")[0] // "1" | tonumber) as $number |
+    (found("^<!-- claude-review-history: [0-9]+ .*?(?<x>[^ ]+) -->$")[0] == "repeated-defect") as $repeated |
     (found("^- DEFECT: (?<x>[0-9]+)$")[-1] // "0" | tonumber) as $defects |
     select($head and $at and ($head | startswith($at)) and $number > ($last.ci // 0)) |
     # The review writes a comment only for a new finding, but counts every one that still stands. Its time says nothing,
@@ -72,7 +73,7 @@ fetch() { # <repository> <branch>
       capture("^(`(?<path>.+?):(?<line>[0-9]+)` )?\\*\\*DEFECT\\*\\* ") |
       {severity: "DEFECT", path: ($comment.path // .path), line: ($comment.line // .line), url: $comment.url, body: $comment.body}] as $new |
     {pr: $pr.number, ci: $number, time: (now | floor), head: $head, defects: $defects, findings: $new, again: ($defects > 0 and $last != null and ($last.old | not) and
-      ($defects > ($new | length) or ($last.defects > 0 and $last.head == $head)))}')" || return
+      ($repeated or $defects > ($new | length) or ($last.defects > 0 and $last.head == $head)))}')" || return
   [ -z "$line" ] || printf '%s\n' "$line" >> "$ci"
 }
 
@@ -80,7 +81,7 @@ case "$2" in
   fetch) fetch "$3" "$4" ;;
   stop) stop ;;
   gate)
-    why="$(stop)" || { echo "dispatch: refused to push, because the record of the reviews is damaged: $file" >&2; exit 1; }
+    why="$(stop)" || { echo "dispatch: refused to push, because the record of the reviews is damaged: $file or $ci" >&2; exit 1; }
     [ -n "$why" ] || exit 0
     echo "$why" > "$DISPATCH_PUSH_GUARD/refused"
     echo "dispatch: refused to push, because $why. End with DISPATCH_RESULT: parked review-cap" >&2
@@ -91,7 +92,7 @@ case "$2" in
   reset)
     for name in "$file" "$ci"; do
       # A damaged one is kept under another name, and the empty file still says that the ticket has had local reviews.
-      [ ! -s "$name" ] || jq '.old = true' "$name" > /dev/null || { mv -f "$name" "$name.damaged" && : > "$name"; } || exit 1
+      [ ! -s "$name" ] || jq '.old = true' "$name" > /dev/null || { cat "$name" >> "$name.damaged" && : > "$name"; } || exit 1
     done
     # Nobody has read a review that the CI finished after the ticket was parked, and it is not one of the new ones.
     fetch "$3" "$4" || exit 1
