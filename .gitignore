@@ -10,3 +10,4 @@
 *.secret
 *.token
 .env
+/tests/node_modules/

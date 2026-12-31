@@ -3,6 +3,7 @@
 # and removes it. The file holds the exit code on line 1 and the final message after it.
 # $STUB/no-session makes it fail before the session begins, with the text of that file on stderr. $STUB/build is a command to run under the lock.
 # $STUB/commands lists the slash commands that it has, one per line. While $STUB/slow exists, it lists them after 10 seconds.
+# A call without a session is a self-review: it records its arguments and its prompt, and prints $STUB/self-review, or fails without that file.
 # It records each plugin command in $STUB/plugin-calls. $STUB/plugins/<plugin> has the commands that installing the plugin adds. A plugin
 # without that file fails to install, and so does every plugin until some marketplace has been added.
 if [ "$1" = plugin ]; then
@@ -39,12 +40,27 @@ case " $* " in *" --no-session-persistence "*) # the question of the engine for 
   jq -Rsc '{type: "system", subtype: "init", slash_commands: (split("\n") | map(select(. != "")))}' "$STUB/commands"
   exit ;;
 esac
+if [ "$2" = --model ]; then
+  echo "$*" >> "$STUB/self-reviews"
+  cat > "$STUB/self-review-prompt"
+  env | cut -d= -f1 > "$STUB/self-review-env"
+  [ ! -f "$STUB/self-review-build" ] || "$DISPATCH_ENGINE/build-lock.sh" bash "$STUB/self-review-build"
+  exec cat "$STUB/self-review"
+fi
 ticket="$(basename "$PWD" | tr '[:lower:]' '[:upper:]')"
 mkdir -p "$STUB/calls/$ticket"
 printf '%s\n' "$@" > "$STUB/calls/$ticket/args"
 env | cut -d= -f1 > "$STUB/calls/$ticket/env"
 env | grep -E '^(GIT_CONFIG_(COUNT|KEY_|VALUE_)|DISPATCH_)' > "$STUB/calls/$ticket/git-env"
 pwd > "$STUB/calls/$ticket/cwd"
+# What counts for the auto-compact threshold. As in claude, an env block in the settings of the user replaces the inherited
+# variables, and --settings comes after both.
+settings=""
+for arg in "$@"; do [ "${previous:-}" != --settings ] || settings="$arg"; previous="$arg"; done
+{ cat "$HOME/.claude/settings.json" 2> /dev/null; printf '%s\n' "$settings"; } | jq -sr '
+  ([env] + map(.env // {}) | add) as $env | (map(.autoCompactEnabled | values) | last) as $enabled |
+  "window=\($env.CLAUDE_CODE_AUTO_COMPACT_WINDOW) percent=\($env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE // "")" +
+  " disabled=\($env.DISABLE_AUTO_COMPACT // "") enabled=\($enabled)"' > "$STUB/calls/$ticket/auto-compact"
 cat > "$STUB/calls/$ticket/stdin"
 echo "$ticket" >> "$STUB/order"
 [ ! -f "$STUB/no-session" ] || { cat "$STUB/no-session" >&2; echo '{"type":"result","subtype":"error_during_execution","session_id":"x"}'; exit 1; }
@@ -54,8 +70,8 @@ echo '{"type":"system","subtype":"init","session_id":"'"$session"'"}'
 [ ! -f "$STUB/build" ] || ("$DISPATCH_ENGINE/build-lock.sh" bash "$STUB/build" > /dev/null 2>&1 &)
 i=0
 until [ -f "$STUB/release/$ticket" ]; do
-  i=$((i + 1)); if [ "$i" -ge 600 ] || [ ! -d "$STUB" ]; then exit 99; fi
-  sleep 0.1
+  i=$((i + 1)); if [ "$i" -ge 3000 ] || [ ! -d "$STUB" ]; then exit 99; fi
+  sleep 0.02
 done
 tail -n +2 "$STUB/release/$ticket" | jq -Rsc --arg s "$session" '{type: "result", session_id: $s, result: .}'
 code="$(head -n 1 "$STUB/release/$ticket")"

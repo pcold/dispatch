@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Stub curl: answers a Linear request for ABC-<n> with the state type in $STUB/linear/ABC-<n>, or like Linear does for
-# an unknown issue. Records its arguments and its config from stdin. Answers with HTTP 500 while $STUB/linear-down exists.
+# an unknown issue. Records its arguments and its config from stdin. Answers with HTTP 500 while $STUB/linear-down exists,
+# and with an error and HTTP 200 while $STUB/linear-error exists.
 # A webhook call, which signs its body, is recorded in $STUB/webhook/<n>.body and .config. It answers with the HTTP status
 # in $STUB/webhook-code (default 200), or fails with $STUB/webhook-fails, which holds the time of the TLS handshake.
 # While $STUB/webhook-killed exists, it is killed before it can write anything.
@@ -8,6 +9,12 @@
 # it created, ABC-101 and up, and their state type from $STUB/linear. $STUB/created has the input of each creation. That
 # is refused with the HTTP status in $STUB/read-only if that exists, and its answer is lost while $STUB/answer-lost exists.
 # The type "deleted" makes an issue unknown again.
+# It records each move of an issue to another state in $STUB/moved, or refuses it like a creation.
+# $STUB/board.json has the issues to list, as {identifier, title, description, priority, createdAt, state, label, blocks},
+# where "blocks" has the relations to this issue. A page has two issues. While $STUB/second-page-down exists, the second
+# page is an error. An issue that was moved is not in its old state any more. It gives the first five relations of an
+# issue, or an error for the issue that $STUB/relations-down names.
+# $STUB/requests/linear.* has the exact body of each request, also of one that it refuses.
 printf '%s\n' "$@" >> "$STUB/curl-args"
 env | cut -d= -f1 > "$STUB/curl-env"
 case "$*" in *--data-binary*)
@@ -31,10 +38,29 @@ answer() { # [HTTP status]; prints the body from stdin and what -w asks for, and
 }
 case " $* " in *" --fail "*) fail=1 ;; esac
 case " $* " in *' -w \n%{http_code} '*) format='\n%{http_code}' ;; esac
-[ ! -f "$STUB/linear-down" ] || answer 500 <<< "<html>down</html>"
 while [ "$#" -gt 0 ] && [ "$1" != --data ]; do shift; done
+mkdir -p "$STUB/requests"
+request="$(mktemp "$STUB/requests/.linear.XXXXXX")"
+printf '%s' "$2" > "$request" && mv -f "$request" "${request/.linear/linear}"
+[ ! -f "$STUB/linear-down" ] || answer 500 <<< "<html>down</html>"
+[ ! -f "$STUB/linear-error" ] || answer <<< '{"errors":[{"message":"Internal error"}],"data":null}'
 touch "$STUB/issues"
+[ -f "$STUB/board.json" ] || echo '[]' > "$STUB/board.json"
 case "$2" in
+  *'issues(first:'*)
+    if [ -f "$STUB/second-page-down" ] && [ "$(printf '%s' "$2" | jq .variables.after)" != null ]; then
+      answer <<< '{"errors":[{"message":"Internal error"}],"data":null}'
+    fi
+    answer <<< "$(jq --argjson body "$2" --arg moved "$(cat "$STUB/moved" 2>/dev/null)" '$body.variables as $v | ($v.after // "0" | tonumber) as $from |
+      map(select($v.team == "ABC" and .state == $v.state and .label == $v.label and
+        (.identifier as $id | $moved | split("\n") | any(startswith($id + " ")) | not))) |
+      {data: {issues: {nodes: .[$from:$from + 2] | map(del(.state, .label, .blocks)),
+        pageInfo: {hasNextPage: (length > $from + 2), endCursor: "\($from + 2)"}}}}' "$STUB/board.json")" ;;
+  *inverseRelations*)
+    [ "$(cat "$STUB/relations-down" 2>/dev/null)" != "$(printf '%s' "$2" | jq -r .variables.id)" ] ||
+      answer <<< '{"errors":[{"message":"No relations"}],"data":null}'
+    answer <<< "$(jq --argjson body "$2" '.[] | select(.identifier == $body.variables.id) | .blocks // [] |
+      {data: {issue: {inverseRelations: {nodes: .[:5], pageInfo: {hasNextPage: (length > 5)}}}}}' "$STUB/board.json")" ;;
   *issueCreate*)
     [ ! -f "$STUB/read-only" ] || answer "$(cat "$STUB/read-only")" <<< '{"errors":[{"message":"Invalid scope: write required"}],"data":null}'
     id="$(printf '%s' "$2" | jq -r .variables.input.id)"
@@ -44,6 +70,10 @@ case "$2" in
     printf '%s' "$2" | jq -c .variables.input >> "$STUB/created"
     [ ! -f "$STUB/answer-lost" ] || { echo "curl: (28) timed out" >&2; exit 28; }
     answer <<< "{\"data\":{\"issueCreate\":{\"issue\":{\"identifier\":\"$ticket\"}}}}" ;;
+  *issueUpdate*)
+    [ ! -f "$STUB/read-only" ] || answer "$(cat "$STUB/read-only")" <<< '{"errors":[{"message":"Invalid scope: write required"}],"data":null}'
+    printf '%s' "$2" | jq -r '.variables | "\(.id) \(.state)"' >> "$STUB/moved"
+    answer <<< '{"data":{"issueUpdate":{"success":true}}}' ;;
   *'teams(filter:'*)
     id="$(printf '%s' "$2" | jq -r .variables.id)"
     ticket="$(sed -n "s/^$id //p" "$STUB/issues")"
@@ -54,7 +84,8 @@ case "$2" in
 esac
 ticket="$(printf '%s' "$2" | grep -oE 'ABC-[0-9]+')"
 if [ -f "$STUB/linear/$ticket" ]; then
-  answer <<< "{\"data\":{\"issue\":{\"state\":{\"type\":\"$(cat "$STUB/linear/$ticket")\"}}}}"
+  answer <<< "$(jq -n --arg type "$(cat "$STUB/linear/$ticket")" '{data: {issue: {state: {type: $type}, team: {states: {nodes: [
+    {id: "review-uuid", name: "In Review", position: 1002}, {id: "progress-uuid", name: "In Progress", position: 2}]}}}}}')"
 else
   answer <<< '{"errors":[{"message":"Entity not found: Issue"}],"data":null}'
 fi

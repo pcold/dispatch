@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Stub systemctl: an enabled unit that runs is a copy of its file in $STUB/systemd. $STUB/no-systemd turns systemd off.
+# $STUB/service-env has the variables of the service manager.
 [ ! -e "$STUB/no-systemd" ] && [ "$1" = --user ] || exit 1
 mkdir -p "$STUB/systemd"
 echo "$*" >> "$STUB/service-calls"
 shift
 unit="${*: -1}"
 case "$*" in
-  show-environment | daemon-reload) ;;
+  show-environment) cat "$STUB/service-env" 2> /dev/null || true ;;
+  daemon-reload) ;;
   "is-enabled -q $unit") [ -e "$STUB/systemd/$unit" ] ;;
   "is-active $unit") if [ -e "$STUB/systemd/$unit" ]; then echo active; else echo inactive; exit 3; fi ;;
   "enable --now $unit") cp "$HOME/.config/systemd/user/$unit" "$STUB/systemd/$unit" ;;
