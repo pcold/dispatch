@@ -208,6 +208,7 @@ done,in_review,ready_to_merge draft,ready too-many * wait more than 100 checks a
 done,in_review,ready_to_merge draft,ready running * wait checks are still running
 done,in_review,ready_to_merge draft,ready * */CONFLICTING conflict PR #<pr> has merge conflicts
 done,in_review,ready_to_merge draft,ready * */CONFLICTING/capped park PR #<pr> has merge conflicts, and no round is left because <detail>
+done,in_review,ready_to_merge draft,ready commented * round unanswered comments of a person: <detail>
 done,in_review,ready_to_merge draft,ready blocked * round unaddressed review findings: <detail>
 done,in_review,ready_to_merge draft,ready still-blocked * park the review verdict is BLOCK after a fix round at this head: <detail>
 done,in_review,ready_to_merge draft,ready capped * park no fix round is left because <detail>
@@ -218,7 +219,8 @@ done,in_review,ready_to_merge draft,ready still-unaddressed * draft review findi
 done,in_review,ready_to_merge draft,ready failed * draft failed checks: <detail>
 done,in_review,ready_to_merge draft,ready review-missing * draft review checks without a success at the head: <detail>
 done,in_review,ready_to_merge draft,ready threads * draft unresolved review threads: <detail>
-done,in_review,ready_to_merge draft,ready unread-comments * wait more than 100 comments, which the engine cannot read
+done,in_review,ready_to_merge draft,ready still-commented * draft comments of a person are unanswered after a fix round at this head: <detail>
+done,in_review,ready_to_merge draft,ready unread-comments * wait more than 100 comments or reviews, which the engine cannot read
 done,in_review,ready_to_merge draft,ready lost-findings * wait the AI review counts findings, but the engine finds none in its comments
 done,in_review,ready_to_merge draft,ready edge-cases * draft the edge-case table is not complete: <detail>
 done,in_review,ready_to_merge draft,ready edge-cases-unknown * wait could not read the diff of PR #<pr>; see dispatch.log
@@ -761,9 +763,10 @@ pr_info() { # <pr>; one query, so that the head, its checks, the threads and the
         reviewThreads(first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes {
           id isResolved path line originalLine
           first: comments(first: 1) { nodes { author { login } createdAt url body } }
-          last: comments(last: 1) { nodes { author { login } viewerDidAuthor body } }
+          last: comments(last: 20) { nodes { author { login __typename } authorAssociation viewerDidAuthor state url minimizedReason body } }
         } }
-        comments(last: 100) { totalCount nodes { author { login } viewerDidAuthor createdAt url minimizedReason body } }
+        comments(last: 100) { totalCount nodes { author { login __typename } authorAssociation viewerDidAuthor createdAt url minimizedReason body } }
+        reviews(last: 100) { totalCount nodes { author { login __typename } authorAssociation viewerDidAuthor state url minimizedReason body } }
         fixes: commits(last: 100) { nodes { commit { oid committedDate parents { totalCount } } } }
         commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { totalCount nodes {
           ... on CheckRun { name status conclusion startedAt checkSuite { app { slug } workflowRun { event workflow { name } } } }
@@ -778,10 +781,12 @@ pr_info() { # <pr>; one query, so that the head, its checks, the threads and the
 #   reviews   the number of reviews that the CI has completed, as the last one says
 #   blocked   true if the verdict of the review at the head is BLOCK
 #   findings  the findings that block and are not addressed, as "DEFECT at a.sh:5", and that verdict
-#   round     every finding that is not addressed, also a NIT that does not block, and that verdict, as lines of a prompt
+#   round     as lines of a prompt: every finding that is not addressed, also a NIT that does not block, the comments in "asked"
+#             and that verdict
+#   asked     the comments of a person that no worker has answered, each with its place and URL
 #   nits      the other unresolved threads of NITs that do not block, with "answered" if a worker wrote the last comment
 #   log       every finding, as a line of findings.jsonl without the ticket and the pull request
-#   unread    true if there are more comments than the query returns
+#   unread    true if there are more comments or reviews than the query returns
 #   lost      true if the review counts findings that block, but none of its comments is one
 findings_gate() {
   jq -sce --arg labels "$FINDING_LABELS" --arg defer "$DEFER_NITS" '
@@ -794,6 +799,10 @@ findings_gate() {
       capture("^(`(?<at>.+?:[0-9]+)` )?\\*\\*(?<severity>.+?)\\*\\* (\\[(?<category>[a-z]+)\\] )?") |
       .severity as $severity | .blocks = any($labels[]; . == $severity) | select(.blocks or $severity == "NIT") | .url = $url;
     def by_worker: .viewerDidAuthor and (.body | startswith("🤖 dispatch:"));
+    # Anyone can comment in a public repository. The engine can also see comments that its own account has not submitted yet.
+    def by_person: .author.__typename == "User" and (.authorAssociation // "" | test("^(OWNER|MEMBER|COLLABORATOR)$")) and
+      (by_worker | not) and (.minimizedReason // "") == "" and (.body | test("\\S")) and
+      (.state // "" | test("^(PENDING|APPROVED|DISMISSED)$") | not);
     # Words do not settle a DEFECT, whoever closed it. That takes a fix, or a test that shows that the finding is wrong.
     def closable($severity; $since): $severity != "DEFECT" or any($commits[]; .committedDate > $since);
     def answers($severity; $since): by_worker and (.body |
@@ -801,31 +810,38 @@ findings_gate() {
       ($severity != "DEFECT" and test("^🤖 dispatch: No change: *\\S")) or
       ($defer != "" and $severity == "NIT" and test("^🤖 dispatch: Deferred to [A-Z][A-Z0-9]*-[0-9]+: *\\S")));
     [$threads[] | . as $thread | .first.nodes[0] | .createdAt as $since | finding | . + {
-      thread: $thread.id, minor: ((.blocks or $thread.isResolved) | not), answered: ($thread.last.nodes[0] | by_worker),
-      other: ($thread.last.nodes[0] | (by_worker or by_review) | not),
+      thread: $thread.id, minor: ((.blocks or $thread.isResolved) | not), answered: ($thread.last.nodes[-1] | by_worker),
+      other: ($thread.last.nodes[-1] | (by_worker or by_review) | not),
       at: "\($thread.path):\($thread.line // $thread.originalLine)",
-      addressed: (.severity as $severity | ($thread.isResolved and closable($severity; $since)) or ($thread.last.nodes[0] | answers($severity; $since)))}] as $inline |
+      addressed: (.severity as $severity | ($thread.isResolved and closable($severity; $since)) or ($thread.last.nodes[-1] | answers($severity; $since)))}] as $inline |
     [$comments[] | . as $comment | (.url | split("#") | last) as $id | finding | .severity as $severity | . + {
       addressed: (($comment.minimizedReason == "resolved" and closable($severity; $comment.createdAt)) or
         ([$comments[] | select(by_worker and (.body | test("\($id)\\b")))] | last // {} | answers($severity; $comment.createdAt)))}] as $outside |
     ($inline + $outside) as $all |
+    ([$threads[] | select(.isResolved | not) | (.path + ((.line // .originalLine) | if . then ":\(.)" else "" end)) as $at |
+      (reduce .last.nodes[]? as $comment ([]; if $comment | by_worker then [] elif $comment | by_person then . + [$comment] else . end))[] |
+      {at: $at, url}] +
+    [($comments[], $pr.reviews.nodes[]?) | select(by_person) | (.url | split("#") | last) as $id |
+      select(any($comments[]; by_worker and (.body | test("\($id)\\b"))) | not) | {at: "pull request", url}]) as $asked |
     [$comments[] | select(by_review and (.body | startswith("<!-- claude-review -->"))) | {url, line: (.body | splits("\r?\n"))}] as $summary |
     # The last verdict counts, as for the review itself, because the text of the model comes before it.
     [[$summary[] | .url as $url | .line | capture("^\\*\\*Verdict: (?<verdict>[A-Z ]+)\\*\\* at `(?<at>[0-9a-f]{7,40})`$") | .url = $url] |
       last // empty | .at as $at | select(.verdict == "BLOCK" and ($pr.headRefOid | startswith($at)))] as $blocked |
     [$summary[].line | . as $line | $labels[] | . as $severity | $line | select(startswith("- \($severity): ")) | ltrimstr("- \($severity): ") |
       tonumber? | select(. > 0)] as $counts |
-    $pr | del(.reviewThreads, .comments, .fixes) + {
+    $pr | del(.reviewThreads, .comments, .reviews, .fixes) + {
       open: ([$threads[] | select((.isResolved | not) and ([.first.nodes[0] | finding] == []))] + [$inline[] | select(.minor and .other)] | length),
       reviews: ([$summary[].line | capture("^<!-- claude-review-history: (?<n>[0-9]+) ") | .n | tonumber][0] //
         if any($summary[]; .line | startswith("<!-- claude-review-head: ")) then 1 else 0 end),
       blocked: ($blocked != []),
       findings: ([$all[] | select(.blocks and (.addressed | not)) | "\(.severity) at \(.at)"] + [$blocked[] | "verdict BLOCK at \(.at)"]),
       round: ([$all[] | select(.addressed | not) | "- \(.severity) at \(.at): \(.url)" | gsub("[[:cntrl:]]"; " ")] +
+        [$asked[] | "- comment of a person (\(.at)): \(.url)" | gsub("[[:cntrl:]]"; " ")] +
         [$blocked[] | "- verdict BLOCK at \(.at), which only a new commit or a new review can change: \(.url)"]),
+      asked: $asked,
       nits: [$inline[] | select(.minor and (.other | not)) | {thread, answered}],
       log: [$all[] | {severity, category: (.category // ""), at, url}],
-      unread: ($pr.comments.totalCount > ($comments | length)),
+      unread: ($pr.comments.totalCount > ($comments | length) or $pr.reviews.totalCount > ($pr.reviews.nodes | length)),
       lost: ($counts != [] and ([$all[] | select(.blocks)] == []))
     }'
 }
@@ -863,18 +879,22 @@ merge_task() { # the first item of a conflict round
   - Wait for the checks at the new head. Ask for a new review only if the last verdict was not carried to that head.
 END
 }
-start_round() { # <ticket> <round|conflict> <sha> <pr info> <reason>; queues one session for a conflict and all open findings
-  local n name="fix round"
+start_round() { # <ticket> <round|conflict> <sha> <pr info> <reason>; queues one session for a conflict and all that is open
+  local n last at="$3" name="fix round"
   [ "$2" = round ] || name="conflict round"
-  read -r n _ <<< "$(sget "$1" "$2")"
+  read -r n last <<< "$(sget "$1" "$2")"
   n="$((${n:-0} + 1))"
+  # A round for comments only leaves the head its round for findings, which can still arrive.
+  if [ "$2" = round ] && printf '%s' "$4" | jq -e '.findings == []' > /dev/null; then at="${last:--}"; fi
   { [ "$2" = round ] || merge_task; printf '%s' "$4" | jq -r '.round[]'; } > "$STATE/$1.round" ||
     { log "$1: could not save the findings; will retry"; return 1; }
   sset "$1" resumes 0
   because "$1" "$name $n: $5"
   set_status "$1" waiting
+  # Not before the status, because a crash in between must not lose a comment.
+  sset "$1" heard "$3 $(printf '%s' "$4" | jq -r '[.asked[].url] | join(" ")')"
   # Last, because a head has only one round of each kind, and a crash before this line must not use it up.
-  sset "$1" "$2" "$n $3"
+  sset "$1" "$2" "$n $at"
 }
 reviews() { # <ticket> <command of reviews.sh>
   DISPATCH_REVIEW_CAP="$REVIEW_CAP" "$ENGINE/reviews.sh" "$STATE/$1.reviews" "${@:2}" 2>> "$DISPATCH_HOME/dispatch.log"
@@ -890,8 +910,8 @@ no_round_reason() { # <ticket>; prints why the ticket gets no other round, becau
   if [ "${pushes:-0}" -ge "$CI_CAP" ]; then echo "of CI_CAP=$CI_CAP"
   else reviews "$1" stop || echo "the engine could not read its reviews, see dispatch.log"; fi
 }
-ready_check() { # <pr info> <sha>; prints a value of the check column of PR_ACTIONS, and its <detail>
-  printf '%s' "$1" | jq -r --arg sha "$2" --arg reviews "$REVIEW_CHECKS" '
+ready_check() { # <pr info> <sha> <heard of the ticket>; prints a value of the check column of PR_ACTIONS, and its <detail>
+  printf '%s' "$1" | jq -r --arg sha "$2" --arg heard "$3" --arg reviews "$REVIEW_CHECKS" '
     .commits.nodes[0].commit as $commit | ($commit.statusCheckRollup.contexts // {totalCount: 0, nodes: []}) as $all |
     # The status that the engine sets itself is not a check.
     [$all.nodes[] | select(.context != "dispatch/state") | (.name // .context) as $name | .checkSuite.workflowRun as $run | {
@@ -903,17 +923,21 @@ ready_check() { # <pr info> <sha>; prints a value of the check column of PR_ACTI
     [$last[] | select(.result != "SUCCESS" and .result != "NEUTRAL") | .name] as $failed |
     [$reviews | split("\n")[] | select(. != "") | . as $review |
       select(any($last[]; .name == $review and .result == "SUCCESS") | not)] as $missing |
+    # Each comment gets one round at a head. A new one there gets another.
+    ($heard | split(" ")) as $heard | [.asked[] | select($heard[0] != $sha or (.url as $url | $heard | index($url) | not)) | .at] as $asked |
     if .headRefOid != $sha then "other-head \(.headRefOid)"
     elif $commit.oid != $sha then "unlisted"
     elif $all.totalCount > ($all.nodes | length) then "too-many"
     elif any($runs[]; .result == "PENDING" or .result == "EXPECTED") then "running"
     # Only now, so that a round knows the result of the checks, but before the failures, which it fixes too.
+    elif $asked != [] then "commented \($asked | unique | join(", "))"
     elif .blocked then "blocked \(.findings | join(", "))"
     elif $last == [] then "no-checks"
     elif .findings != [] then "unaddressed \(.findings | join(", "))"
     elif $failed != [] then "failed \($failed | unique | join(", "))"
     elif $missing != [] then "review-missing \($missing | join(", "))"
     elif .open > 0 then "threads \(.open)"
+    elif .asked != [] then "still-commented \([.asked[].at] | unique | join(", "))"
     elif .unread then "unread-comments"
     elif .lost then "lost-findings"
     else "pass" end | gsub("[[:cntrl:]]"; " ")' 2>> "$DISPATCH_HOME/dispatch.log"
@@ -966,11 +990,21 @@ edge_cases() { # <pr info> <sha>; prints "pass", or a value of the check column 
   done <<< "$tests"
   if [ -n "$missing" ]; then echo "edge-cases the pull request adds no line with $missing"; else echo pass; fi
 }
-had_round() { # <ticket> <sha>; changes check, merge and detail of the caller if the head has had its round or may have none
+reset_caps() { # <ticket>; what it has used of its caps does not count any more. Fails if GitHub does not answer
+  reviews "$1" reset "$GH_REPO" "$(sget "$1" branch)" || { log "$1: could not reset its reviews; will retry"; return 1; }
+  rm -f "${DISPATCH_HOME:?}/push-guard/${1:?}/pushes" "$DISPATCH_HOME/push-guard/$1/self-reviews"
+}
+had_round() { # <ticket> <sha> <pr info>; changes check, merge and detail of the caller if the head has had its round or may have none
   local cap
+  # Only for a comment that no round had, at any head. Otherwise one that stays open would allow rounds without end.
+  if [ "$check" = commented ] && printf '%s' "$3" | jq -e --arg heard "$(sget "$1" heard)" \
+    '($heard | split(" ")) as $heard | any(.asked[].url; . as $url | $heard | index($url) | not)' > /dev/null; then
+    reset_caps "$1" || return 1
+  fi
   cap="$(no_round_reason "$1")"
-  case "$check" in unaddressed | blocked)
-    if [[ "$(sget "$1" round)" = *" $2" ]]; then check="still-$check"
+  case "$check" in unaddressed | blocked | commented)
+    # ready_check knows which comments have had theirs.
+    if [ "$check" != commented ] && [[ "$(sget "$1" round)" = *" $2" ]]; then check="still-$check"
     elif [ -n "$cap" ]; then check=capped detail="$cap: $detail"; fi
     ;;
   esac
@@ -981,7 +1015,8 @@ had_round() { # <ticket> <sha>; changes check, merge and detail of the caller if
     [ "$check" = other-head ] || detail="$cap" # the row for another head comes first, and names that head
   fi
 }
-refuse_ready() { # <ticket> <pr>; true if the verdict at the head is BLOCK. Queues a round, or sets block and detail to park the ticket
+refuse_ready() { # <ticket> <pr>; true if the verdict at the head is BLOCK or a person has commented
+  # Queues a round, or sets block and detail to park the ticket.
   local info head draft merge branch check action reason
   # If GitHub does not answer here or below, the ticket becomes done, and check_pr reads the same verdict in a later pass.
   info="$(pr_info "$2")" || return 1
@@ -989,10 +1024,10 @@ refuse_ready() { # <ticket> <pr>; true if the verdict at the head is BLOCK. Queu
     "\(.headRefOid) \(.isDraft) \(.mergeStateStatus)/\(.mergeable) \(.headRefName)"')"
   [ -n "$head" ] && [ "$branch" = "$(sget "$1" branch)" ] || return 1
   # Not "blocked" while a check runs, because that can be a new review of this head. check_pr waits for its end.
-  read -r check detail <<< "$(ready_check "$info" "$head")"
-  [ "$check" = blocked ] && new_reviews "$1" "$2" "$info" "$branch" || return 1
+  read -r check detail <<< "$(ready_check "$info" "$head" "$(sget "$1" heard)")"
+  [[ "$check" = blocked || "$check" = commented ]] && new_reviews "$1" "$2" "$info" "$branch" || return 1
   log_findings "$1" "$2" "$info"
-  had_round "$1" "$head"
+  had_round "$1" "$head" "$info" || return 1
   pr_action "$1" "done" draft "$check" "$merge" "$2" "$head" "$detail"
   [ "$draft" = true ] || set_draft "$1" draft "$2" "$head" "$reason" || return 1
   if [ "$action" = park ]; then
@@ -1025,12 +1060,12 @@ check_pr() { # <ticket>; its session reported a ready pull request
     draft | ready)
       # Without them, a round could start whose push the hook refuses.
       new_reviews "$t" "$pr" "$info" "$branch" || { because "$t" "could not read the reviews of PR #$pr"; return 0; }
-      read -r check <<< "$(ready_check "$info" "$sha")"
+      read -r check <<< "$(ready_check "$info" "$sha" "$(sget "$t" heard)")"
       detail="${check#* }" check="${check%% *}"
       # A push with --no-verify skips the hook that runs the local review.
-      if [ "$check" != other-head ] && [ "$check" != blocked ] && is_unreviewed "$t" "$sha"; then check=unreviewed; fi
+      case "$check" in other-head | blocked | commented) ;; *) ! is_unreviewed "$t" "$sha" || check=unreviewed ;; esac
       # One round for each head. Another one would find the same, and only a push gives the review something new.
-      had_round "$t" "$sha"
+      had_round "$t" "$sha" "$info" || { because "$t" "could not reset the reviews of PR #$pr; see dispatch.log"; return 0; }
       ;;
   esac
   # The prompt of an older engine did not ask for the table. A conflict comes first, and its cap can be in detail.
@@ -1182,8 +1217,7 @@ check_blockers() { # <ticket>; lets a ticket that is parked for a blocker run ag
 unpark() { # <ticket> <input that is new>
   if [ "$(sget "$1" reason)" = review-cap ]; then
     # Without this, the next push or finding would park it again. A head still has only one round, so its SHA stays.
-    reviews "$1" reset "$GH_REPO" "$(sget "$1" branch)" || { log "$1: could not reset its reviews; will retry"; return 0; }
-    rm -f "${DISPATCH_HOME:?}/push-guard/${1:?}/pushes" "$DISPATCH_HOME/push-guard/$1/self-reviews"
+    reset_caps "$1" || return 0
   fi
   # Without a branch, that would change the pull requests of other tickets.
   [ -z "$(sget "$1" branch)" ] || draft_before "$1" resume-queued "a change: $2"
@@ -1571,6 +1605,11 @@ comment on the pull request with the link to the comment with the finding. Start
 - "🤖 dispatch: Fixed in <commit sha>:", after the push. Only a commit that you made after the finding counts.
   For a DEFECT that you dispute, name the commit with the test, and say why the finding is wrong.
 - "🤖 dispatch: No change: <reason>", but not for a DEFECT$defer
+
+A person can comment too, in a thread, on the pull request or in a review. Make the change or answer, and put every change
+into the same push as the fixes. Reply in the thread, and resolve it when the comment is addressed. If the comment is not in
+a thread, reply with a comment on the pull request that has the link to it. If answers are enough, push nothing. Start every
+comment that you write with "🤖 dispatch:", because the engine takes any other one for that of a person.
 
 The engine does not mark the pull request ready while a finding that blocks has no such answer. It refuses the result
 "ready" while the verdict of the review at the head is BLOCK. If that head has had a round for this, it parks the ticket.

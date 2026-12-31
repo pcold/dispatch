@@ -19,7 +19,7 @@ flowchart TD
   local_review -->|finds a DEFECT| work
   local_review -->|clean| push
   push --> checks
-  checks -->|a finding blocks, or a merge conflict| fix
+  checks -->|a finding blocks, a person comments, or a merge conflict| fix
   fix --> local_review
   checks -->|all pass| ready
 ```
@@ -52,7 +52,7 @@ A merge of its pull request ends each of these.
 | `parked` | `review-cap: <a push was refused because >the DEFECT count did not drop, from <number> to <number><: findings>` | Nothing. | Always. The last fixes did not lower the number of DEFECTs. Comment how to settle the findings, or split the ticket. |
 | `parked` | `review-cap: <a push was refused because >all <REVIEW_CAP> reviews are used (REVIEW_CAP)<, and the last one found a DEFECT>` | Nothing. | Always. Look at the findings that are left. Then comment to allow more reviews, or raise `REVIEW_CAP` first. |
 | `parked` | `review-cap: the review verdict is BLOCK after a fix round at this head: <detail>` | Nothing. | Always. The round did not settle the findings, and the same head gets no other round. Comment how to settle them, with a push or a new review. |
-| `parked` | `review-cap: no fix round is left because <detail>` | Nothing. | Always. `<detail>` lists the findings that are left and says why, such as `CI_CAP` or one of the three reasons above. Do what the row of that reason says. If the engine could not read its reviews, comment to start a new record. |
+| `parked` | `review-cap: no fix round is left because <detail>` | Nothing. | Always. `<detail>` lists the findings or the places of the comments that are left and says why, such as `CI_CAP` or one of the three reasons above. Do what the row of that reason says. If the engine could not read its reviews, comment to start a new record. |
 | `parked` | `review-cap: PR #<pr> has merge conflicts, and no round is left because <detail>` | Nothing. | Always. Comment to allow another round, or merge the base branch into the branch yourself. |
 | `parked` | `size-limit` | Nothing. | Always. Split the ticket, or comment that the size is fine. |
 | `parked` | `nit-hold` | Nothing. | Always. Comment which NITs to fix and which can stay. |
@@ -98,8 +98,8 @@ flowchart TD
   done["done<br/>session reported a ready pull request"]
   removed["removed<br/>worktree and state are gone"]
   in_review["in_review<br/>pull request, CI and review, checked in every pass"]
-  findings_gate{"Findings gate<br/>are all findings that block addressed?"}:::step
-  fix_round["Batched fix round<br/>one session for all open findings, one push or only answers"]:::step
+  findings_gate{"Findings gate<br/>are all findings that block and all comments of a person addressed?"}:::step
+  fix_round["Batched fix round<br/>one session for all open findings and comments, one push or only answers"]:::step
   rule_ticket["Ticket for a rule<br/>Urgent, makes the build fail on a category of findings that recurs"]:::step
   conflict_round["Conflict round<br/>one session merges the base branch, one push"]:::step
   local_review{"Local review before each push<br/>does the review of the CI find a DEFECT?"}:::step
@@ -112,9 +112,9 @@ flowchart TD
   queued -->|a blocker is canceled| parked
   queued -->|cleanup| removed
   running -->|DISPATCH_RESULT: ready| done
-  running -->|DISPATCH_RESULT: ready, but the review verdict at the head is BLOCK| fix_round
+  running -->|DISPATCH_RESULT: ready, but the review verdict at the head is BLOCK or a person has commented| fix_round
   running -->|the same, and there is a merge conflict| conflict_round
-  running -->|the same at a head that has had its rounds| parked
+  running -->|the review verdict is BLOCK at a head that has had its rounds| parked
   running -->|no result, or the watchdog stopped it, and resumes are left| waiting
   running -->|DISPATCH_RESULT: stuck, or MAX_RESUMES used| stuck
   running -->|DISPATCH_RESULT: parked, or stuck with the name of a rule| parked
@@ -148,7 +148,7 @@ flowchart TD
   ready_to_merge -->|ready check no longer passes| in_review
   ready_to_merge -->|cleanup| removed
   in_review -->|read the review findings in every pass| findings_gate
-  findings_gate -->|findings that block, first time at this head, becomes a draft| fix_round
+  findings_gate -->|findings that block, first time at this head, or a new comment of a person, becomes a draft| fix_round
   findings_gate -->|still open after the round at this head and the verdict is not BLOCK, stays a draft| in_review
   findings_gate -->|none that blocks, CI green| ready_to_merge
   findings_gate -->|a category recurs in enough pull requests| rule_ticket
@@ -192,14 +192,15 @@ flowchart TD
   [Ready check](../README.md#ready-check) has the rules.
 - **Findings gate.** This part of the ready check holds back a pull request while a finding of the AI review that blocks
   is not addressed. [Review findings](../README.md#review-findings) says when it is. A NIT blocks only if the project
-  wants that.
+  wants that. An unanswered [comment of a person](../README.md#comments-of-a-person) holds it back too.
 - **Verdict.** Before the engine accepts `ready`, it reads the verdict of the AI review at the head. With `BLOCK` and no
   running check, the ticket gets a round or is parked, and does not become `done`. The ready check does the same with a
   verdict that arrives later. [Review findings](../README.md#review-findings) has the order and the exceptions.
 - **Fix round.** The ticket goes through `waiting` and `running` like a resume. [Fix rounds](../README.md#fix-rounds) has
-  the rules.
+  the rules. A new [comment of a person](../README.md#comments-of-a-person) starts another one at the same head.
 - **Progress.** Fix rounds and full reviews go on while each review finds fewer DEFECTs than the one before. The ticket is
   parked if a DEFECT that was already reported is back, if the count did not drop, or after `REVIEW_CAP` reviews in total.
+  A new comment of a person starts the counts again.
   [Progress of the reviews](../README.md#progress-of-the-reviews) has the rules.
 - **Ticket for a rule.** It is a new ticket, and the one with the finding goes on as before.
   [Rules against recurring findings](../README.md#rules-against-recurring-findings) says when the engine files it.

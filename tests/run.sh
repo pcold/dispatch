@@ -3226,7 +3226,10 @@ test_every_pull_request_action_is_exercised() {
   row "$FINDINGS | .comments = [outside]" "" "7 draft=true" running
   finish 1; dispatch once
   row "$FINDINGS | .comments = [outside]" "$LEFT NIT at b c.sh:9" "7 draft=true"
-  row '.comment_total = 101' "more than 100 comments, which the engine cannot read" ""
+  row "$PEOPLE | .comments = [told(8)]" "" "7 draft=true" running
+  finish 1; dispatch once
+  row "$PEOPLE | .comments = [told(8)]" "$STILL pull request" "7 draft=true"
+  row '.comment_total = 101' "more than 100 comments or reviews, which the engine cannot read" ""
   row "$FINDINGS | .comments = [counts(1)]" "the AI review counts findings, but the engine finds none in its comments" ""
   row '.checks[0].checkSuite = "x"' "could not read the checks of PR #7" ""
   row '.bodyHTML = ""' "the edge-case table is not complete: $NO_HEADING" "7 draft=true"
@@ -3567,6 +3570,174 @@ test_each_head_gets_only_one_fix_round() {
   eq "$(state 1 round)" "2 $head"
 }
 CONFLICT='.mergeStateStatus = "DIRTY" | .mergeable = "CONFLICTING"'
+# What people write. Each comment has a URL of its own, and "pr" gives the first one of a thread another.
+PEOPLE="$FINDINGS | def person(\$n; \$body): by(\"person\"; \$body) | .author.__typename = \"User\" | .authorAssociation = \"MEMBER\" | .url = \"https://r/c\(\$n)\";
+  def asked(\$n): person(\$n; \"Why?\") | thread(.; .);
+  def told(\$n): comment(\$n; person(0; \"Rename it.\"));
+  def engine(\$body): by(\"owner\"; \"🤖 dispatch: \(\$body)\") | .author.__typename = \"User\" | .authorAssociation = \"OWNER\";
+  def reviewed(\$state): person(0; \"Split it.\") | .state = \$state | .url = \"https://github.com/o/r/pull/7#pullrequestreview-5\"; ."
+STILL="comments of a person are unanswered after a fix round at this head:"
+test_comment_of_a_person_starts_a_fix_round() {
+  local prompt="$STUB/calls/ABC-1/stdin" ask
+  reported
+  ask="$PEOPLE | .threads = [asked(1), found(\"DEFECT\")] | .comments = [told(8)]"
+  # Not while a check runs, as for a finding.
+  checked "$ask | .checks[0].status = \"QUEUED\"" in_review "checks are still running" ""
+  checked "$ask | .isDraft = false" running "" "7 draft=true"
+  eventually started 2
+  has "$T/d/dispatch.log" "ABC-1: fix round 1: unanswered comments of a person: a.sh:5, pull request"
+  eq "$(grep -A 5 "^This session is a fix round" "$prompt" | grep '^- ')" "- DEFECT at a.sh:5: https://r/1
+- comment of a person (a.sh:5): https://r/c1
+- comment of a person (pull request): https://github.com/o/r/pull/7#issuecomment-8"
+  has "$prompt" 'comment that you write with "🤖 dispatch:", because the engine takes any other one for that of a person.'
+  # The session answers and pushes nothing.
+  pr "$PEOPLE | .threads = [asked(1) | .isResolved = true] | .comments = [told(8), comment(9; engine(\"Renamed, see https://github.com/o/r/pull/7#issuecomment-8.\"))]"
+  finish 1; dispatch once; dispatch once; dispatch once
+  eq "$(state 1 status) $(state 1 round)" "ready_to_merge 1 $SHA"
+}
+test_what_is_no_open_comment_of_a_person_starts_no_round() {
+  reported
+  thread() { checked "$PEOPLE | .threads = [$1]" in_review "unresolved review threads: 1" ""; }
+  passes() { checked "$PEOPLE | $1" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"; }
+  thread 'asked(1) | .last.nodes += [engine("No change: it is the style here.")]'
+  thread 'engine("No change: it is the style here.") | thread(.; .)'
+  thread 'review("It is unclear.") | thread(.; .)'
+  thread 'asked(1) | .last.nodes[0].author = {login: "helper", __typename: "Bot"}'
+  thread 'asked(1) | .last.nodes[0].author = null'
+  thread 'asked(1) | .last.nodes[0].authorAssociation = "CONTRIBUTOR"'
+  thread 'asked(1) | del(.last.nodes[0].authorAssociation)'
+  thread 'asked(1) | .last.nodes[0].minimizedReason = "outdated"'
+  thread 'asked(1) | .last.nodes[0].state = "PENDING"'
+  thread 'asked(1) | .last.nodes = []'
+  passes '.threads = [asked(1) | .isResolved = true]'
+  passes '.comments = [told(8) | .minimizedReason = "resolved"]'
+  passes '.comments = [told(8) | .authorAssociation = "NONE"]'
+  passes '.comments = [told(8) | .body = ""]'
+  passes '.comments = [comment(8; engine("Pushed."))]'
+  passes '.comments = [told(8), comment(9; engine("Done, see https://github.com/o/r/pull/7#issuecomment-8"))]'
+  passes '.reviews = [reviewed("APPROVED"), reviewed("DISMISSED"), reviewed("PENDING"), (reviewed("COMMENTED") | .body = "")]'
+  passes '.reviews = [reviewed("COMMENTED")] | .comments = [comment(9; engine("Done, see https://github.com/o/r/pull/7#pullrequestreview-5."))]'
+  passes '.reviews = null'
+  started 1 || fail "started a round"
+}
+test_every_form_of_a_comment_of_a_person_starts_a_round() {
+  reported; dispatch hold 1
+  asks() { # <jq filter> <place>
+    checked "$PEOPLE | $1" waiting "fix round 1: unanswered comments of a person: $2" ""
+    sed -e 's/^status=.*/status=in_review/' -e '/^round=/d' -e '/^heard=/d' "$T/d/state/ABC-1.state" > "$T/state"; cp "$T/state" "$T/d/state/ABC-1.state"
+  }
+  asks '.threads = [asked(1) | .isOutdated = true | .line = null]' "a.sh:4"
+  asks '.threads = [asked(1) | .line = null | .originalLine = null]' "a.sh"
+  asks '.threads = [asked(1) | .path = "a\nb.sh"]' "a b.sh:5"
+  asks '.threads = [asked(1) | .last.nodes[0].body = "🤖 dispatch: is what I would write."]' "a.sh:5"
+  asks '.threads = [asked(1) | .last.nodes[0] |= (.viewerDidAuthor = true | .authorAssociation = "OWNER")]' "a.sh:5"
+  asks '.threads = [asked(1) | .last.nodes[0].authorAssociation = "COLLABORATOR"]' "a.sh:5"
+  asks '.threads = [asked(1) | .last.nodes += [review("It is unclear.")]]' "a.sh:5"
+  asks '.threads = [asked(1) | .last.nodes |= [engine("No change: it is right.")] + .]' "a.sh:5"
+  asks '.threads = [found("NIT") | .last.nodes += [person(2; "Fix this one.")]]' "a.sh:5"
+  asks '.comments = [told(8)]' "pull request"
+  asks '.comments = [told(8), comment(9; engine("Done, see https://github.com/o/r/pull/7#issuecomment-80."))]' "pull request"
+  asks '.comments = [told(8), comment(9; person(0; "See https://github.com/o/r/pull/7#issuecomment-8."))]' "pull request"
+  asks '.reviews = [reviewed("COMMENTED")]' "pull request"
+  asks '.reviews = [reviewed("CHANGES_REQUESTED")]' "pull request"
+}
+test_more_reviews_than_the_engine_reads_do_not_pass() {
+  reported
+  checked "$PEOPLE | .review_total = 101" in_review "more than 100 comments or reviews, which the engine cannot read" ""
+  checked "$PEOPLE | .reviews = [reviewed(\"APPROVED\")] | .review_total = 1" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
+}
+test_new_comment_after_a_round_starts_another_at_the_same_head() {
+  local head="${SHA%7}8"
+  reported; round_done # for findings, before the first comment
+  checked "$PEOPLE | .threads = [asked(1)]" running "" ""; eventually started 2
+  finish 1; dispatch once
+  checked "$PEOPLE | .threads = [asked(1)]" in_review "unresolved review threads: 1" ""
+  checked "$PEOPLE | .threads = [asked(1) | .last.nodes += [person(2; \"And this?\")]]" running "" ""; eventually started 3
+  finish 1; dispatch once
+  checked "$PEOPLE | .comments = [told(8)]" running "" ""; eventually started 4
+  finish 1; dispatch once
+  checked "$PEOPLE | .isDraft = false | .comments = [told(8)]" in_review "$STILL pull request" "7 draft=true"
+  dispatch once
+  started 4 || fail "started another round for the same comment"
+  # As for a finding, an open one gets a round at the next head.
+  sed "s/^result=.*/result=ready 7 $head/" "$T/d/state/ABC-1.state" > "$T/state"; cp "$T/state" "$T/d/state/ABC-1.state"
+  checked "$PEOPLE | .headRefOid = \"$head\" | .oid = \"$head\" | .comments = [told(8)]" running "" ""
+  has "$T/d/dispatch.log" "ABC-1: fix round 5: unanswered comments of a person: pull request"
+}
+test_round_for_comments_only_leaves_the_head_its_round_for_findings() {
+  local answered="$PEOPLE | .comments = [told(8), comment(9; engine(\"Done, see https://github.com/o/r/pull/7#issuecomment-8.\"))]"
+  reported
+  checked "$PEOPLE | .checks = [] | .comments = [told(8)]" running "" ""; eventually started 2
+  finish 1; dispatch once
+  checked "$answered | .threads = [found(\"DEFECT\")]" running "" ""; eventually started 3
+  has "$T/d/dispatch.log" "ABC-1: fix round 2: unaddressed review findings: DEFECT at a.sh:5"
+  finish 1; dispatch once
+  # A new comment does not give the finding another round after its own.
+  checked "$answered | .threads = [found(\"DEFECT\"), asked(1)]" running "" ""; eventually started 4
+  finish 1; dispatch once
+  checked "$answered | .threads = [found(\"DEFECT\")]" in_review "$LEFT DEFECT at a.sh:5" ""
+  started 4 || fail "started another round for the same finding"
+}
+test_verdict_after_a_round_for_comments_only_starts_a_round() {
+  local answered="$PEOPLE | $DISPUTED | .comments += [told(8), comment(9; engine(\"Done, see https://github.com/o/r/pull/7#issuecomment-8.\"))]"
+  reported
+  checked "$PEOPLE | .comments = [told(8)]" running "" ""; eventually started 2
+  finish 1; dispatch once
+  checked "$answered" running "" ""; eventually started 3
+  finish 1; dispatch once
+  parked_because "the review verdict is BLOCK after a fix round at this head"
+}
+test_new_comment_of_a_person_starts_the_caps_again() {
+  local head="${SHA%7}8" ask="$PEOPLE | .comments = [told(8)]" cap="all 5 reviews are used (REVIEW_CAP), and the last one found a DEFECT"
+  config CI_CAP=1
+  reported
+  used_reviews; echo "$SHA" > "$T/d/push-guard/ABC-1/pushes"
+  touch "$STUB/reviews-down"
+  checked "$ask" in_review "could not reset the reviews of PR #7; see dispatch.log" ""
+  rm "${STUB:?}/reviews-down"
+  checked "$ask" running "" ""; eventually started 2
+  has <(dispatch status) "reviews=0 defects= "
+  commit one; session_git push -q origin HEAD || fail "refused a push for the comment"
+  # The same comment does not do so at the next head, because that would never end.
+  config CI_CAP=9; used_reviews
+  finish 1 0 "DISPATCH_RESULT: ready 7 $head"
+  ask="$ask | .headRefOid = \"$head\" | .oid = \"$head\""; pr "$ask"; dispatch once
+  eq "$(state 1 status) $(state 1 why)" "parked no fix round is left because $cap: pull request"
+}
+test_comment_of_a_person_with_a_conflict_gets_one_round() {
+  local ask="$PEOPLE | $CONFLICT | .threads = [asked(1)]"
+  reported; used_reviews
+  checked "$ask" running "" ""; eventually started 2
+  has "$T/d/dispatch.log" "ABC-1: conflict round 1: PR #7 has merge conflicts"
+  has "$STUB/calls/ABC-1/stdin" "- comment of a person (a.sh:5): https://r/c1"
+  finish 1; dispatch once
+  checked "$ask" in_review "PR #7 still has merge conflicts after a conflict round at this head" ""
+  checked "$ask | .comments = [told(8)]" running "" ""; eventually started 3
+  has "$T/d/dispatch.log" "ABC-1: fix round 1: unanswered comments of a person: pull request"
+}
+test_comment_of_a_person_comes_before_a_failed_ready_check() {
+  local ask="$PEOPLE | .comments = [told(8)]" reason="unanswered comments of a person: pull request" n=0
+  workflow; config LOCAL_REVIEW=review.yml
+  reported; dispatch hold 1
+  first() { # <jq filter>
+    checked "$ask | $1" waiting "fix round $((n += 1)): $reason" ""
+    sed -e 's/^status=.*/status=in_review/' -e '/^heard=/d' "$T/d/state/ABC-1.state" > "$T/state"; cp "$T/state" "$T/d/state/ABC-1.state"
+  }
+  first '.checks = []'
+  first '.checks[0].conclusion = "FAILURE"'
+  echo '{"head":"other","defects":0}' > "$T/d/state/ABC-1.reviews"
+  first .
+}
+test_refused_ready_with_a_comment_of_a_person_gets_one_round() {
+  queue 1; dispatch once; eventually started 1
+  pr "$PEOPLE | $DISPUTED | .threads += [asked(1)]"
+  finish 1; dispatch once; eventually started 2
+  has "$T/d/dispatch.log" "ABC-1: fix round 1: unanswered comments of a person: a.sh:5"
+  has "$STUB/calls/ABC-1/stdin" "- verdict BLOCK at 0123456"
+  has "$STUB/calls/ABC-1/stdin" "- comment of a person (a.sh:5): https://r/c1"
+  finish 1; dispatch once
+  parked_because "the review verdict is BLOCK after a fix round at this head"
+}
 test_merge_conflict_starts_a_conflict_round() {
   local prompt="$STUB/calls/ABC-1/stdin" head="${SHA%7}8" session
   reported
@@ -4192,7 +4363,7 @@ test_unreadable_findings_do_not_pass() {
   reported
   checked "$FINDINGS | .comments = [counts(1)]" in_review "$lost" ""
   checked "$FINDINGS | .isDraft = false | .comments = [counts(1)]" in_review "$lost" ""
-  checked "$FINDINGS | .comment_total = 101" in_review "more than 100 comments, which the engine cannot read" ""
+  checked "$FINDINGS | .comment_total = 101" in_review "more than 100 comments or reviews, which the engine cannot read" ""
   # A NIT that it can read does not make up for a defect that it cannot.
   checked "$FINDINGS | .comments = [counts(1), outside]" in_review "$lost" ""
   checked "$FINDINGS | .comments = [counts(1)] | .threads = [found(\"DEFECT\") | .isResolved = true]" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
