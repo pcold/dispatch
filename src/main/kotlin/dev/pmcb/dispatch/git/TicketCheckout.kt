@@ -14,7 +14,7 @@ internal data class TicketCheckout(
 )
 
 internal sealed interface Worktree {
-    data class Missing(val lostHead: String?) : Worktree
+    data class Missing(val lastHead: String?) : Worktree
 
     data object Foreign : Worktree
 

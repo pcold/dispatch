@@ -91,6 +91,39 @@ class PrepareWorktreeSpec : FunSpec({
         }
     }
 
+    listOf("moves" to "main", "deletes" to null).forEach { (change, target) ->
+        test("a pushed commit of a deleted worktree is kept if origin $change the branch") {
+            gitSandbox {
+                prepare()
+                inWorktree("checkout", "-q", "--detach")
+                val head = commit("a", "1")
+                push()
+                folder.deleteRecursively()
+                repository.git("config", "fetch.prune", "true")
+                if (target == null) origin.git("branch", "-D", BRANCH) else origin.git("branch", "-f", BRANCH, target)
+
+                prepare() shouldBe Stuck(StuckReason.NO_WORKTREE, "only the deleted worktree has commit $head")
+
+                repository.git("worktree", "list", "--porcelain") shouldContain head
+            }
+        }
+    }
+
+    test("a worktree that appears during the fetch is not removed") {
+        gitSandbox {
+            beforeCommand = { words ->
+                if ("fetch" in words) {
+                    repository.git("worktree", "add", "-q", "-b", "mine", "$folder", "origin/main")
+                    write("build.log", "mine")
+                }
+            }
+
+            prepare().shouldBeInstanceOf<Stuck>().reason shouldBe StuckReason.NO_WORKTREE
+
+            folder.resolve("build.log").readText() shouldBe "mine"
+        }
+    }
+
     test("a local branch without a worktree is continued") {
         gitSandbox {
             prepare()

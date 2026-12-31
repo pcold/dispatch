@@ -101,7 +101,7 @@ class WorktreeReaderSpec : FunSpec({
             val head = commit("a", "1")
             folder.deleteRecursively()
 
-            read() shouldBe TicketCheckout(folder, Worktree.Missing(null), BRANCH, head, null, 1)
+            read() shouldBe TicketCheckout(folder, Worktree.Missing(head), BRANCH, head, null, 1)
         }
     }
 
@@ -118,7 +118,7 @@ class WorktreeReaderSpec : FunSpec({
         }
     }
 
-    test("a commit that only a deleted worktree has is lost and unpushed") {
+    test("a commit that only a deleted worktree has is unpushed") {
         gitSandbox {
             prepare()
             inWorktree("checkout", "-q", "--detach")
@@ -216,7 +216,7 @@ class WorktreeReaderSpec : FunSpec({
 
             read().worktree.shouldBeInstanceOf<Worktree.Created>().branch shouldBe BRANCH
             folder.deleteRecursively()
-            read().worktree shouldBe Worktree.Missing(null)
+            read().worktree.shouldBeInstanceOf<Worktree.Missing>()
         }
     }
 

@@ -36,7 +36,7 @@ internal class WorktreeReader(private val runner: ProcessRunner, private val set
         val isOwn = registration != null && branch in local && isWorktreeOfRepository(folder)
         val worktree =
             when {
-                !folder.exists(NOFOLLOW_LINKS) -> Worktree.Missing(registration?.head?.takeUnless(::isOnAnyRef))
+                !folder.exists(NOFOLLOW_LINKS) -> Worktree.Missing(registration?.head)
                 isOwn -> inspect(folder, registration)
                 else -> Worktree.Foreign
             }
@@ -68,9 +68,6 @@ internal class WorktreeReader(private val runner: ProcessRunner, private val set
 
     private fun countUnpushed(branchHead: String, worktreeHead: String): Int =
         repository.read("rev-list", "--count", branchHead, worktreeHead, "--not", "--remotes").trim().toInt()
-
-    private fun isOnAnyRef(head: String): Boolean =
-        repository.read("rev-list", "--count", head, "--not", "--branches", "--remotes", "--tags").trim() == "0"
 
     private fun registeredWorktrees(): Map<Path, Registration> =
         repository.read("worktree", "list", "--porcelain", "-z").split("\u0000\u0000").drop(1)

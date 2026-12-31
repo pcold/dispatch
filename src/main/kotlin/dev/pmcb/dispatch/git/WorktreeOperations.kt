@@ -3,6 +3,7 @@ package dev.pmcb.dispatch.git
 import dev.pmcb.dispatch.Setting
 import dev.pmcb.dispatch.Settings
 import dev.pmcb.dispatch.process.ProcessRunner
+import kotlin.io.path.exists
 
 internal class WorktreeOperations(private val runner: ProcessRunner, private val settings: Settings) {
     private val repository = Git(runner, settings[Setting.REPO_DIR])
@@ -23,16 +24,18 @@ internal class WorktreeOperations(private val runner: ProcessRunner, private val
             is Worktree.Damaged -> Stuck(StuckReason.NO_WORKTREE, worktree.message)
             is Worktree.Created -> trackOwnBranch(Ready(branch, checkout.folder))
             is Worktree.Missing ->
-                worktree.lostHead?.let { Stuck(StuckReason.NO_WORKTREE, "only the deleted worktree has commit $it") }
-                    ?: create(checkout, Ready(branch, checkout.folder))
+                ifGitFails(::TemporaryFailure) { create(checkout, worktree.lastHead, Ready(branch, checkout.folder)) }
         }
     }
 
-    private fun create(checkout: TicketCheckout, ready: Ready): PrepareResult {
+    private fun create(checkout: TicketCheckout, lastHead: String?, ready: Ready): PrepareResult {
         val folder = "${ready.folder}"
         val fetched = repository.attempt("fetch", "-q", "origin")
         if (!fetched.succeeded) return TemporaryFailure(fetched.errors.trim())
-        repository.attempt("worktree", "remove", folder)
+        if (lastHead != null && !isOnAnyRef(lastHead)) {
+            return Stuck(StuckReason.NO_WORKTREE, "only the deleted worktree has commit $lastHead")
+        }
+        if (!ready.folder.exists()) repository.attempt("worktree", "remove", folder)
         val start = "refs/remotes/${if (checkout.originHead == null) base else "origin/${ready.branch}"}"
         val added =
             if (checkout.localHead == null) {
@@ -42,6 +45,9 @@ internal class WorktreeOperations(private val runner: ProcessRunner, private val
             }
         return if (added.succeeded) trackOwnBranch(ready) else Stuck(StuckReason.NO_WORKTREE, added.errors.trim())
     }
+
+    private fun isOnAnyRef(commit: String): Boolean =
+        repository.read("rev-list", "--count", commit, "--not", "--branches", "--remotes", "--tags").trim() == "0"
 
     private fun trackOwnBranch(ready: Ready): PrepareResult =
         ifGitFails(::TemporaryFailure) {
@@ -68,7 +74,7 @@ internal class WorktreeOperations(private val runner: ProcessRunner, private val
 
     private fun mergeInto(ready: Ready): MergeResult {
         val git = Git(runner, ready.folder)
-        val ours = git.read("rev-parse", "--verify", "HEAD").trim()
+        val ours = git.read("rev-parse", "--verify", "refs/heads/${ready.branch}").trim()
         val theirs = git.read("rev-parse", "--verify", "refs/remotes/$base").trim()
         val counts = git.read("rev-list", "--left-right", "--count", "$ours...$theirs").trim()
         if (counts.endsWith("\t0")) return ready
@@ -81,8 +87,11 @@ internal class WorktreeOperations(private val runner: ProcessRunner, private val
         return moveTo(commit, ready)
     }
 
-    private fun moveTo(commit: String, ready: Ready): Ready {
-        Git(runner, ready.folder).read("merge", "-q", "--ff-only", "--no-autostash", "--no-overwrite-ignore", commit)
+    private fun moveTo(commit: String, ready: Ready): MergeResult {
+        val git = Git(runner, ready.folder)
+        val isOnBranch = git.attempt("symbolic-ref", "-q", "HEAD").output.trim() == "refs/heads/${ready.branch}"
+        if (!isOnBranch) return TicketWaits("${ready.folder} is not on ${ready.branch}")
+        git.read("merge", "-q", "--ff-only", "--no-autostash", "--no-overwrite-ignore", commit)
         return ready
     }
 }

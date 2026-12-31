@@ -196,6 +196,25 @@ class MergeBaseSpec : FunSpec({
         }
     }
 
+    listOf("fetch", "commit-tree").forEach { command ->
+        listOf(listOf("--detach"), listOf("-b", "other")).forEach { options ->
+            test("a merge waits if the worktree leaves the branch before $command: $options") {
+                gitSandbox {
+                    prepare()
+                    val work = commit("a", "1")
+                    commitToMain("shared", "new\n")
+                    beforeCommand = { words ->
+                        if (command in words) inWorktree("checkout", "-q", *options.toTypedArray())
+                    }
+
+                    merge().shouldBeInstanceOf<TicketWaits>().message shouldContain BRANCH
+
+                    inWorktree("rev-parse", "HEAD", BRANCH) shouldBe "$work\n$work"
+                }
+            }
+        }
+    }
+
     test("a merge waits without a worktree") {
         gitSandbox {
             prepare()
