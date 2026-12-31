@@ -735,7 +735,8 @@ resumes a session, so it does not try a failed move again then. Without the key,
 ## Files in `DISPATCH_HOME`
 
 - `state/ABC-12.state` has one `key=value` line each for status, reason, attempt, resumes, pid, log, budget, progress,
-  commit, worktree, branch, session, began, exit_code, result, round, conflict, inputs, checked, unparked and marked.
+  commit, worktree, branch, session, began, exit_code, result, round, conflict, inputs, checked, unparked, marked
+  and edge_cases, which says that the prompt of the last session asked for the [edge-case table](#edge-cases).
   `state/ABC-12.exit` is an exit code that the loop has not collected yet. `state/ABC-12.held` marks a held ticket.
   `state/ABC-12.round` has the tasks of a fix round or conflict round that has not ended. `state/ABC-12.reviews` has the
   [local reviews](#local-review).
