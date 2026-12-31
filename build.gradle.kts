@@ -30,7 +30,7 @@ tasks.startScripts {
 
 tasks.test {
     environment("LC_ALL", "C.UTF-8")
-    inputs.files(tasks.installDist, "tests/run.sh")
+    inputs.files(tasks.installDist, "tests/run.sh", ".dispatch/config.sh", "example/config.sh", "example/machine.sh")
     systemProperty("launcher", tasks.installDist.get().destinationDir.resolve("bin/dispatch").path)
 }
 

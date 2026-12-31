@@ -12,10 +12,12 @@ private val folders = listOf("tickets", "state", "logs", "events", "rules")
 
 private class Refusal(message: String, cause: Throwable? = null) : Exception(message, cause)
 
+internal val commands = setOf("install", "run", "once", "status", "cleanup", "hold", "release")
+
 internal fun refuse(message: String): Nothing = throw Refusal(message)
 
 class Cli(runner: ProcessRunner, clock: Clock, environment: Map<String, String>, private val errors: PrintStream) {
-    private val loader = ConfigLoader(runner, clock, environment.filterKeys { it == "HOME" }, errors)
+    private val loader = ConfigLoader(runner, clock, environment, errors)
 
     @Suppress("CaughtExceptionLogging") // -- this prints the message for the user, as die does in dispatch.sh
     fun run(arguments: List<String>): Int {
@@ -37,17 +39,19 @@ class Cli(runner: ProcessRunner, clock: Clock, environment: Map<String, String>,
     private fun execute(arguments: List<String>) {
         if (arguments.size < 2) refuse(USAGE)
         val (machineFile, command) = arguments
-        val config = loader.load(machineFile, command)
+        val settings = loader.load(machineFile, command)
         when (command) {
-            "install" -> install(config)
-            "run", "once", "status", "cleanup", "hold", "release" -> refuse("not ported yet: $command")
+            "install" -> install(settings)
+            in commands -> refuse("not ported yet: $command")
             else -> refuse(USAGE)
         }
     }
 
-    private fun install(config: Config) {
-        val queue = config.home.resolve("queue.txt")
-        val all = folders.map(config.home::resolve) + listOfNotNull(config.worktrees, config.slots)
+    private fun install(settings: Settings) {
+        val home = settings[Setting.DISPATCH_HOME]
+        val queue = home.resolve("queue.txt")
+        val outside = listOfNotNull(settings[Setting.WORKTREE_ROOT], settings[Setting.SLOT_DIR])
+        val all = folders.map(home::resolve) + outside
         orRefuse("could not create the state directories") { all.forEach { it.createDirectories() } }
         orRefuse("could not create $queue") { queue.toFile().appendText("") }
     }
