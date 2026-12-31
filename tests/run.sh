@@ -1280,18 +1280,20 @@ test_routine_questions_are_not_for_a_person() {
 }
 test_other_questions_are_for_a_person() {
   local n=0 question
-  config MAX_JOBS=5
-  queue 1 2 3 4 5
-  dispatch once; eventually started 5
+  config MAX_JOBS=7
+  queue 1 2 3 4 5 6 7
+  dispatch once; eventually started 7
   while read -r question; do n=$((n + 1)); finish "$n" 0 "DISPATCH_RESULT: parked awaiting-human: $question"; done << 'END'
 Which provider of payments should it use?
 The database is broken in production. Who can restore it?
 Should the threshold for a PR stay at 400 lines?
 Should the token be stored in the base config?
 Which fields are required in main?
+Should the PR use a different branching strategy?
+Should the PR keep the placeholder branch?
 END
   dispatch once
-  eq "$(for n in 1 2 3 4 5; do state "$n" status; done | sort | uniq -c | tr -s ' ')" " 5 parked"
+  eq "$(for n in 1 2 3 4 5 6 7; do state "$n" status; done | sort | uniq -c | tr -s ' ')" " 7 parked"
 }
 test_questions_name_the_configured_base() {
   git -C "$T/repo" push -q origin main:develop
