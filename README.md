@@ -901,6 +901,13 @@ without `LOCAL_REVIEW`.
 `dispatch.sh` is the engine. A Kotlin version with the same commands, messages and files replaces it step by step. Only
 `install` works so far. Every command fetches and reads the config again, so this version keeps no copy of it.
 
+It reads some configs differently than `dispatch.sh`:
+
+- It does not send [webhook](#webhook) events yet. It refuses a machine file that sets `DISPATCH_WEBHOOK_URL` or
+  `DISPATCH_WEBHOOK_SECRET`, and ignores these variables in the environment.
+- It refuses a number that does not fit in 64 bits.
+- A value without quotes can have only ASCII letters, and only ASCII spaces make a line blank, in every locale.
+
 `./gradlew installDist` writes `build/install/dispatch/bin/dispatch`, which runs Java in a UTF-8 locale.
 `./gradlew check` runs the tests, lint and the checks below. It needs `origin/main`, JDK 25, and JDK 21 for
 [its plugins](https://github.com/pcold/gradle-conventions).
