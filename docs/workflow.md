@@ -47,7 +47,7 @@ A merge of its pull request ends each of these.
 | --- | --- | --- | --- |
 | `parked` | `review-cap` | Nothing. | Always. The session says that it has used up a limit, for example one in your prompt. Read its last message in `logs/`, and comment how to go on. |
 | `parked` | `review-cap: a push was refused because of CI_CAP=<CI_CAP>` | Nothing. | Always. Find out why it needed so many pushes. Then comment to allow more, or raise `CI_CAP` first. |
-| `parked` | `review-cap: the local review still finds DEFECTs, see state/<ticket>.reviews: <findings>` | Nothing. | Always. Decide whether the findings are right, and comment how to settle them. |
+| `parked` | `review-cap: the local review still finds DEFECTs, see state/<ticket>.reviews: <findings>` | Nothing. | Always. Decide whether the findings are right, and comment how to settle them. Without a pull request, settle them on the branch, run `cleanup` and queue the ticket again. |
 | `parked` | `review-cap: the review verdict is BLOCK after a fix round at this head: <detail>` | Nothing. | Always. The round did not settle the findings, and the same head gets no other round. Comment how to settle them, with a push or a new review. |
 | `parked` | `review-cap: no fix round is left under <detail>` | Nothing. | Always. Look at the findings that are left. Then comment to allow more rounds, or raise the cap first. |
 | `parked` | `review-cap: PR #<pr> has merge conflicts, and no round is left under <detail>` | Nothing. | Always. Comment to allow another round, or merge the base branch into the branch yourself. |
@@ -225,6 +225,7 @@ Not implemented yet, by the ticket that will add it.
 - The table and the diagram of the full state machine differ.
 - The code sets a status that the table lacks, or a test makes the engine log an undeclared change.
 - A planned item names no ticket, or a planned change, such as `` `running -> ready_to_push` ``, is already in the table.
+- The section [Planned](#planned) is missing.
 - A line of that diagram has another form than these: `a -->|label| b`, `id["label"]` or `id{"label"}`. A box can end in
   `:::step`. Each line and each box needs its own line of text, and every end needs a box.
 

@@ -130,7 +130,7 @@ workflow_problems() { # <dispatch.sh> <workflow.md>; prints each difference betw
     file == 1 && $0 == "TRANSITIONS=\"" { on = 1; next }
     file == 1 && $0 == "\"" { on = 0 }
     file == 1 { if (on) { code[$1 " " $2]; code[$1]; code[$2] } next }
-    /^## / { section = substr($0, 4) }
+    /^## / { section = substr($0, 4); sections[section] }
     section == "Planned" && /^- / && !/^- SCA-[0-9]+: / { print "planned without a ticket: " $0 }
     section == "Planned" && /^ +- / {
       if (!/^ +- `[a-z_]+ -> [a-z_]+`: /) print "cannot read: " $0
@@ -156,6 +156,7 @@ workflow_problems() { # <dispatch.sh> <workflow.md>; prints each difference betw
       }
       for (id in used) if (!(id in node)) print "has no node: " id
       if (!found) print "found no TRANSITIONS"
+      if (!("Planned" in sections)) print "found no section Planned"
     }' "$1" "$2"
 }
 
@@ -208,6 +209,7 @@ END
   problem "not in the code: running waiting" '/^running waiting$/d' ''
   problem "not in the code: costs" '' '/^ *costs/s/:::step//'
   problem "planned, but in the diagram: running costs" '' 's/usage/planned SCA-1: usage/'
+  problem "found no section Planned" '' 's/^## Planned/& changes/'
   problem "planned without a ticket: - Parks" '' 's/SCA-1: //'
   problem "cannot read:   - running" '' 's/`running -> parked`/running to parked/'
   problem "not drawn: waiting" '' '/^ *waiting\[/d'
@@ -250,9 +252,11 @@ stop_reason_problems() { # <dispatch.sh> <workflow.md>; prints each reason that 
   local status
   declared_reasons "$1" | LC_ALL=C sort > "$T/declared"
   [ -s "$T/declared" ] || echo "found no STOP_REASONS"
-  # A row with an empty cell counts as missing.
+  # A row that is not complete stays as it is written, so it fails the comparison, also if it is one too many.
   awk -F ' *[|] *' '/^## / { on = ($0 == "## Why it stopped") }
-    on && /^[|] `/ && NF == 6 && $4 != "" && $5 != "" { gsub(/`/, "", $2); gsub(/^`|`$/, "", $3); print $2, $3 }' "$2" |
+    !on || !/^ *[|]/ || /^[|] (Status|---) [|]/ { next }
+    !/^[|] `/ || NF != 6 || $3 == "" || $4 == "" || $5 == "" { print "cannot read: " $0; next }
+    { gsub(/`/, "", $2); gsub(/^`|`$/, "", $3); print $2, $3 }' "$2" |
     LC_ALL=C sort > "$T/documented"
   LC_ALL=C comm -23 "$T/declared" "$T/documented" | sed 's/^/not in the doc: /'
   LC_ALL=C comm -13 "$T/declared" "$T/documented" | sed 's/^/not in the code: /'
@@ -290,6 +294,9 @@ test_stop_reason_check_finds_differences() {
   problem "not in the doc: parked size-limit" "$doc" '| `parked` | `size-limit` |' ''
   problem "not in the doc: parked size-limit" "$doc" '| `parked` | `size-limit` |' '| `parked` | `size-limit` | Nothing. | |'
   problem "not in the code: stuck no luck" "$doc" '| `parked` | `size-limit` |' '&@| `stuck` | `no luck` | Nothing. | Always. |'
+  problem "not in the code: cannot read: " "$doc" '| `parked` | `size-limit` |' '&@| `stuck` | `no luck` | Nothing. | |'
+  problem "not in the code: cannot read: " "$doc" '| `parked` | `size-limit` |' '&@| `parked` | `size-limit` | | Always. |'
+  problem "not in the code: parked size-limit" "$doc" '| `parked` | `size-limit` |' '&@&'
   problem "not in the code: parked size-limit" "$engine" 'size-limit parked size-limit' ''
   problem "has no row: no-luck" "$engine" 'mark_stuck "$t" no-worktree' '&@  mark_stuck "$t" no-luck'
   problem 'has no row: "no' "$engine" 'mark_stuck "$t" no-worktree' '&@  mark_stuck "$t" "no luck"'
