@@ -1649,6 +1649,7 @@ find_clone() { # <run|once>; sets CLONE and COMMIT, which stay empty if the engi
 }
 update_step() { # <command...>; sets output to what it prints. A child that outlives the command cannot block this, as in $()
   local code file="$DISPATCH_HOME/engine-update.log"
+  [ -z "$stop" ] || return 1 # somebody stops the loop, so no other step may keep it running
   ("$@") < /dev/null > "$file" 2>&1
   code="$?"
   output="$(tr '\n' ' ' < "$file")"
@@ -1656,10 +1657,10 @@ update_step() { # <command...>; sets output to what it prints. A child that outl
   return "$code"
 }
 update_engine() { # restarts the loop with the newest commit of the engine, if that passes its check; only between two passes
-  local new output why=""
+  local new output="" why=""
   [ -n "$CLONE" ] || return 0
   if ! update_step with_limit 60 git -C "$CLONE" fetch -q origin; then
-    [ -n "$FETCH_FAILED" ] || log "could not look for an update of the engine: $output"
+    [ -n "$FETCH_FAILED$stop" ] || log "could not look for an update of the engine: $output"
     FETCH_FAILED=1
     return
   fi
@@ -1677,9 +1678,11 @@ update_engine() { # restarts the loop with the newest commit of the engine, if t
   elif ! update_step is_updatable "$CLONE" "$new"; then
     why="could not fast-forward $CLONE: $output"
   fi
-  [ -n "$why" ] || log "updating the engine from $COMMIT to $new"
-  # A signal came meanwhile. It can have ended the check, and the next version would not know it.
-  [ -z "$stop" ] || return 0
+  if [ -z "$why" ]; then
+    log "updating the engine from $COMMIT to $new"
+    trap - TERM INT # the next version would not know a signal that this one handles, so from here it ends the process
+  fi
+  [ -z "$stop" ] || return 0 # the signal can also be why a step failed
   if [ -z "$why" ]; then
     export DISPATCH_RESTARTED=1
     start_version "$new" run

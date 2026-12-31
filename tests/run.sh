@@ -480,6 +480,30 @@ test_stalled_origin_of_the_engine_does_not_stop_the_loop() {
   git -C "$T/engine" remote set-url origin "$T/engine.git"; engine_version 2 ''
   eventually logged "start of version 2, pid $loop"
 }
+test_stopped_loop_does_not_start_the_check_of_an_update() {
+  local loop loops case old
+  engine_clone; old="$(head_of "$T/engine")"
+  engine_version 2 's/^preflight() {/preflight() { touch "$STUB\/checked";/'
+  # The signal comes during a launch, and then during the fetch of the engine.
+  printf '#!/bin/sh\nkill "$(cat "%s/d/dispatch.pid")"\n' "$T" > "$T/repo/.git/hooks/post-checkout"
+  printf '#!/bin/sh\nkill "$(cat "%s/d/dispatch.pid")"\nexec git-upload-pack "$@"\n' "$T" > "$T/upload-pack"
+  chmod +x "$T/repo/.git/hooks/post-checkout" "$T/upload-pack"
+  queue 1
+  for case in pass fetch; do
+    [ "$case" = pass ] || git -C "$T/engine" config remote.origin.uploadpack "$T/upload-pack"
+    start_loop "$T/engine"; wait "$loop" || fail "$case: the loop failed"
+    trap - EXIT; loops=""
+    eventually started 1
+    has "$T/d/dispatch.log" "run: stop, pid $loop"
+    [ ! -e "$STUB/checked" ] || fail "$case: started the check"
+    eq "$case: $(head_of "$T/engine")" "$case: $old"
+    ! logged "could not look" || fail "$case: logged a failed fetch"
+  done
+  # Without a signal, the same version replaces the loop.
+  git -C "$T/engine" config --unset remote.origin.uploadpack
+  start_loop "$T/engine"; eventually logged "start of version 2, pid $loop"
+  [ -e "$STUB/checked" ] || fail "did not run the check"
+}
 test_engine_with_changes_or_another_branch_is_left_alone() {
   local loop loops case old
   engine_clone; old="$(head_of "$T/engine")"
