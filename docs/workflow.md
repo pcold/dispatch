@@ -9,7 +9,7 @@ flowchart TD
   classDef planned stroke-dasharray: 5 5
   classDef step stroke-width: 3px
 
-  linear["Linear ticket is ready<br/>planned SCA-295"]:::planned
+  linear["Linear issue is ready<br/>state, label and Owner line match the config"]:::step
   queued["queued<br/>waits for a free slot, its blockers and the end of a hold"]
   footprint{"Footprint and streams<br/>does it stack on or overlap work that is not merged?"}:::step
   running["running<br/>claude -p session: work, local gate, push, pull request"]
@@ -72,7 +72,7 @@ flowchart TD
   parked -->|cleanup| removed
   done -->|cleanup| removed
 
-  linear -.->|planned SCA-295: auto-pull| queued
+  linear -->|auto-pull, unless it is queued, has a status or has an open pull request| queued
   done -->|check the pull request at its head| in_review
   done -->|merged under an older engine| merged
   in_review -->|ready check with the findings gate passed, not a draft| ready_to_merge
@@ -103,6 +103,9 @@ flowchart TD
   costs -.->|planned SCA-307: CI and runner spend over the threshold| parked
 ```
 
+- **Auto-pull.** If the project sets `PULL_LABEL`, each pass queues the issues of the Linear team that are ready.
+  [Pull ready issues from Linear](../README.md#pull-ready-issues-from-linear) says which ones. An issue in Linear only
+  moves forward. The engine moves it to In Progress at the first launch, and never back.
 - **Watchdog.** It stops a session that has run for `JOB_BUDGET` seconds, whose output has not grown for
   `STALL_TIMEOUT` seconds, or whose branch has had no new commit for `PROGRESS_TIMEOUT` seconds. If the session has
   not reported a result, the ticket then resumes, up to `MAX_RESUMES` times, and after that it is `stuck`.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dispatch.sh <config> run|once|status|cleanup|hold|release <ticket>
+# dispatch.sh <machine file> install|run|once|status|cleanup|hold|release <ticket>
 # Runs queued tickets as headless Claude sessions, one git worktree each. See README.md.
 # Must work under macOS bash 3.2 and with BSD tools.
 set -u
@@ -11,49 +11,115 @@ ENGINE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 die() { echo "dispatch: $*" >&2; exit 1; }
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$DISPATCH_HOME/dispatch.log"; }
 
-load_config() { # <file>
-  local key linear_key="${LINEAR_API_KEY:-}"
-  # Clear the keys first so that only the config file can set them.
-  unset LINEAR_TEAM GH_REPO REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE GATES \
-    BASE_BRANCH BRANCH_PREFIX MAX_JOBS MODEL MODE PERMISSION_MODE BUILD_LOCK LOOP_SLEEP \
-    STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT MAX_TURNS MAX_RESUMES NOTIFY_CMD LINEAR_API_KEY \
-    REVIEW_CHECKS FINDINGS_GATE FINDING_LABELS DEFER_NITS LOCAL_REVIEW RULE_AFTER_DEFECTS RULE_AFTER_NITS \
-    SLOT_DIR MACHINE_MAX_JOBS REVIEW_CAP CI_CAP REVIEW_CONTRACT HIGH_RISK_PATHS AUTO_COMPACT_WINDOW
-  [ -f "$1" ] || die "config file not found: $1"
-  CONFIG_DIR="$(cd "$(dirname "$1")" && pwd)"
-  # shellcheck source=/dev/null
-  . "$CONFIG_DIR/$(basename "$1")" || die "could not load config: $1"
+# A project sets these in .dispatch/config.sh on its default branch, and the machine file sets the others. No key is in
+# both lists, so a machine file cannot override what a project sets.
+PROJECT_KEYS="LINEAR_TEAM GH_REPO PROMPT_FILE GATES LOCAL_REVIEW BASE_BRANCH BRANCH_PREFIX MAX_JOBS MODEL MODE
+  PERMISSION_MODE BUILD_LOCK LOOP_SLEEP STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT MAX_TURNS MAX_RESUMES NOTIFY_CMD
+  REVIEW_CHECKS FINDINGS_GATE FINDING_LABELS DEFER_NITS RULE_AFTER_DEFECTS RULE_AFTER_NITS SLOT_DIR MACHINE_MAX_JOBS
+  REVIEW_CAP CI_CAP REVIEW_CONTRACT HIGH_RISK_PATHS AUTO_COMPACT_WINDOW PULL_LABEL PULL_STATE PULL_OWNER TICKET_TEMPLATE"
+MACHINE_KEYS="REPO_DIR DISPATCH_HOME WORKTREE_ROOT DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET"
+
+# Both files are data. The engine never runs them, so all that a line can do is set one key of its file.
+parse_value() { # <text after "KEY=">; sets value, and fails if the text does not have one of the forms in the README
+  local rest="$1" part
+  value=""
+  case "$rest" in
+    \'*\')
+      value="${rest#?}" value="${value%?}"
+      [[ "$value" != *\'* ]]
+      return
+      ;;
+    \"*\") rest="${rest#?}" rest="${rest%?}" ;;
+    *[!A-Za-z0-9_./:@%+,-]*) return 1 ;;
+    *) value="$rest"; return ;;
+  esac
+  while [ -n "$rest" ]; do
+    case "$rest" in
+      '\n'*) value="$value"$'\n' rest="${rest#??}" ;;
+      \\[\\\"\$\`]*) value="$value${rest:1:1}" rest="${rest#??}" ;;
+      \$*)
+        part="${rest#?}" part="${part%%[!A-Za-z0-9_]*}"
+        case "$part" in HOME | REPO_DIR | DISPATCH_HOME) ;; *) return 1 ;; esac
+        [ -n "${!part:-}" ] || return 1
+        value="$value${!part}" rest="${rest#?"$part"}"
+        ;;
+      [\\\"\`]*) return 1 ;;
+      *) part="${rest%%[\\\"\$\`]*}" value="$value$part" rest="${rest#"$part"}" ;;
+    esac
+  done
+}
+load_keys() { # <file name for messages> <its text> <keys that it can set>
+  local line key value n=0
+  while IFS= read -r line; do
+    n=$((n + 1))
+    [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+    key="${line%%=*}"
+    case "$key" in "$line" | '' | *[!A-Z_]*) die "config: $1 line $n is not KEY=value" ;; esac
+    case " ${3//[[:space:]]/ } " in *" $key "*) ;; *) die "config: $1 line $n cannot set $key" ;; esac
+    # The message does not have the value, because that can be secret.
+    parse_value "${line#*=}" || die "config: $1 line $n: cannot read the value of $key. See \"File format\" in the README"
+    printf -v "$key" '%s' "$value"
+  done < <(printf '%s\n' "$2")
+}
+load_config() { # <machine file> <command>
+  local key file=.dispatch/config.sh
+  # Clear the keys first so that only the two files can set them.
+  # shellcheck disable=SC2086
+  unset $PROJECT_KEYS REPO_DIR DISPATCH_HOME WORKTREE_ROOT
+  # Only the engine uses these. Its sessions and the other commands that it starts, such as a git hook, must not inherit
+  # them, and no message may contain them. The machine file can set the last two.
+  : "${LINEAR_API_KEY:=}" "${DISPATCH_WEBHOOK_URL:=}" "${DISPATCH_WEBHOOK_SECRET:=}"
+  export -n LINEAR_API_KEY DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET
+  if [ ! -f "$1" ] || [ ! -r "$1" ]; then die "cannot read the machine file: $1"; fi
+  load_keys "$1" "$(cat "$1")" "$MACHINE_KEYS"
+  for key in REPO_DIR DISPATCH_HOME WORKTREE_ROOT; do
+    [ -n "${!key:-}" ] || die "config: $key is required in $1"
+    [[ "${!key}" = /* ]] || die "config: $key must be an absolute path"
+  done
+  git -C "$REPO_DIR" rev-parse --git-dir > /dev/null 2>&1 || die "config: REPO_DIR is not a git repository"
+  LOADED_CONFIG="$DISPATCH_HOME/loaded-config.sh" CONFIG_TEXT=""
+  case "$2" in
+    install | run | once)
+      if ! { git -C "$REPO_DIR" fetch -q origin && git -C "$REPO_DIR" remote set-head origin --auto > /dev/null; }; then
+        echo "dispatch: could not update $REPO_DIR, so this uses $file as of its last fetch" >&2
+        [ ! -d "$DISPATCH_HOME" ] || log "$2: could not update $REPO_DIR, so this uses $file as of its last fetch"
+      fi
+      ;;
+    # The loop goes on with the config of its start, so a later one must not change or break these commands.
+    *) [ ! -f "$LOADED_CONFIG" ] || { CONFIG_TEXT="$(cat "$LOADED_CONFIG")" file="$LOADED_CONFIG"; } ;;
+  esac
+  [ -n "$CONFIG_TEXT" ] || CONFIG_TEXT="$(git -C "$REPO_DIR" cat-file blob "refs/remotes/origin/HEAD:$file" 2> /dev/null)" ||
+    die "config: no $file on the default branch of origin in $REPO_DIR. If it is there now, run install"
+  load_keys "$file" "$CONFIG_TEXT" "$PROJECT_KEYS"
   # Without this, bash 3.2 expands the braces of a quoted "$(jq '{q: "f {a, b}"}')", and passes on several broken arguments.
   set +B
-  [ -z "${LINEAR_API_KEY+x}" ] || die "config: LINEAR_API_KEY must come from the environment"
-  # Only the engine uses this key. Its sessions and the other commands that it starts must not inherit it.
-  LINEAR_API_KEY="$linear_key"
-  export -n LINEAR_API_KEY
-  # The same goes for these two, which can come from the config or the environment. No message may contain them.
-  : "${DISPATCH_WEBHOOK_URL:=}" "${DISPATCH_WEBHOOK_SECRET:=}"
-  export -n DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET
 
-  for key in LINEAR_TEAM GH_REPO REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE GATES; do
+  for key in LINEAR_TEAM GH_REPO PROMPT_FILE GATES; do
     [ -n "${!key:-}" ] || die "config: $key is required"
   done
+  # An unset key once meant that nobody saw that a project had no local review.
+  [ -n "${LOCAL_REVIEW+x}" ] || die 'config: LOCAL_REVIEW is required. Set it to "" to turn the local review off'
   : "${BASE_BRANCH:=main}" "${BRANCH_PREFIX:=dispatch}" "${MAX_JOBS:=1}" "${MODEL:=opus}"
   : "${PERMISSION_MODE:=bypassPermissions}" "${BUILD_LOCK:=}" "${LOOP_SLEEP:=30}"
   : "${STALL_TIMEOUT:=1800}" "${MAX_RESUMES:=2}" "${NOTIFY_CMD:=}"
   : "${JOB_BUDGET:=3600}" "${PROGRESS_TIMEOUT:=2400}" "${MAX_TURNS:=}"
   : "${SLOT_DIR:=}"
-  : "${REVIEW_CHECKS:=}" "${FINDINGS_GATE:=}" "${DEFER_NITS:=}" "${LOCAL_REVIEW:=}" "${FINDING_LABELS:=DEFECT
+  : "${REVIEW_CHECKS:=}" "${FINDINGS_GATE:=}" "${DEFER_NITS:=}" "${FINDING_LABELS:=DEFECT
 NEEDS JUSTIFICATION}"
   : "${REVIEW_CAP:=3}" "${CI_CAP:=10}" "${REVIEW_CONTRACT:=.github/review-contract.md}"
   # The default of the shared review in pcold/actions. Without a colon, because an empty value means that no diff is high-risk.
   : "${HIGH_RISK_PATHS=**/migration/** **/migrations/** **/auth/** **/authentication/** **/authorization/** **/crypto/** \
 **/security/** **/*.tf .github/actions/** .github/workflows/**}"
   : "${RULE_AFTER_DEFECTS:=2}" "${RULE_AFTER_NITS:=3}"
+  : "${PULL_LABEL:=}" "${PULL_STATE:=Todo}" "${PULL_OWNER:=}" "${TICKET_TEMPLATE:=@@TITLE@@
+
+@@DESCRIPTION@@}"
   : "${MODE=/poteto-mode}" # without a colon, because an empty value turns it off
   : "${AUTO_COMPACT_WINDOW=200000}" # the same, but an empty value is an error
   [[ "$AUTO_COMPACT_WINDOW" =~ ^([1-9][0-9]{5}|1000000)$ ]] ||
     die "config: AUTO_COMPACT_WINDOW must be a number of tokens from 100000 to 1000000"
   [[ "$MODE" =~ ^(/[^[:space:]]+)?$ ]] || die "config: MODE must be one slash command without arguments, or empty"
-  for key in REPO_DIR DISPATCH_HOME WORKTREE_ROOT PROMPT_FILE BUILD_LOCK NOTIFY_CMD FINDINGS_GATE SLOT_DIR; do
+  for key in PROMPT_FILE BUILD_LOCK NOTIFY_CMD FINDINGS_GATE SLOT_DIR; do
     case "${!key}" in /* | '') ;; *) die "config: $key must be an absolute path" ;; esac
   done
   for key in MAX_JOBS LOOP_SLEEP STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT REVIEW_CAP CI_CAP ${MAX_TURNS:+MAX_TURNS} \
@@ -67,9 +133,11 @@ NEEDS JUSTIFICATION}"
   [[ "$LINEAR_TEAM" =~ ^[A-Z][A-Z0-9]*$ ]] || die "config: LINEAR_TEAM must be an uppercase team key"
   [[ "$DEFER_NITS" =~ ^1?$ ]] || die "config: DEFER_NITS must be 1 or empty"
   [[ "$LOCAL_REVIEW" != /* ]] || die "config: LOCAL_REVIEW must be the path of a workflow in the repository"
+  [[ "$TICKET_TEMPLATE" = *@@TITLE@@* && "$TICKET_TEMPLATE" = *@@DESCRIPTION@@* ]] ||
+    die "config: TICKET_TEMPLATE must contain @@TITLE@@ and @@DESCRIPTION@@"
   [ -z "$FINDINGS_GATE" ] || [ -x "$FINDINGS_GATE" ] || die "config: FINDINGS_GATE is not executable"
-  [ -r "$PROMPT_FILE" ] || die "config: cannot read PROMPT_FILE $PROMPT_FILE"
-  git -C "$REPO_DIR" rev-parse --git-dir > /dev/null 2>&1 || die "config: REPO_DIR is not a git repository"
+  # A prompt in DISPATCH_HOME can only be written after install.
+  [ "$2" = install ] || [ -r "$PROMPT_FILE" ] || die "config: cannot read PROMPT_FILE $PROMPT_FILE"
 
   QUEUE="$DISPATCH_HOME/queue.txt"
   TICKETS="$DISPATCH_HOME/tickets"
@@ -269,6 +337,9 @@ norm_ticket() { # "ABC-12", "abc-12" or "12" -> ABC-12; prints nothing if invali
   if [[ "$t" =~ ^[1-9][0-9]*$ ]]; then echo "$LINEAR_TEAM-$t"; fi
 }
 queue_lines() { [ ! -f "$QUEUE" ] || LC_ALL=C awk '!/^[[:space:]]*(#|$)/' "$QUEUE"; }
+queued_tickets() { # prints them on one line
+  queue_lines | while IFS= read -r line; do norm_ticket "$line"; done | tr '\n' ' '
+}
 drop_line() { # removes the first line equal to <line>
   LINE="$1" LC_ALL=C awk '!done && $0 == ENVIRON["LINE"] { done = 1; next } { print }' "$QUEUE" > "$QUEUE.tmp" &&
     mv -f "$QUEUE.tmp" "$QUEUE"
@@ -1179,6 +1250,86 @@ file_rules() {
   done
 }
 
+# ---------- ready issues in Linear ----------
+ready_issues() { # prints each issue that is ready as a line of JSON, the most urgent and then the oldest first; fails without all pages
+  local after=null answer why issues=""
+  while [ "$after" != '""' ]; do
+    # shellcheck disable=SC2016
+    answer="$(linear "$(jq -cn --arg team "$LINEAR_TEAM" --arg state "$PULL_STATE" --arg ready "$PULL_LABEL" --argjson after "$after" '{
+      variables: {team: $team, state: $state, label: $ready, after: $after},
+      query: "query($team: String!, $state: String!, $label: String!, $after: String) { issues(first: 100, after: $after, filter: {
+        team: {key: {eq: $team}}, state: {name: {eq: $state}}, labels: {some: {name: {eq: $label}}}}) {
+          nodes { identifier title description priority createdAt } pageInfo { hasNextPage endCursor } } }"}')")"
+    after="$(printf '%s' "$answer" | jq -c '.data.issues | select(.nodes) | .pageInfo |
+      if .hasNextPage then .endCursor // empty else "" end' 2>/dev/null)"
+    if [ -z "$after" ]; then
+      why="$(linear_error "$answer")"
+      log "could not ask Linear which issues are ready${why:+: $why}"
+      return 1
+    fi
+    issues="$issues$(printf '%s' "$answer" | jq -c '.data.issues.nodes[]')"$'\n'
+  done
+  # The priority 0 means that the issue has none.
+  printf '%s' "$issues" | jq -cs --arg owner "$PULL_OWNER" '
+    def name: until(test("\\([^()]*\\)") | not; gsub("\\([^()]*\\)"; "")) | gsub("^[\\s*_]+|[\\s*_]+$"; "") | ascii_downcase;
+    def owner: [split("\n")[] | capture("^[-+*_>#\\s]*owner[*_\\s]*:(?<name>.*)$"; "i").name][0] // "" | name;
+    map(select($owner == "" or (.description // "" | owner) == ($owner | name))) |
+    sort_by((if .priority == 0 then 5 else .priority end), .createdAt)[]'
+}
+write_ticket() { # <ticket> <issue>; writes its text for place_tickets, from TICKET_TEMPLATE and the issues that block it in Linear
+  local answer why
+  # shellcheck disable=SC2016
+  answer="$(linear "$(jq -cn --arg id "$1" '{variables: {id: $id}, query: "query($id: String!) { issue(id: $id) {
+    inverseRelations(first: 250) { nodes { type issue { identifier state { type } } } pageInfo { hasNextPage } } } }"}')")"
+  # Through stdin, because a description can be longer than an argument may be.
+  printf '%s\n' "$2" "$answer" | jq -rs --arg ticket "$1" --arg template "$TICKET_TEMPLATE" '
+    .[0] as $issue | (.[1].data.issue.inverseRelations // error("no answer")) |
+    # The last text is not a ticket, so it blocks until a person has looked.
+    [(.nodes[] | select(.type == "blocks").issue | select(.state.type | . != "completed" and . != "canceled").identifier),
+      if .pageInfo.hasNextPage then "more relations than the engine reads" else empty end] as $blockers |
+    # Split at every mark before the text of the issue is in, because that can contain a mark.
+    [$template | split("@@TITLE@@")[] | [split("@@DESCRIPTION@@")[] | split("@@TICKET@@") | join($ticket)] |
+      join($issue.description // "")] | join($issue.title | gsub("[[:cntrl:]]"; " ")) |
+    if $blockers == [] then . else . + "\n\nBlocked by: " + ($blockers | join(", ")) end' \
+    > "$TICKETS/$1.pulled" 2>/dev/null && return 0
+  why="$(linear_error "$answer")"
+  log "$1: could not write its file or ask Linear what blocks it${why:+: $why}"
+  return 1
+}
+pull_tickets() { # queues each ready issue, unless the queue, a status or an open pull request already has it; without every answer, none
+  local issues issue t known prs="" new=""
+  [ -n "$PULL_LABEL" ] || return 0
+  issues="$(ready_issues)" || return 0
+  known=" $(queued_tickets) "
+  while IFS= read -r issue <&3; do
+    t="$(norm_ticket "$(printf '%s' "$issue" | jq -r .identifier)")"
+    if [ -z "$t" ] || [[ "$known" = *" $t "* ]] || [ -n "$(sget "$t" status)" ]; then continue; fi
+    [ -n "$prs" ] || prs="$(gh pr list -R "$GH_REPO" --state open --limit 1000 --json title,headRefName,isCrossRepository \
+      < /dev/null 2>> "$DISPATCH_HOME/dispatch.log")" || return 0
+    # Anybody can open one from a fork, with any title.
+    if printf '%s' "$prs" | jq 'map(select(.isCrossRepository | not))' | has_pr_of "$t"; then continue; fi
+    # A person can have written the file already.
+    [ -s "$TICKETS/$t.md" ] || write_ticket "$t" "$issue" || return 0
+    known="$known$t " new="$new $t"
+  done 3<<< "$issues"
+  # The last line of a queue that was edited by hand can lack its newline.
+  [ -z "$new" ] || [ ! -s "$QUEUE" ] || [ -z "$(tail -c 1 "$QUEUE")" ] || echo >> "$QUEUE" || return 0
+  for t in $new; do
+    echo "$t" >> "$QUEUE" || return 0
+    log "$t: queued, because its Linear issue is ready"
+  done
+}
+place_tickets() { # moves the files that write_ticket wrote into place, or removes them if their pass did not queue the ticket
+  # A pass can end or be killed at any point. The line in the queue decides, so that an old text is never used later.
+  local file t queued=""
+  for file in "$TICKETS"/*.pulled; do
+    [ -f "$file" ] || continue
+    t="$(basename "$file" .pulled)" queued="${queued:- $(queued_tickets) }"
+    # A person can have written the file in the meantime.
+    if [[ "$queued" = *" $t "* ]] && [ ! -s "$TICKETS/$t.md" ]; then mv -f "$file" "$TICKETS/$t.md"; else rm -f "$file"; fi
+  done
+}
+
 # ---------- webhook ----------
 queue_event() { # <event> <ticket> <pr> <sha> <note> <key>; the same event and key are sent only once
   local id="$2-$1-$6"
@@ -1675,6 +1826,10 @@ check_mode() { # stops the engine if claude does not have the skill of MODE; a s
   die "claude has no skill for MODE $MODE in $REPO_DIR. Install it there or for the user, enable its plugin in" \
     ".claude/settings.json there (dispatch.log has the errors of an install), or set MODE in the config"
 }
+create_folders() {
+  mkdir -p "$TICKETS" "$STATE" "$LOGS" "$EVENTS" "$RULES" "$WORKTREE_ROOT" ${SLOT_DIR:+"$SLOT_DIR"} ||
+    die "could not create the state directories"
+}
 run() { # <run|once>
   local tool pid stop="" retry="$1"
   for tool in claude gh git jq perl ${LOCAL_REVIEW:+node} ${LINEAR_API_KEY:+curl} ${DISPATCH_WEBHOOK_URL:+curl}; do
@@ -1689,14 +1844,16 @@ run() { # <run|once>
     [[ "$DISPATCH_WEBHOOK_SECRET" =~ ^[^[:cntrl:]]+$ ]] || die "DISPATCH_WEBHOOK_SECRET must be one line of text"
     perl -MDigest::SHA -e 1 2> /dev/null || die "the webhook needs the perl module Digest::SHA"
   fi
-  mkdir -p "$TICKETS" "$STATE" "$LOGS" "$EVENTS" "$RULES" "$WORKTREE_ROOT" ${SLOT_DIR:+"$SLOT_DIR"} ||
-    die "could not create the state directories"
+  [ -z "$PULL_LABEL" ] || [ -n "$LINEAR_API_KEY" ] || die "PULL_LABEL needs LINEAR_API_KEY in the environment"
+  create_folders
   check_mode # can take minutes, so it must not come between the search for another dispatcher and the pid file
   pid="$(loop_pid)"
   [ -z "$pid" ] || die "already running as pid $pid"
   rm -f "${PIDFILE:?}"
   (set -o noclobber; echo "$$" > "$PIDFILE") 2>/dev/null || die "another dispatcher is starting"
   trap 'rm -f "${PIDFILE:?}"' EXIT
+  { printf '%s\n' "$CONFIG_TEXT" > "$LOADED_CONFIG.tmp" && mv -f "$LOADED_CONFIG.tmp" "$LOADED_CONFIG"; } ||
+    die "could not save the config"
   # Only a flag: exiting inside launch could lose the pid of a new job.
   trap 'stop=1' TERM INT
   exec < /dev/null
@@ -1710,6 +1867,8 @@ run() { # <run|once>
       check_prs
       reap
       file_rules
+      pull_tickets
+      place_tickets
       fill_slots
       send_events
     fi
@@ -1781,10 +1940,14 @@ set_hold() { # <hold|release> <ticket>
   log "$t: $1"
 }
 
-usage="usage: dispatch.sh <config> run|once|status|cleanup|hold|release <ticket>"
+usage="usage: dispatch.sh <machine file> install|run|once|status|cleanup|hold|release <ticket>"
 [ "$#" -ge 2 ] || die "$usage"
-load_config "$1"
+load_config "$1" "$2"
 case "$2" in
+  install)
+    create_folders
+    : >> "$QUEUE" || die "could not create $QUEUE"
+    ;;
   run | once) run "$2" ;;
   status) status ;;
   cleanup) cleanup "${3:-}" ;;
