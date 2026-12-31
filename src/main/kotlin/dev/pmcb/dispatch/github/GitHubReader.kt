@@ -49,10 +49,13 @@ internal class GitHubReader(private val runner: ProcessRunner, private val setti
     }
 
     fun openPullRequests(): Answer<List<ListedPullRequest>> =
-        list("--state", "open", "--limit", "1000") { it }
+        list("--state", "open", "--limit", "1000") { listed -> listed.filterNot { it.isFork } }
 
-    fun newestOf(branch: String): Answer<ListedPullRequest?> =
-        list("--head", branch, "--state", "all") { listed -> listed.minByOrNull { it.state } }
+    fun currentOf(branch: String): Answer<ListedPullRequest?> =
+        list("--head", branch, "--state", "all") { listed ->
+            listOf(PullRequestState.OPEN, PullRequestState.MERGED, PullRequestState.CLOSED)
+                .firstNotNullOfOrNull { state -> listed.find { it.state == state && !it.isFork } }
+        }
 
     fun isMerged(ticket: String): Answer<Boolean> {
         val recent = isMerged(ticket, "sort:updated-desc", limit = 200)
@@ -71,9 +74,7 @@ internal class GitHubReader(private val runner: ProcessRunner, private val setti
 
     private fun <T> list(vararg filters: String, read: (List<ListedPullRequest>) -> T): Answer<T> {
         val words = listOf("pr", "list", "-R", settings[Setting.GH_REPO], *filters, "--json", LISTED_FIELDS)
-        return ask(words) { output ->
-            read(gitHubJson.decodeFromString<List<ListedPullRequest>>(output).filterNot { it.isFork })
-        }
+        return ask(words) { output -> read(gitHubJson.decodeFromString(output)) }
     }
 
     @Suppress("CaughtExceptionLogging") // -- the caller logs the reason

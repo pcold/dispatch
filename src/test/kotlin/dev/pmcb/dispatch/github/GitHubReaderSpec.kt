@@ -54,9 +54,10 @@ class GitHubReaderSpec : FunSpec({
         }
     }
 
-    test("a merged pull request of a fork does not count") {
-        val fork = "[${listed("ABC-12: x", "dispatch/abc-12-x", fork = true)}]"
-        gitHub(recent = fork, older = fork).reader().isMerged("ABC-12").known() shouldBe false
+    test("a merged pull request counts although it comes from a fork") {
+        val fork = "[${listed("ABC-12: x", fork = true)}]"
+        gitHub(recent = fork).reader().isMerged("ABC-12").known() shouldBe true
+        gitHub(older = fork).reader().isMerged("ABC-12").known() shouldBe true
     }
 
     test("an old merge is found by a search for the title and the branch") {
@@ -85,7 +86,7 @@ class GitHubReaderSpec : FunSpec({
         unreadable.forEach { output ->
             gitHub(recent = output).reader().isMerged("ABC-12").missing()
             gitHub(older = output).reader().isMerged("ABC-12").missing()
-            answering(output).reader().newestOf("dispatch/abc-1-x").missing()
+            answering(output).reader().currentOf("dispatch/abc-1-x").missing()
             answering(output).reader().openPullRequests().missing()
         }
     }
@@ -130,7 +131,7 @@ class GitHubReaderSpec : FunSpec({
         val all = states.mapIndexed { index, state -> listed(number = index, state = state) }
 
         fun newest(count: Int): Int? =
-            answering("[${all.take(count).joinToString(",")}]").reader().newestOf("dispatch/abc-1-x").known()?.number
+            answering("[${all.take(count).joinToString(",")}]").reader().currentOf("dispatch/abc-1-x").known()?.number
         newest(6) shouldBe 4
         newest(4) shouldBe 2
         newest(2) shouldBe 0
@@ -139,12 +140,13 @@ class GitHubReaderSpec : FunSpec({
 
     test("a fork with a branch of the same name does not count") {
         val gitHub = answering("[${listed(number = 8, state = "OPEN", fork = true)},${listed(number = 7)}]")
-        gitHub.reader().newestOf("dispatch/abc-1-x").known()?.number shouldBe 7
+        gitHub.reader().currentOf("dispatch/abc-1-x").known()?.number shouldBe 7
         gitHub.calls.single().shouldContainInOrder("--head", "dispatch/abc-1-x", "--state", "all")
+        answering("[${listed(fork = true)}]").reader().currentOf("dispatch/abc-1-x").known() shouldBe null
     }
 
     test("a failed request is no answer to which pull request a branch has") {
-        failing().reader().newestOf("dispatch/abc-1-x").missing() shouldBe "HTTP 502: Bad Gateway"
+        failing().reader().currentOf("dispatch/abc-1-x").missing() shouldBe "HTTP 502: Bad Gateway"
     }
 
     test("a state that GitHub adds later is no answer") {
