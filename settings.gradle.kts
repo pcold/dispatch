@@ -1,6 +1,5 @@
 pluginManagement {
-    // gradle-conventions has no release yet, and its plugins refuse a checkout without the tag of their version. So this
-    // fetches the pinned commit into the ignored .gradle folder, and sets the tag only there.
+    // gradle-conventions has no release yet, and refuses a checkout without the tag of its version. So this sets it there.
     val checkout = file(".gradle/gradle-conventions")
     val commit = providers.gradleProperty("conventions.commit").get()
     val version = providers.gradleProperty("conventions.version").get()

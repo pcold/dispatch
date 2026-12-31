@@ -811,6 +811,7 @@ resumes a session, so it does not try a failed move again then. Without the key,
 ```bash
 shellcheck ./*.sh example/*.sh .dispatch/*.sh tests/run.sh tests/stubs/*
 bash tests/run.sh
+./gradlew check
 ```
 
 After a change to `PR_ACTIONS` in `dispatch.sh`, run `./update-docs.sh`. The tests fail if the README differs from it.
@@ -820,8 +821,7 @@ request that the stubs got, and checks those to Linear against [tests/linear.gra
 run installs the parser from npm into `tests/node_modules`.
 
 CI runs the tests in two parallel jobs, under the runner's bash and under bash 3.2. The check `test` passes only if both
-do, and the job of the [Kotlin port](#kotlin-port). Each result has the time of the test, and the summary of each job
-lists the 10 slowest tests.
+do, and the [Kotlin port](#kotlin-port) passes too. Each result has its time, and each job lists its 10 slowest tests.
 
 A test starts a loop only with `start_loop`, which stops the loop and all its descendants when the test ends, fails or is
 interrupted. The run fails if a process with the temporary directory of the run in its command line is still alive after
@@ -842,7 +842,8 @@ and the branch `origin/main`. The first build fetches the plugins from
 
 [tests/kotlin-test-map.tsv](tests/kotlin-test-map.tsv) has a line for each ported bash test: its name, a tab, and the
 Kotlin tests that replace it, as `<spec class>#<test name>` with commas between them. `check` fails if one of these did
-not run and pass, or if a change removes an entry or a Kotlin test from the file.
+not run and pass, or if a bash test in `tests/kotlin-suite.txt`, once that file exists, is not mapped. Both files only
+grow, so a removed or renamed test also fails. Only a change of the check itself, which a review sees, can allow that.
 
 ## Tickets of this repository
 

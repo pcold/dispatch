@@ -102,6 +102,20 @@ class TestMapSpec : FunSpec({
             listOf("test_a lost the Kotlin test x.ASpec#second")
     }
 
+    test("a renamed Kotlin test fails because the mapping only grows") {
+        check("test_a\tx.ASpec#second\n", baseMap = "test_a\tx.ASpec#first\n") shouldContainExactly
+            listOf("test_a lost the Kotlin test x.ASpec#first")
+    }
+
+    test("a renamed or deleted bash test fails because the mapping only grows") {
+        check("test_a\tx.ASpec#first\n", baseMap = "test_old\tx.ASpec#first\n").shouldContainExactly(
+            "test_old was removed from $MAP",
+            "test_old lost the Kotlin test x.ASpec#first",
+        )
+        check("test_old\tx.ASpec#first\n", baseMap = "test_old\tx.ASpec#first\n") shouldContainExactly
+            listOf("test_old is in $MAP but not in tests/run.sh")
+    }
+
     test("a line that was removed from the suite fails") {
         check(VALID, suite = "test_a\n", baseSuite = "test_a\ntest_b\n") shouldContainExactly
             listOf("test_b was removed from $SUITE")

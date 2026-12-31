@@ -2,17 +2,15 @@ package dev.pmcb.dispatch
 
 import dev.pmcb.dispatch.process.Command
 import dev.pmcb.dispatch.process.ProcessRunner
+import java.io.IOException
 import java.io.PrintStream
 import java.nio.file.Path
-import java.nio.file.StandardOpenOption.APPEND
-import java.nio.file.StandardOpenOption.CREATE
 import java.time.Clock
 import java.time.temporal.ChronoUnit
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isReadable
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 private const val PROJECT_FILE = ".dispatch/config.sh"
 private val machinePaths = listOf("REPO_DIR", "DISPATCH_HOME", "WORKTREE_ROOT")
@@ -72,10 +70,17 @@ internal class ConfigLoader(
         if (updated.succeeded) return
         val message = "could not update $repository, so this uses $PROJECT_FILE as of its last fetch"
         errors.println("dispatch: $message")
-        val time = clock.instant().truncatedTo(ChronoUnit.SECONDS)
-        if (!home.isDirectory()) return
-        home.resolve("dispatch.log").writeText("$time $command: $message\n", Charsets.UTF_8, CREATE, APPEND)
+        if (home.isDirectory()) log(home, "$command: $message")
     }
+
+    @Suppress("CaughtExceptionLogging") // -- as in dispatch.sh, a log that fails does not stop the command
+    private fun log(home: Path, message: String) =
+        try {
+            val time = clock.instant().truncatedTo(ChronoUnit.SECONDS)
+            home.resolve("dispatch.log").toFile().appendText("$time $message\n")
+        } catch (error: IOException) {
+            errors.println("dispatch: could not write dispatch.log: ${error.message}")
+        }
 
     private fun requireAbsolute(key: String, values: Values) {
         if (!values[key].orEmpty().ifEmpty { "/" }.startsWith("/")) refuse("config: $key must be an absolute path")

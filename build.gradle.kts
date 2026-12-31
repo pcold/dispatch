@@ -28,7 +28,7 @@ tasks.startScripts {
 }
 
 tasks.test {
-    dependsOn(tasks.installDist)
+    inputs.files(tasks.installDist)
     systemProperty("launcher", tasks.installDist.get().destinationDir.resolve("bin/dispatch").path)
 }
 

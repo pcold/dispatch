@@ -1,8 +1,10 @@
 package dev.pmcb.dispatch
 
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.paths.shouldExist
 import io.kotest.matchers.paths.shouldNotExist
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import kotlin.io.path.createDirectories
 import kotlin.io.path.isDirectory
 import kotlin.io.path.readText
@@ -165,6 +167,20 @@ class ConfigSpec : FunSpec({
 
                 home.resolve("dispatch.log").readText() shouldBe "2026-01-02T03:04:05Z install: $warning\n"
             }
+        }
+    }
+
+    test("install goes on after a failed fetch if it cannot write the log") {
+        sandbox {
+            git.fetchedConfig = git.publishedConfig
+            git.fetchError = "fatal: no network\n"
+            home.resolve("dispatch.log").createDirectories()
+
+            val run = dispatch("install")
+
+            run.exitCode shouldBe 0
+            run.errors shouldContain "dispatch: could not write dispatch.log: "
+            home.resolve("queue.txt").shouldExist()
         }
     }
 

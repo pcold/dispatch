@@ -5,8 +5,6 @@ import dev.pmcb.dispatch.process.Outcome
 import java.io.ByteArrayOutputStream
 import java.io.PrintStream
 import java.nio.file.Path
-import java.nio.file.StandardOpenOption.APPEND
-import java.nio.file.StandardOpenOption.CREATE
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneId
@@ -50,7 +48,7 @@ class Sandbox : AutoCloseable {
         )
     }
 
-    fun machine(vararg lines: String) = lines.forEach { machineFile.writeText("$it\n", Charsets.UTF_8, CREATE, APPEND) }
+    fun machine(vararg lines: String) = lines.forEach { machineFile.toFile().appendText("$it\n") }
 
     fun config(vararg lines: String) = lines.forEach { git.publishedConfig += "$it\n" }
 

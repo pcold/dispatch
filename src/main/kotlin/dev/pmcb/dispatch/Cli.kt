@@ -3,11 +3,8 @@ package dev.pmcb.dispatch
 import dev.pmcb.dispatch.process.ProcessRunner
 import java.io.IOException
 import java.io.PrintStream
-import java.nio.file.StandardOpenOption.APPEND
-import java.nio.file.StandardOpenOption.CREATE
 import java.time.Clock
 import kotlin.io.path.createDirectories
-import kotlin.io.path.writeText
 
 private const val USAGE = "usage: dispatch.sh <machine file> install|run|once|status|cleanup|hold|release <ticket>"
 private val folders = listOf("tickets", "state", "logs", "events", "rules")
@@ -42,12 +39,9 @@ class Cli(runner: ProcessRunner, clock: Clock, environment: Map<String, String>,
 
     private fun install(config: Config) {
         val queue = config.home.resolve("queue.txt")
-        orRefuse("could not create the state directories") {
-            (folders.map(config.home::resolve) + listOfNotNull(config.worktrees, config.slots)).forEach {
-                it.createDirectories()
-            }
-        }
-        orRefuse("could not create $queue") { queue.writeText("", Charsets.UTF_8, CREATE, APPEND) }
+        val all = folders.map(config.home::resolve) + listOfNotNull(config.worktrees, config.slots)
+        orRefuse("could not create the state directories") { all.forEach { it.createDirectories() } }
+        orRefuse("could not create $queue") { queue.toFile().appendText("") }
     }
 
     private fun orRefuse(message: String, action: () -> Unit) =
