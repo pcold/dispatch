@@ -14,10 +14,11 @@ file="$1" ci="${1%.reviews}.ci-reviews" cap="${DISPATCH_REVIEW_CAP:-5}"
 
 judge() { # <jq filter>; its input has the reviews that count, in their order, and their number
   cat "$ci" "$file" 2> /dev/null | jq -rs --argjson cap "$cap" '
-    map(select(.old and .ci)) as $past | map(select(.old | not)) | . as $all |
+    map(select(.old and .ci)) as $past | map(select(.old | not)) | to_entries | . as $all |
     # The CI can finish the review of a head after the local one of the next head, but it is about the older code.
-    sort_by(. as $one | [if .ci then [$all[] | select(.ci == null and .head == $one.head) | .time] | max // $one.time
-      else .time end, .pr // 0, .ci // 0]) |
+    # So it comes right after that local one. Two reviews can have the same time, and then their place in the file decides.
+    sort_by(.value as $one | [if $one.ci then [$all[] | select(.value.ci == null and .value.head == $one.head) | [.value.time, .key]] |
+      max // [$one.time, ($all | length)] else [$one.time, .key] end, $one.pr // 0, $one.ci // 0]) | map(.value) |
     # Two pushes can run at once and record the same review.
     reduce .[] as $new ([]; if any(.[]; .pr == $new.pr and .ci == $new.ci and (.ci or .head == $new.head)) then . else . + [$new] end) |
     # The CI counts its own reviews of each pull request, so one that nobody has seen here counts too.
@@ -75,7 +76,7 @@ fetch() { # <repository> <branch> [any text: also a review whose verdict is gone
       select(by_review) | . as $comment | select($known.urls | index([$comment.url]) | not) | .body |
       capture("^(`(?<path>.+?):(?<line>[0-9]+)` )?\\*\\*DEFECT\\*\\* ") |
       {severity: "DEFECT", path: ($comment.path // .path), line: ($comment.line // .line), url: $comment.url, body: $comment.body}] as $new |
-    {pr: $pr.number, ci: $number, time: (now | floor), head: $head, defects: $defects, findings: $new, again: ($defects > 0 and $last != null and ($last.old | not) and
+    {pr: $pr.number, ci: $number, time: now, head: $head, defects: $defects, findings: $new, again: ($defects > 0 and $last != null and ($last.old | not) and
       ($repeated or $defects > ($new | length) or ($last.defects > 0 and $last.head == $head)))}')" || return
   [ -z "$line" ] || printf '%s\n' "$line" >> "$ci"
 }

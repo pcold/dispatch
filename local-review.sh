@@ -52,7 +52,7 @@ if [ -z "$record" ]; then
   echo "dispatch: reviewing $sha before the push. This can take many minutes." >&2
   result="$(review)" || refuse "the local review did not finish. Push again to repeat it."
   record="$(printf '%s' "$result" | jq -c --arg ticket "$(basename "$DISPATCH_REVIEWS" .reviews)" --arg head "$sha" \
-    '{ticket: $ticket, time: (now | floor), head: $head} + .')"
+    '{ticket: $ticket, time: now, head: $head} + .')"
   if [ -z "$record" ] || ! printf '%s\n' "$record" >> "$DISPATCH_REVIEWS"; then
     refuse "could not save the local review"
   fi
