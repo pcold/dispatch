@@ -32,14 +32,14 @@ internal class ConfigLoader(
         val isReadableFile = isPathThat(machineFile) { it.isRegularFile() && it.isReadable() }
         if (!isReadableFile) refuse("cannot read the machine file: $machineFile")
         val machine = loadSettings(machineFile, Path.of(machineFile).readText(), machineSettings, inherited)
-        machinePaths.forEach { setting ->
+        machineSettings.forEach { setting ->
             if (machine.textOf(setting).isEmpty()) refuse("config: ${setting.name} is required in $machineFile")
             machine.validate(setting)
         }
         val repository = machine.textOf(Setting.REPO_DIR)
         val home = machine[Setting.DISPATCH_HOME]
         if (!git(repository, "rev-parse", "--git-dir").succeeded) refuse("config: REPO_DIR is not a git repository")
-        return loadProject(repository, home, command, machine).also { check(it, command) }
+        return loadProject(repository, home, command, machine).also { validate(it, command) }
     }
 
     private fun loadProject(repository: String, home: Path, command: String, machine: Settings): Settings {

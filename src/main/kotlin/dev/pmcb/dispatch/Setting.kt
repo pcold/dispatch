@@ -13,14 +13,12 @@ private const val RISK_PATHS =
         "**/security/** **/*.tf .github/actions/** .github/workflows/**"
 private val slashCommand =
     matching("(?U)(/\\S+)?", "must be one slash command without arguments, or empty") { it.ifEmpty { null } }
-private val httpsUrl = matching("(?U)https://[^\\s\"\\\\]+", "must be an https URL", "", ::Secret)
-private val secretLine = matching("\\P{Cc}+", "must be one line of text", "", ::Secret)
 private val ruleCount = wholeNumber("0|[1-9][0-9]*", "must be a number")
 
 internal sealed class Setting<out T>(val name: String, private val parser: Parser<T>) {
     abstract fun read(text: String?): T
 
-    fun parse(text: String): T = parser(name, text)
+    protected fun parse(text: String): T = parser(name, text)
 
     class Required<out T>(name: String, parser: Parser<T>) : Setting<T>(name, parser) {
         override fun read(text: String?): T = parse(text.orEmpty())
@@ -42,8 +40,6 @@ internal sealed class Setting<out T>(val name: String, private val parser: Parse
         val REPO_DIR = Required("REPO_DIR", ::absolutePath)
         val DISPATCH_HOME = Required("DISPATCH_HOME", ::absolutePath)
         val WORKTREE_ROOT = Required("WORKTREE_ROOT", ::absolutePath)
-        val DISPATCH_WEBHOOK_URL = Optional<Secret?>("DISPATCH_WEBHOOK_URL", null, parser = httpsUrl)
-        val DISPATCH_WEBHOOK_SECRET = Optional<Secret?>("DISPATCH_WEBHOOK_SECRET", null, parser = secretLine)
         val AUTO_COMPACT_WINDOW =
             Optional("AUTO_COMPACT_WINDOW", 200_000L, keepsEmpty = true, wholeNumber("[1-9][0-9]{5}|1000000", WINDOW))
         val MODE = Optional("MODE", "/poteto-mode", keepsEmpty = true, slashCommand)

@@ -1,10 +1,8 @@
 package dev.pmcb.dispatch
 
-internal val environmentSettings =
-    listOf(Setting.HOME, Setting.LINEAR_API_KEY, Setting.DISPATCH_WEBHOOK_URL, Setting.DISPATCH_WEBHOOK_SECRET)
+internal val environmentSettings = listOf(Setting.HOME, Setting.LINEAR_API_KEY)
 
-internal val machinePaths = listOf(Setting.REPO_DIR, Setting.DISPATCH_HOME, Setting.WORKTREE_ROOT)
-internal val machineSettings = machinePaths + Setting.DISPATCH_WEBHOOK_URL + Setting.DISPATCH_WEBHOOK_SECRET
+internal val machineSettings = listOf(Setting.REPO_DIR, Setting.DISPATCH_HOME, Setting.WORKTREE_ROOT)
 
 internal val projectSettings =
     listOf(
@@ -27,10 +25,6 @@ internal class Settings(private val texts: Map<Setting<*>, String>) {
 
     fun validate(setting: Setting<*>) {
         get(setting)
-    }
-
-    fun validateAsRequired(setting: Setting<*>) {
-        setting.parse(textOf(setting))
     }
 
     fun textOf(setting: Setting<*>): String = texts[setting].orEmpty()

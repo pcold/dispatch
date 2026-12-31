@@ -45,7 +45,6 @@ class LauncherSpec : FunSpec({
             hook.writeText("#!/bin/sh\nenv >> '$root/hook-env'\n")
             hook.setPosixFilePermissions(PosixFilePermissions.fromString("rwx------"))
             origin.commit()
-            machine("DISPATCH_WEBHOOK_SECRET=hidden-value")
             val secrets = listOf("LINEAR_API_KEY", "DISPATCH_WEBHOOK_URL", "DISPATCH_WEBHOOK_SECRET")
             val install = Command(listOf(launcher, "$machineFile", "install"), secrets.associateWith { "hidden-value" })
 

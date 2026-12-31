@@ -99,8 +99,6 @@ private fun Sandbox.defaults(): Map<Setting<*>, Any?> =
         Setting.FINDINGS_GATE to null,
         Setting.NOTIFY_CMD to null,
         Setting.LINEAR_API_KEY to null,
-        Setting.DISPATCH_WEBHOOK_URL to null,
-        Setting.DISPATCH_WEBHOOK_SECRET to null,
     )
 
 private fun Sandbox.loads(vararg changes: Pair<Setting<*>, Any?>) {
@@ -114,7 +112,7 @@ class ConfigRulesSpec : FunSpec({
     fun refuses(message: String, vararg lines: String, command: String = "install") =
         withClue(lines.toList()) {
             sandbox {
-                lines.forEach { if (it.startsWith("DISPATCH_WEBHOOK_")) machine(it) else config(it) }
+                config(*lines)
 
                 dispatch(command) shouldBe Run(1, "dispatch: $message\n")
             }
@@ -258,6 +256,9 @@ class ConfigRulesSpec : FunSpec({
             config("SLOT_DIR=/slots")
 
             dispatch("install") shouldBe Run(1, "dispatch: $message\n")
+
+            config("MACHINE_MAX_JOBS=2")
+            load().slotLimit shouldBe 2L
         }
     }
 
@@ -266,6 +267,7 @@ class ConfigRulesSpec : FunSpec({
             config("MACHINE_MAX_JOBS=many")
 
             loads()
+            load().slotLimit shouldBe null
         }
     }
 
@@ -308,14 +310,8 @@ class ConfigRulesSpec : FunSpec({
         }
     }
 
-    test("a Unicode space is a space in MODE and in the webhook URL") {
+    test("a Unicode space is a space in MODE") {
         refuses("config: MODE must be one slash command without arguments, or empty", "MODE='/a\u3000b'")
-        refuses(
-            "DISPATCH_WEBHOOK_URL must be an https URL",
-            "DISPATCH_WEBHOOK_SECRET=x",
-            "DISPATCH_WEBHOOK_URL='https://a/\u3000x'",
-            command = "once",
-        )
     }
 
     test("LINEAR_TEAM must be an uppercase key") {
@@ -408,20 +404,6 @@ class ConfigRulesSpec : FunSpec({
     }
 
     listOf("run", "once").forEach { command ->
-        test("$command refuses a webhook without both valid values and does not print them") {
-            val url = "DISPATCH_WEBHOOK_URL must be an https URL"
-            val secret = "DISPATCH_WEBHOOK_SECRET must be one line of text"
-            refuses(secret, "DISPATCH_WEBHOOK_URL=https://hidden-value.example", command = command)
-            refuses(url, "DISPATCH_WEBHOOK_SECRET=hidden-value", command = command)
-            listOf("http://a", "https://", "'https://a/ x'", "'https://a/\"x'", "'https://a/\\x'", "\"https://a\\n\"")
-                .forEach {
-                    refuses(url, "DISPATCH_WEBHOOK_SECRET=x", "DISPATCH_WEBHOOK_URL=$it", command = command)
-                }
-            listOf("\"hidden-value\\nx\"", "'a\tb'", "'a\u007Fb'").forEach {
-                refuses(secret, "DISPATCH_WEBHOOK_URL=https://a", "DISPATCH_WEBHOOK_SECRET=$it", command = command)
-            }
-        }
-
         test("$command needs LINEAR_API_KEY for PULL_LABEL") {
             refuses("PULL_LABEL needs LINEAR_API_KEY in the environment", "PULL_LABEL=ready", command = command)
             sandbox {
@@ -433,26 +415,11 @@ class ConfigRulesSpec : FunSpec({
         }
     }
 
-    test("a command that starts no session works without the secrets") {
+    test("a command that starts no session works without LINEAR_API_KEY") {
         sandbox {
-            machine("DISPATCH_WEBHOOK_URL=https://hidden-value.example")
             config("PULL_LABEL=ready")
 
             listOf("install", "status", "cleanup", "hold", "release").forEach { load(it) }
-        }
-    }
-
-    test("the webhook of the machine file has priority over the environment") {
-        sandbox {
-            fun webhook() = load("once").let { it[Setting.DISPATCH_WEBHOOK_URL] to it[Setting.DISPATCH_WEBHOOK_SECRET] }
-            environment += mapOf("DISPATCH_WEBHOOK_URL" to "https://a", "DISPATCH_WEBHOOK_SECRET" to "a b")
-            webhook() shouldBe (Secret("https://a") to Secret("a b"))
-
-            machine("DISPATCH_WEBHOOK_URL=https://b")
-            webhook() shouldBe (Secret("https://b") to Secret("a b"))
-
-            machine("DISPATCH_WEBHOOK_URL=", "DISPATCH_WEBHOOK_SECRET=")
-            webhook() shouldBe (null to null)
         }
     }
 
@@ -467,7 +434,6 @@ class ConfigRulesSpec : FunSpec({
     test("a config that is printed does not show its secrets") {
         sandbox {
             environment["LINEAR_API_KEY"] = "hidden-value"
-            machine("DISPATCH_WEBHOOK_URL=https://hidden-value.example", "DISPATCH_WEBHOOK_SECRET=hidden-value")
 
             val settings = load("once")
             "$settings ${environmentSettings.map { settings[it] }}" shouldNotContain "hidden-value"

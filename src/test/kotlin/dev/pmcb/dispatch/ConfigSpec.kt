@@ -298,14 +298,21 @@ class ConfigSpec : FunSpec({
     }
 
     test("a file refuses the keys of the other file and unknown keys") {
-        listOf("MAX_JOBS=2", "LOCAL_REVIEW=review.yml", "GATES='make test'", "MAX_JOB=2", "LINEAR_API_KEY=private")
-            .forEach { line ->
-                sandbox {
-                    machine(line)
+        listOf(
+            "MAX_JOBS=2",
+            "LOCAL_REVIEW=review.yml",
+            "GATES='make test'",
+            "MAX_JOB=2",
+            "LINEAR_API_KEY=private",
+            "DISPATCH_WEBHOOK_URL=https://private.example",
+            "DISPATCH_WEBHOOK_SECRET=private",
+        ).forEach { line ->
+            sandbox {
+                machine(line)
 
-                    installRefuses("config: $root/machine.sh line 4 cannot set ${line.substringBefore('=')}")
-                }
+                installRefuses("config: $root/machine.sh line 4 cannot set ${line.substringBefore('=')}")
             }
+        }
         listOf(
             "MAX_JOB=2",
             "IFS=,",

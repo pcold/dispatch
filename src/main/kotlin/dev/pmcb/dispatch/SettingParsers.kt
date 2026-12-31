@@ -8,14 +8,9 @@ internal typealias Parser<T> = (name: String, text: String) -> T
 
 private val asPositive = wholeNumber("[1-9][0-9]*", "must be a positive integer")
 
-internal fun <T> matching(
-    pattern: String,
-    demand: String,
-    place: String = "config: ",
-    convert: (String) -> T,
-): Parser<T> {
+internal fun <T> matching(pattern: String, demand: String, convert: (String) -> T): Parser<T> {
     val regex = Regex(pattern)
-    return { name, text -> if (regex.matches(text)) convert(text) else refuse("$place$name $demand") }
+    return { name, text -> if (regex.matches(text)) convert(text) else refuse("config: $name $demand") }
 }
 
 internal fun wholeNumber(pattern: String, demand: String): Parser<Long> {
