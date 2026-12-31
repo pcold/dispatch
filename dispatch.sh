@@ -569,7 +569,7 @@ pr_info() { # <pr>; one query, so that the head, its checks, the threads and the
   pages="$(gh api graphql --paginate -f owner="${GH_REPO%%/*}" -f repo="${GH_REPO#*/}" -F pr="$1" -f query='
     query($owner: String!, $repo: String!, $pr: Int!, $endCursor: String) {
       repository(owner: $owner, name: $repo) { pullRequest(number: $pr) {
-        body state isDraft headRefName headRefOid isCrossRepository mergeStateStatus mergeable
+        bodyHTML state isDraft headRefName headRefOid isCrossRepository mergeStateStatus mergeable
         reviewThreads(first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes {
           id isResolved path line originalLine
           first: comments(first: 1) { nodes { author { login } createdAt url body } }
@@ -720,48 +720,30 @@ ready_check() { # <pr info> <sha>; prints a value of the check column of PR_ACTI
     elif .lost then "lost-findings"
     else "pass" end | gsub("[[:cntrl:]]"; " ")' 2>> "$DISPATCH_HOME/dispatch.log"
 }
-edge_tests() { # reads a description, prints each test that its edge-case table names, or fails and prints what is wrong with it
+edge_tests() { # reads a description as the HTML of GitHub, prints each test that its edge-case table names, or fails and prints what is wrong
   LC_ALL=C awk '
-    function cells(row) { # splits a row of a table into cell
-      gsub(/\\\|/, "\001", row); sub(/^ *\|/, "", row); sub(/\| *$/, "", row)
-      return split(row, cell, "|")
-    }
-    function ends_table(line) { # as on GitHub: an empty line or another block does, but a line of text is a row
-      return line ~ /^ *$/ || line ~ /^    / || line ~ /^ *(>|###+( |$)|[-*+]( |$)|[0-9]+[.)]( |$)|[-*_][-*_ ]*$)/ ||
-        line ~ /^ *<\/?[a-z][a-z0-9-]*( [^<>]*)?\/?> *$/ ||
-        line ~ /^ *<\/?(blockquote|center|details|div|h[1-6]|hr|li|ol|p|pre|summary|table|ul)[ >\/]/
-    }
     function refuse(why) { print why; refused = 1; exit 1 }
-    { gsub(/[[:cntrl:]]/, " ") } # also the CR that GitHub puts at the end of each line that a person edits
-    # GitHub shows no table in a comment or in a code block.
-    !fence && /^ ? ? ?<!--/ { comment = 1; table = 0; header = "" }
-    comment { if (/-->/) comment = 0; next }
-    match($0, /^ ? ? ?(```+|~~~+)/) {
-      mark = substr($0, 1, RLENGTH); rest = substr($0, RLENGTH + 1); gsub(/ /, "", mark)
-      if (!fence && (mark ~ /~/ || rest !~ /`/)) { fence = mark; table = 0; header = ""; next }
-      if (fence && index(mark, fence) == 1 && rest ~ /^ *$/) { fence = ""; next }
+    function plain(html) { # the text of it, on one line
+      gsub(/[[:cntrl:]]/, " ", html); gsub(/&lt;/, "<", html); gsub(/&gt;/, ">", html); gsub(/&quot;/, "\"", html)
+      gsub(/&#39;/, "\047", html); gsub(/&amp;/, "\\&", html); gsub(/^ +| +$/, "", html)
+      return html
     }
-    fence { next }
-    /^ ? ? ?##?( |$)/ { section = (tolower($0) ~ /^ *## +edge cases *#* *$/); found = found || section; table = 0; header = ""; next }
-    !section { next }
-    # A line of text with "---" or "===" below it is a heading of level 2 or 1 too.
-    !table && /^ ? ? ?(=+|-+) *$/ && !ends_table(tolower(header)) { section = 0; next }
-    ends_table(tolower($0)) { table = 0 }
-    /^ *None: *[^ ]/ { none = 1 }
-    table {
-      n = cells($0); names = 0; text = column <= n ? cell[column] : ""
-      while (column && match(text, /`[^`]+`/)) {
-        name = substr(text, RSTART + 1, RLENGTH - 2); text = substr(text, RSTART + RLENGTH)
-        gsub(/\001/, "|", name); gsub(/^ +| +$/, "", name)
-        if (name != "") { tests = tests name "\n"; names++ }
-      }
-      if (column && !names) refuse("no test in backticks in the row " $0)
+    BEGIN { RS = "<" } # So a record is a tag and the text after it. GitHub escapes these signs in a text and in an attribute.
+    { tag = after = $0; sub(/[^a-z0-9\/].*/, "", tag); sub(/^[^>]*>/, "", after) }
+    tag ~ /^\/h[12]$/ { section = (tag == "/h2" && tolower(plain(text)) ~ /^edge +cases$/); found = found || section }
+    section && !table && (tag == "br" || tag == "/p") && plain(text) ~ /^None: *[^ ]/ { none = 1 }
+    section && tag == "table" { table = 1; column = 0 }
+    tag == "/table" { table = 0 }
+    table && tag == "tr" { cell = names = header = 0; row = "" }
+    table && tag ~ /^t[hd]$/ { cell++; row = row " | " }
+    table && tag == "/th" && !column && tolower(plain(text)) ~ /^tests?$/ { column = cell; header = 1 }
+    tag == "code" { name = "" }
+    table && tag == "/code" && column && cell == column && plain(name) != "" { tests = tests plain(name) "\n"; names++ }
+    table && tag == "/tr" && column && !header && !names {
+      row = plain(row); gsub(/ +/, " ", row); refuse("no test in backticks in the row " row " |")
     }
-    !table && /\|/ && /^ ? ? ?\|? *:?-+:? *(\| *:?-+:? *)*\|? *$/ && cells($0) == cells(header) {
-      table = 1; column = 0
-      for (n = cells(header); n > 0; n--) if (tolower(cell[n]) ~ /^ *tests? *$/) column = n
-    }
-    { header = $0 }
+    tag ~ /^(h[12]|p|br|li|t[hd])$/ { text = "" }
+    { text = text after; name = name after; if (table) row = row after }
     END {
       if (refused) exit 1
       if (!found) refuse("the description has no heading \"## Edge cases\"")
@@ -770,14 +752,16 @@ edge_tests() { # reads a description, prints each test that its edge-case table 
     }'
 }
 edge_cases() { # <pr info> <sha>; prints "pass", or a value of the check column of PR_ACTIONS and its <detail>
-  local tests name diff added missing=""
-  tests="$(printf '%s' "$1" | jq -r '.body // ""' | edge_tests)" || { echo "edge-cases $tests"; return 0; }
+  local tests name added missing=""
+  tests="$(printf '%s' "$1" | jq -r '.bodyHTML // ""' | edge_tests)" || { echo "edge-cases $tests"; return 0; }
   # From the clone, because GitHub refuses to show a large diff. The session pushed the head from here.
   # The options override the git config of the host. Without the detection of renames, a moved file is all new.
-  diff="$(git -C "$REPO_DIR" diff --no-ext-diff --no-textconv --no-color --find-renames -l0 "origin/$BASE_BRANCH...$2" \
-    2>> "$DISPATCH_HOME/dispatch.log")" || { echo edge-cases-unknown; return 0; }
   # Only what the diff adds, so that the name of an unchanged, deleted or renamed test does not count.
-  added="$(printf '%s\n' "$diff" | LC_ALL=C sed -n -e '/^+++ /d' -e 's/^+//p')"
+  added="$(set -o pipefail
+    git -C "$REPO_DIR" diff --no-ext-diff --no-textconv --no-color --text --find-renames -l0 "origin/$BASE_BRANCH...$2" \
+      2>> "$DISPATCH_HOME/dispatch.log" | LC_ALL=C tr -d '\000' |
+      LC_ALL=C awk '/^diff /{ lines = 0 } lines && /^\+/{ print substr($0, 2) } /^@@/{ lines = 1 }')" ||
+    { echo edge-cases-unknown; return 0; }
   while IFS= read -r name; do
     [ -z "$name" ] || LC_ALL=C grep -qwF -e "$name" <<< "$added" || missing="${missing:+$missing, }$name"
   done <<< "$tests"

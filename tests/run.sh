@@ -2150,15 +2150,26 @@ head_adds() { # <text> [sha]; makes SHA, or this one, a commit that changes test
   tree="$(printf '100644 blob %s\ttests.sh\n' "$blob" | git -C "$T/repo" mktree)"
   git -C "$T/repo" update-ref "refs/replace/${2:-$SHA}" "$(git -C "$T/repo" commit-tree "$tree" -p origin/main -m head)"
 }
-EDGE_CASES='## Edge cases
-
-| Input | Case | Expected behavior | Test |
-| --- | --- | --- | --- |'
+EDGE_CASES='<h2 dir="auto">Edge cases</h2>
+<markdown-accessiblity-table><table role="table">
+<thead>
+<tr>
+<th>Input</th>
+<th>Case</th>
+<th>Expected behavior</th>
+<th>Test</th>
+</tr>
+</thead>'
+edge_cases() { # <cell of the column Test>...; the HTML that GitHub makes of a table with a row for each cell
+  printf '%s\n<tbody>\n' "$EDGE_CASES"
+  printf '<tr>\n<td>a</td>\n<td>empty</td>\n<td>b</td>\n<td>%s</td>\n</tr>\n' "$@" |
+    sed 's/`\([^`]*\)`/<code class="notranslate">\1<\/code>/g'
+  printf '</tbody>\n</table></markdown-accessiblity-table>\n'
+}
 PASSED='{name: "test", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-01-01T00:00:00Z", checkSuite: {app: {slug: "github-actions"}, workflowRun: {event: "pull_request", workflow: {name: "CI"}}}}'
 pr() { # <jq filter>; the pull request of ABC-1, by default a draft that passes the ready check, with the filter applied
   local head
-  jq -n --arg sha "$SHA" --arg body "$EDGE_CASES
-| a | empty | b | \`test_empty\` |" "{body: \$body, state: \"OPEN\", isDraft: true, headRefName: \"dispatch/abc-1-fix-the-thing-1\",
+  jq -n --arg sha "$SHA" --arg body "$(edge_cases '`test_empty`')" "{bodyHTML: \$body, state: \"OPEN\", isDraft: true, headRefName: \"dispatch/abc-1-fix-the-thing-1\",
     headRefOid: \$sha, oid: \$sha, mergeStateStatus: \"CLEAN\", mergeable: \"MERGEABLE\", threads: [true, true], checks: [$PASSED]} | $1 |
     .threads |= [to_entries[] | .key as \$n | .value | if type == \"object\" then .id = \"T\(\$n)\" | .first.nodes[0].url = \"https://r/\(\$n)\" else . end]" > "$STUB/pr.json"
   head="$(jq -r .headRefOid "$STUB/pr.json")"
@@ -2201,99 +2212,132 @@ test_draft_is_marked_ready_then_reported_once() {
   echo 1 >> "$T/d/queue.txt"; dispatch once
   started 1 || fail "launched a ticket that is ready to merge"
 }
-described() { # <description> [problem]; whether the ready check accepts the edge cases in it
+described() { # <HTML of the description> [problem]; whether the ready check accepts the edge cases in it
   local reason="PR #7 is marked ready, not confirmed yet" flips="7 draft=false"
   [ -z "${2:-}" ] || reason="the edge-case table is not complete: $2" flips=""
-  checked ".body = $(printf '%s' "$1" | jq -Rs .)" in_review "$reason" "$flips"
+  checked ".bodyHTML = $(printf '%s' "$1" | jq -Rs .)" in_review "$reason" "$flips"
 }
 NO_HEADING='the description has no heading "## Edge cases"'
 NO_TABLE='no table with rows and a column "Test" under "## Edge cases"'
 test_missing_edge_case_table_is_refused() {
-  local row='| a | empty | b | `test_empty` |' line
+  local complete tag
+  complete="$(edge_cases '`test_empty`')"
   reported
   described "" "$NO_HEADING"
-  described "#${EDGE_CASES}
-$row" "$NO_HEADING"
-  described "\`\`\`\`md
-\`\`\`
-$EDGE_CASES
-$row
-\`\`\`\`" "$NO_HEADING"
-  described "<!-- An example:
-$EDGE_CASES
-$row
--->" "$NO_HEADING"
-  described "$EDGE_CASES" "$NO_TABLE"
-  described "## Edge cases
-
-$row" "$NO_TABLE"
-  described "$EDGE_CASES --- |
-$row" "$NO_TABLE"
-  described "${EDGE_CASES/Test/Notes}
-$row" "$NO_TABLE"
+  for tag in h1 h3 p; do described "${complete//h2/$tag}" "$NO_HEADING"; done
+  described "${complete/Edge cases/More edge cases}" "$NO_HEADING"
+  described '<h2 dir="auto">Edge cases</h2>' "$NO_TABLE"
+  described "$EDGE_CASES
+</table></markdown-accessiblity-table>" "$NO_TABLE"
+  described "${complete/<th>Test</<th>Notes<}" "$NO_TABLE"
   # The table of another section does not count.
-  described "## Edge cases
-
-## Tests
-${EDGE_CASES#*cases}
-$row" "$NO_TABLE"
-  for line in --- ===; do
-    described "## Edge cases
-
-Some text.
-
-Verification
-$line
-
-None: not run." "$NO_TABLE"
+  for tag in h1 h2; do
+    described "${complete/<\/h2>/</h2>
+<$tag dir=\"auto\">Tests</$tag>}" "$NO_TABLE"
   done
-  checked '.isDraft = false | .body = ""' in_review "the edge-case table is not complete: $NO_HEADING" "7 draft=true"
+  checked '.isDraft = false | .bodyHTML = ""' in_review "the edge-case table is not complete: $NO_HEADING" "7 draft=true"
+}
+test_edge_case_table_in_a_code_block_is_refused() {
+  reported
+  # GitHub made this from a table in a fence and from one that a tab indents. It leaves out a comment.
+  described '<div class="highlight highlight-text-md" dir="auto"><pre class="notranslate"><span class="pl-mh">## <span class="pl-en">Edge cases</span></span>
+<span class="pl-ml">|</span> Test <span class="pl-ml">|</span>
+<span class="pl-ml">|</span> --- <span class="pl-ml">|</span>
+<span class="pl-ml">|</span> <span class="pl-s">`</span><span class="pl-c1">test_empty</span><span class="pl-s">`</span> <span class="pl-ml">|</span></pre></div>
+<pre class="notranslate"><code class="notranslate">## Edge cases
+
+| Test |
+| --- |
+| `test_empty` |
+</code></pre>' "$NO_HEADING"
+  described '<h2 dir="auto">Edge cases</h2>
+<pre class="notranslate"><code class="notranslate">| Test |
+| --- |
+| `test_empty` |
+
+None: an example.
+</code></pre>' "$NO_TABLE"
 }
 test_complete_edge_case_table_passes() {
-  local line
   reported
   head_adds "test_empty() { :; }
-it('keeps a | in a name')
-test_a() { :; }; test_b() { :; }"
-  described "## Why
-
-A reason.
-
-$EDGE_CASES
-| a | empty | b | \`test_empty\` |
-| a | a pipe | c \\| d | \`keeps a \\| in a name\` |
-| a | two tests | e | \`test_a\` and \`test_b\` |
-
-## Review"
-  # As a person can write it in the browser, which also sends other line ends.
-  described "$(printf '%s\r\n' '## Edge Cases ##' 'Text with a | in it.' '' 'Input | Tests | Notes' ':-- | :-: | --' 'a | `test_empty` | none' \
-    '### More' '|Test|' '|-|' '|`test_a`|')"
-  # These lines are no headings.
-  described "## Edge cases
----
-- A list
----
-
----
-$(printf '%s\n' "$EDGE_CASES" | tail -n 2)
-| a | empty | b | \`test_empty\` |"
-  # Each of these ends a table on GitHub.
-  for line in '- A note.' '* A note.' '1. A note.' '> A note.' '***' '</details>' '<p>A note.</p>' '<!-- A note. -->' \
-    $'~~~\nA note.\n~~~' '    A note.' '#### A note.'; do
-    described "$EDGE_CASES
-| a | empty | b | \`test_empty\` |
-$line
-Text with a | in it."
-  done
+it('is <b> & \"c\" | d')
+test_a() { :; }; test_b() { :; }
+color '#ffffff'"
+  described "<h2 dir=\"auto\">Why</h2>
+<p dir=\"auto\">A <code class=\"notranslate\">reason</code>.</p>
+$(edge_cases '`test_empty`' '`test_a` and `test_b`')
+<h2 dir=\"auto\">Review</h2>"
+  # GitHub made this from "## Edge Cases <!-- one row per case -->", a list with "---" below it, a table without outer
+  # pipes, a line below the table that a tab indents, another table, a list, and an underlined heading with a table.
+  described '<h2 dir="auto">Edge Cases </h2>
+<ul dir="auto">
+<li>A list that<br>
+goes on</li>
+</ul>
+<hr>
+<markdown-accessiblity-table><table role="table">
+<thead>
+<tr>
+<th align="left">Input</th>
+<th align="center">Tests</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td align="left"><code class="notranslate">a | b</code></td>
+<td align="center"><code class="notranslate">test_a</code> and <code class="notranslate">it('"'is &lt;b&gt; &amp; \"c\" | d'"')</code></td>
+<td><code class="notranslate">not_a_test</code></td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<pre class="notranslate"><code class="notranslate">make test
+</code></pre>
+<h3 dir="auto">More</h3>
+<markdown-accessiblity-table><table role="table">
+<thead>
+<tr>
+<th>Test</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code class="notranslate">#ffffff<span class="ml-1 d-inline-block border circle color-border-subtle" style="background-color: #ffffff; height: 8px; width: 8px;"></span></code></td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<ul dir="auto">
+<li>A note with <code class="notranslate">code</code>.</li>
+</ul>
+<h2 dir="auto">Verification</h2>
+<markdown-accessiblity-table><table role="table">
+<thead>
+<tr>
+<th>Test</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>none</td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>'
 }
 test_edge_case_row_without_a_test_is_refused() {
-  local row
+  local problem="no test in backticks in the row | a | empty | b |"
   reported
-  for row in '| a | missing | b | test_empty |' '| a | missing | b | |' '| a | `test_empty` |' 'Text.' '<b>a</b> | b'; do
-    described "$EDGE_CASES
-| a | empty | b | \`test_empty\` |
-$row" "no test in backticks in the row $row"
-  done
+  described "$(edge_cases '`test_empty`' '')" "$problem |"
+  described "$(edge_cases '`test_empty`' '` `')" "$problem |"
+  described "$(edge_cases '`test_empty`' 'a &lt; test_empty')" "$problem a < test_empty |"
+  # Text directly below the table, which GitHub shows as a row.
+  described "$(edge_cases '`test_empty`' | sed 's/<\/tbody>/<tr>\
+<td>Text with <code class="notranslate">code<\/code><\/td>\
+<td><\/td>\
+<td><\/td>\
+<td><\/td>\
+<\/tr>\
+&/')" "no test in backticks in the row | Text with code | | | |"
 }
 test_edge_case_test_outside_the_diff_is_refused() {
   local name
@@ -2303,17 +2347,13 @@ test_edge_case_test_outside_the_diff_is_refused() {
   reported
   head_adds "test_kept() { :; }
 test_new() { :; }
+++ test_plus
 test_empty_list() { :; }"
   for name in test_nowhere test_empty test_kept test_deleted test_old 'test_n.*' tests.sh; do
-    described "$EDGE_CASES
-| a | new | b | \`test_new\` |
-| a | other | b | \`$name\` |" "the pull request adds no line with $name"
+    described "$(edge_cases '`test_new`' "\`$name\`")" "the pull request adds no line with $name"
   done
-  described "$EDGE_CASES
-| a | two | b | \`x y\`, \`test_new\` |
-| a | three | b | \`z\` |" "the pull request adds no line with x y, z"
-  described "$EDGE_CASES
-| a | renamed | b | \`test_new\` |"
+  described "$(edge_cases '`x y`, `test_new`' '`z`')" "the pull request adds no line with x y, z"
+  described "$(edge_cases '`test_new`, `test_plus`')"
 }
 test_edge_case_test_in_a_moved_file_is_refused() {
   local moved
@@ -2325,24 +2365,28 @@ test_edge_case_test_in_a_moved_file_is_refused() {
   moved="$(git -C "$T/repo" show main:old.sh)
 test_new() { :; }"
   head_adds "$moved"
-  described "$EDGE_CASES
-| a | moved | b | \`test_moved\` |" "the pull request adds no line with test_moved"
-  described "$EDGE_CASES
-| a | new | b | \`test_new\` |"
+  described "$(edge_cases '`test_moved`')" "the pull request adds no line with test_moved"
+  described "$(edge_cases '`test_new`')"
+}
+test_edge_case_test_in_a_binary_file_counts() {
+  reported
+  echo '* binary' > "$T/repo/.git/info/attributes"
+  described "$(edge_cases '`test_empty`')"
 }
 test_change_without_an_input_needs_a_reason() {
+  local heading='<h2 dir="auto">Edge cases</h2>'
   reported
-  described "## Edge cases
-
-None:" "$NO_TABLE"
-  described "## Edge cases
-
-None: it only changes a text."
+  described "$heading
+<p dir=\"auto\">None:</p>" "$NO_TABLE"
+  described "$heading
+<p dir=\"auto\">None: it only changes a text.</p>"
+  described "$heading
+<p dir=\"auto\">A note.<br>
+None: <code class=\"notranslate\">README.md</code> only.<br>
+Another note.</p>"
   # The reason does not replace the tests of a table.
-  described "$EDGE_CASES
-| a | empty | b | \`test_x\` |
-
-None: it only changes a text." "the pull request adds no line with test_x"
+  described "$(edge_cases '`test_x`')
+<p dir=\"auto\">None: it only changes a text.</p>" "the pull request adds no line with test_x"
 }
 test_edge_cases_wait_for_a_readable_diff() {
   reported
@@ -2360,7 +2404,7 @@ test_ticket_of_an_older_engine_needs_no_edge_cases() {
 test_prompt_asks_for_the_edge_cases_first() {
   queue 1; dispatch once; eventually started 1
   has "$STUB/calls/ABC-1/stdin" "Before you write any other code"
-  has "$STUB/calls/ABC-1/stdin" "$(printf '%s\n' "$EDGE_CASES" | tail -n 2 | head -n 1)"
+  has "$STUB/calls/ABC-1/stdin" '| Input | Case | Expected behavior | Test |'
   has "$STUB/calls/ABC-1/stdin" "so you may always edit the description to add or correct it"
   grep -qx "## Edge cases" "$STUB/calls/ABC-1/stdin" || fail "the prompt has no heading"
 }
@@ -2531,7 +2575,7 @@ test_every_pull_request_action_is_exercised() {
   row '.comment_total = 101' "more than 100 comments, which the engine cannot read" ""
   row "$FINDINGS | .comments = [counts(1)]" "the AI review counts findings, but the engine finds none in its comments" ""
   row '.checks[0].checkSuite = "x"' "could not read the checks of PR #7" ""
-  row '.body = ""' "the edge-case table is not complete: $NO_HEADING" "7 draft=true"
+  row '.bodyHTML = ""' "the edge-case table is not complete: $NO_HEADING" "7 draft=true"
   pr ".isDraft = false | .checks += [$review]"
   mv "$T/repo/.git/refs/replace" "$T/replace"
   dispatch once; eq "$(state 1 reason)" "could not read the diff of PR #7; see dispatch.log"
@@ -3058,7 +3102,7 @@ test_ci_cap_parks_instead_of_a_conflict_round() {
 }
 test_conflict_comes_before_the_edge_cases() {
   reported
-  checked "$CONFLICT | .body = \"\"" running "" ""
+  checked "$CONFLICT | .bodyHTML = \"\"" running "" ""
   has "$T/d/dispatch.log" "ABC-1: conflict round 1: PR #7 has merge conflicts"
 }
 test_ci_cap_parks_a_conflict_without_edge_cases() {
@@ -3066,7 +3110,7 @@ test_ci_cap_parks_a_conflict_without_edge_cases() {
   config CI_CAP=1
   reported
   echo "$SHA" > "$T/d/push-guard/ABC-1/pushes"
-  checked "$CONFLICT | .body = \"\"" parked review-cap ""
+  checked "$CONFLICT | .bodyHTML = \"\"" parked review-cap ""
   parked_once "PR #7 has merge conflicts, and no round is left under CI_CAP=1"
 }
 test_conflict_round_is_no_way_around_the_review_cap() {

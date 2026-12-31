@@ -315,8 +315,8 @@ for each one, before it writes the implementation. The table goes into the descr
 
 The ready check refuses the pull request in these cases:
 
-- The description has no heading `## Edge cases`. Its case does not matter. An HTML comment or a fenced
-  code block does not count.
+- The description has no heading `## Edge cases`. Its case does not matter. The engine reads the description as GitHub
+  shows it, so a heading or a table in an HTML comment or a code block does not count.
 - The section, which ends at the next heading of level 1 or 2, has no table with rows and a column `Test` or `Tests`. For
   a change that parses and matches no input, the line `None: <reason>` replaces the table.
 - A row names no test in backticks in that column. As on GitHub, text directly below the table is a row, so put an empty
