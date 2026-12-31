@@ -29,14 +29,14 @@ local review runs only if the project sets `LOCAL_REVIEW`. The [full state machi
 
 ## Why it stopped
 
-The table has each reason for which a session or a ticket stops. `status` shows the reason, but for `review-cap` only
-that word. `dispatch.log` and `NOTIFY_CMD` also have the text after it.
+The table has each reason for which a session or a ticket stops. `status` shows it. The text in `<>` varies, or can be
+missing.
 
 - `parked`: another attempt would fail the same way. A new [input](../README.md#parked-tickets), such as a comment of a
   person on the pull request, resumes the ticket whatever the reason is. With `review-cap`, that also sets the counts of
-  the [caps](../README.md#caps) to zero. Without a pull request, only two things resume it: the
-  end of the other ticket in `blocked-by:<ticket>`, or a new pull request from the branch. In any other case, commit or
-  discard the uncommitted files in its worktree, run `cleanup`, and queue the ticket again.
+  the [caps](../README.md#caps) to zero. Without a pull request, only two things resume it: the end of every blocker, if
+  it is parked for one, or a new pull request from the branch. In any other case, commit or discard the uncommitted files
+  in its worktree, run `cleanup`, and queue the ticket again.
 - `stuck`: the engine cannot go on. Each start of `run` tries the ticket again, unless it is held. To retry it without a
   restart, add it to the queue again.
 - `waiting`: the engine resumes the ticket when a slot is free and it is not blocked or held.
@@ -47,14 +47,18 @@ A merge of its pull request ends each of these.
 | --- | --- | --- | --- |
 | `parked` | `review-cap` | Nothing. | Always. The session says that it has used up a limit, for example one in your prompt. Read its last message in `logs/`, and comment how to go on. |
 | `parked` | `review-cap: a push was refused because of CI_CAP=<CI_CAP>` | Nothing. | Always. Find out why it needed so many pushes. Then comment to allow more, or raise `CI_CAP` first. |
-| `parked` | `review-cap: the local review still finds DEFECTs, see state/<ticket>.reviews: <findings>` | Nothing. | Always. Decide whether the findings are right, and comment how to settle them. Without a pull request, settle them on the branch, run `cleanup` and queue the ticket again. |
+| `parked` | `review-cap: <a push was refused because >a DEFECT that was already reported is back<: findings>` | Nothing. | Always. Decide whether the finding is right, and comment how to settle it. |
+| `parked` | `review-cap: <a push was refused because >the DEFECT count did not drop, from <number> to <number><: findings>` | Nothing. | Always. The last fixes did not lower the number of DEFECTs. Comment how to settle the findings, or split the ticket. |
+| `parked` | `review-cap: <a push was refused because >all <REVIEW_CAP> reviews are used (REVIEW_CAP)<, and the last one found a DEFECT>` | Nothing. | Always. Look at the findings that are left. Then comment to allow more reviews, or raise `REVIEW_CAP` first. |
 | `parked` | `review-cap: the review verdict is BLOCK after a fix round at this head: <detail>` | Nothing. | Always. The round did not settle the findings, and the same head gets no other round. Comment how to settle them, with a push or a new review. |
-| `parked` | `review-cap: no fix round is left under <detail>` | Nothing. | Always. Look at the findings that are left. Then comment to allow more rounds, or raise the cap first. |
-| `parked` | `review-cap: PR #<pr> has merge conflicts, and no round is left under <detail>` | Nothing. | Always. Comment to allow another round, or merge the base branch into the branch yourself. |
+| `parked` | `review-cap: no fix round is left because <detail>` | Nothing. | Always. `<detail>` lists the findings that are left and says why, such as `CI_CAP` or one of the three reasons above. Do what the row of that reason says. If the engine could not read its reviews, comment to start a new record. |
+| `parked` | `review-cap: PR #<pr> has merge conflicts, and no round is left because <detail>` | Nothing. | Always. Comment to allow another round, or merge the base branch into the branch yourself. |
 | `parked` | `size-limit` | Nothing. | Always. Split the ticket, or comment that the size is fine. |
 | `parked` | `nit-hold` | Nothing. | Always. Comment which NITs to fix and which can stay. |
 | `parked` | `awaiting-human` | Nothing. | Always. `result` in the state file has what the session reported. Decide or do it, and comment. |
-| `parked` | `blocked-by:<ticket>` | The other ticket is finished: its pull request is merged into `BASE_BRANCH`, or its Linear issue is closed. | Only if the other ticket has stopped, or does not block this one. |
+| `parked` | `blocked-by:<ticket>` | Every blocker of the ticket is finished: its pull request is merged into `BASE_BRANCH`, or its Linear issue is Done. | Only if the other ticket has stopped, or does not block this one. |
+| `parked` | `blocker-canceled:<ticket>` | Every blocker of the ticket is finished after all, also the canceled one. | Usually, because a canceled ticket is rarely finished later. Reopen the Linear issue of the blocker, or remove it from the `Blocked by:` line in the ticket file. If the session named it, comment on the pull request instead. [Queue a ticket](../README.md#queue-a-ticket) has the details. |
+| `parked` | `awaiting-human: its session reported blocked-by:<ticket> again after it was resumed because that is finished` | Nothing. | Always. Find out what the session still misses from the other ticket, and comment on the pull request. |
 | `stuck` | `no ticket file` | Nothing. A restart finds the same. | Always. Write `tickets/<ticket>.md`, and queue the ticket again. |
 | `stuck` | `<worktree> exists but was not created by the dispatcher` | Nothing. A restart finds the same. | Always. Move the directory away, and queue the ticket again. |
 | `stuck` | `git worktree add failed; see dispatch.log` | A start of `run`, if the cause is gone. | If it fails again. `dispatch.log` has the error of git. |
@@ -104,6 +108,7 @@ flowchart TD
   queued -->|launch| running
   queued -->|pull request already merged| merged
   queued -->|cannot start| stuck
+  queued -->|a blocker is canceled| parked
   queued -->|cleanup| removed
   running -->|DISPATCH_RESULT: ready| done
   running -->|DISPATCH_RESULT: ready, but the review verdict at the head is BLOCK| fix_round
@@ -115,16 +120,18 @@ flowchart TD
   running -->|git push| local_review
   local_review -->|none, the push goes on| running
   local_review -->|DEFECT, the push is refused| running
-  local_review -->|DEFECT in the second commit in a row| parked
+  local_review -->|DEFECT, and the reviews make no progress or REVIEW_CAP is used up| parked
   waiting -->|resume| running
   waiting -->|merge detected| merged
   waiting -->|cannot start| stuck
+  waiting -->|a blocker is canceled| parked
   waiting -->|cleanup| removed
   stuck -->|queued again| running
+  stuck -->|queued again, but a blocker is canceled| parked
   stuck -->|restart of run, unless held| waiting
   stuck -->|merge detected| merged
   stuck -->|cleanup| removed
-  parked -->|an input changed| waiting
+  parked -->|an input changed, or every blocker is finished| waiting
   parked -->|merge detected| merged
   parked -->|cleanup| removed
   done -->|cleanup| removed
@@ -151,7 +158,7 @@ flowchart TD
   in_review -->|merge conflicts, first time at this head, becomes a draft| conflict_round
   conflict_round -->|resumes the session| waiting
   conflict_round -->|one push, new CI run| in_review
-  in_review -->|needs a round that REVIEW_CAP or CI_CAP does not allow, becomes a draft| parked
+  in_review -->|needs a round, but the reviews make no progress or REVIEW_CAP or CI_CAP is used up, becomes a draft| parked
   ready_to_merge -->|merge detected| merged
   merged -->|cleanup| removed
 ```
@@ -162,13 +169,16 @@ flowchart TD
 - **Watchdog.** It stops a session that has run for `JOB_BUDGET` seconds, whose output has not grown for
   `STALL_TIMEOUT` seconds, or whose branch has had no new commit for `PROGRESS_TIMEOUT` seconds. If the session has
   not reported a result, the ticket then resumes, up to `MAX_RESUMES` times, and after that it is `stuck`.
-- **Park.** The engine reads the [reason](#why-it-stopped) from the session's result before it considers a resume, except
-  that the limit of the local review counts whatever the result says. The review verdict `BLOCK` at a head that has had
-  its rounds also parks the ticket, as `review-cap`. So does a round or a push that `REVIEW_CAP` or `CI_CAP` does not allow,
-  unless the session gives another reason. The engine then reports the reason once and records the ticket's
-  inputs: the base of its pull request, whether the blocker is finished, and the last decisions of a person. These are a
-  change of a label, a comment, a mark as ready, an approval and the resolved review threads. It compares them later, for
-  one parked ticket in each pass, and the ticket becomes `waiting` when one is new.
+- **Park.** The engine finds the [reason](#why-it-stopped) `blocker-canceled:<ticket>` itself, when it starts a ticket or
+  checks its blockers. It reads the others from the session's result before it considers a resume, except that the hook's
+  refusal of a push after a review with a DEFECT counts whatever the result says. The review verdict `BLOCK` at a head
+  that has had its rounds also parks the ticket, as `review-cap`. So does a round or a push that the progress of the
+  reviews, `REVIEW_CAP` or `CI_CAP` does not allow, unless the session gives another reason after such a push. The engine
+  then reports the reason once and records the ticket's inputs: the base of its pull request and the last decisions of a
+  person. These are a change of a label, a comment, a mark as ready, an approval and the resolved review threads. It
+  compares them later, for one parked ticket in each pass, and the ticket becomes `waiting` when one is new. A ticket that
+  is parked for a blocker also becomes `waiting` once every blocker is finished, which the engine checks for all of these
+  tickets in each pass.
   [Parked tickets](../README.md#parked-tickets) says what counts. The queue and a restart of `run` leave the ticket alone.
   `cleanup` and a merge of its pull request also end the status.
 - **Ready check.** In every pass the engine checks the pull request that the session reported, at the reported head
@@ -185,23 +195,27 @@ flowchart TD
   verdict that arrives later. [Review findings](../README.md#review-findings) has the order and the exceptions.
 - **Fix round.** The ticket goes through `waiting` and `running` like a resume. [Fix rounds](../README.md#fix-rounds) has
   the rules.
+- **Progress.** Fix rounds and full reviews go on while each review finds fewer DEFECTs than the one before. The ticket is
+  parked if a DEFECT that was already reported is back, if the count did not drop, or after `REVIEW_CAP` reviews in total.
+  [Progress of the reviews](../README.md#progress-of-the-reviews) has the rules.
 - **Ticket for a rule.** It is a new ticket, and the one with the finding goes on as before.
   [Rules against recurring findings](../README.md#rules-against-recurring-findings) says when the engine files it.
 - **Conflict round.** It takes the same way as a fix round. [Conflict rounds](../README.md#conflict-rounds) has the
   rules.
 - **Merged.** Only `cleanup` removes a merged ticket for now. Automatic cleanup is planned.
-- **Hold and blockers.** Neither is a status, and a `Blocked by:` line in the ticket does not park it. They only stop
-  the engine from starting or resuming a ticket, until `release` or until each blocker has a pull request that is
-  merged into `BASE_BRANCH`, or its Linear issue is Done or Canceled. A blocker that is only `done`, `in_review` or
-  `ready_to_merge` still blocks. A running session continues.
+- **Hold and blockers.** Neither is a status, and an open blocker in a `Blocked by:` line does not park the ticket. They
+  only stop the engine from starting or resuming a ticket, until `release` or until each blocker has a pull request that
+  is merged into `BASE_BRANCH`, or its Linear issue is Done. A blocker that is only `done`, `in_review` or
+  `ready_to_merge` still blocks. One that is canceled in Linear and not merged parks the ticket, because it will never be
+  finished. A running session continues.
 - **Local gate.** The engine puts `GATES` in the prompt, and the session runs it. The engine does not check it.
 - **Self-review.** A session can start `self-review.sh` before a push. It refuses more reviews than
   [the limit](../README.md#self-reviews) allows.
 - **Push.** The session pushes the ticket branch to the branch of the same name on `origin`. A git hook refuses a
-  push to the base branch or the default branch, and every push after `CI_CAP`.
+  push to the base branch or the default branch, every push after `CI_CAP`, and every push after reviews without progress.
 - **Local review.** If the project sets `LOCAL_REVIEW`, the same hook runs the review of the CI on the pushed commit, and
-  refuses the push if it finds a DEFECT. The status stays `running`. After the second reviewed commit in a row with a DEFECT,
-  the engine parks the ticket when its session ends. [Local review](../README.md#local-review) has the rules.
+  refuses the push if it finds a DEFECT. The status stays `running`. If the reviews make no
+  progress, the engine parks the ticket when its session ends. [Local review](../README.md#local-review) has the rules.
 
 ## Planned
 
@@ -230,8 +244,8 @@ Not implemented yet, by the ticket that will add it.
   `:::step`. Each line and each box needs its own line of text, and every end needs a box.
 
 `STOP_REASONS` in `dispatch.sh` declares why a ticket stops, together with the rows of `PR_ACTIONS` that have the action
-`park`. The engine takes the text of a reason from there. For a new reason, add a row to both tables, and a test that
-stops a ticket for it. The check fails in these cases:
+`park`. The engine takes the text of a reason from there, except for the three texts in `reviews.sh`. For a new reason, add
+a row to both tables, and a test that stops a ticket for it. The check fails in these cases:
 
 - [Why it stopped](#why-it-stopped) lacks one of these reasons, has another one, or has an empty cell.
 - The code names a reason that has no row, or a row is never used.

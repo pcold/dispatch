@@ -3,7 +3,7 @@
 # Reviews the commits of the ticket's branch in a Claude session of its own, before they are pushed. A dispatched session
 # runs it. It allows one review before each push, and a second one only if the first found something that blocks and the
 # diff has changed since. "interrogate" is a review by several models, which counts as one and needs a high-risk diff.
-# With LOCAL_REVIEW, the reviews of the pushes use up this limit, so it refuses both kinds.
+# With LOCAL_REVIEW, every push is reviewed already, so it refuses both kinds.
 # Exit code 0: reviewed. 1: failed, which does not count as a review. 3: refused.
 set -u
 kind="${1:-review}" n=0 result="" risky="" globs=()
