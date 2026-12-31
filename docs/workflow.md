@@ -33,6 +33,7 @@ flowchart TD
   queued -->|launch| running
   queued -->|pull request already merged| merged
   queued -->|cannot start| stuck
+  queued -->|a blocker is canceled| parked
   queued -->|cleanup| removed
   running -->|DISPATCH_RESULT: ready| done
   running -->|DISPATCH_RESULT: ready, but the review verdict at the head is BLOCK| fix_round
@@ -48,12 +49,14 @@ flowchart TD
   waiting -->|resume| running
   waiting -->|merge detected| merged
   waiting -->|cannot start| stuck
+  waiting -->|a blocker is canceled| parked
   waiting -->|cleanup| removed
   stuck -->|queued again| running
+  stuck -->|queued again, but a blocker is canceled| parked
   stuck -->|restart of run, unless held| waiting
   stuck -->|merge detected| merged
   stuck -->|cleanup| removed
-  parked -->|an input changed| waiting
+  parked -->|an input changed, or every blocker is finished| waiting
   parked -->|merge detected| merged
   parked -->|cleanup| removed
   done -->|cleanup| removed
@@ -102,14 +105,16 @@ flowchart TD
 - **Watchdog.** It stops a session that has run for `JOB_BUDGET` seconds, whose output has not grown for
   `STALL_TIMEOUT` seconds, or whose branch has had no new commit for `PROGRESS_TIMEOUT` seconds. If the session has
   not reported a result, the ticket then resumes, up to `MAX_RESUMES` times, and after that it is `stuck`.
-- **Park.** A `parked` ticket has one of these reasons: `review-cap`, `size-limit`, `nit-hold`, `awaiting-human` or
-  `blocked-by:<ticket>`. The engine reads it from the session's result before it considers a resume, except that the
+- **Park.** A `parked` ticket has one of these reasons: `review-cap`, `size-limit`, `nit-hold`, `awaiting-human`,
+  `blocked-by:<ticket>` or `blocker-canceled:<ticket>`. The engine finds the last one itself, when it starts a ticket or
+  checks its blockers. It reads the others from the session's result before it considers a resume, except that the
   limit of the local review counts whatever the result says. The review verdict `BLOCK` at a head that has had its
   rounds also parks the ticket, as `review-cap`. So does a round or a push that `REVIEW_CAP` or `CI_CAP` does not allow,
   unless the session gives another reason. The engine then reports the reason once and records the ticket's
-  inputs: the base of its pull request, whether the blocker is finished, and the last decisions of a person. These are a
-  change of a label, a comment, a mark as ready, an approval and the resolved review threads. It compares them later, for
-  one parked ticket in each pass, and the ticket becomes `waiting` when one is new.
+  inputs: the base of its pull request and the last decisions of a person. These are a change of a label, a comment, a
+  mark as ready, an approval and the resolved review threads. It compares them later, for one parked ticket in each pass,
+  and the ticket becomes `waiting` when one is new. A ticket that is parked for a blocker also becomes `waiting` once
+  every blocker is finished, which the engine checks for all of these tickets in each pass.
   [Parked tickets](../README.md#parked-tickets) says what counts. The queue and a restart of `run` leave the ticket alone.
   `cleanup` and a merge of its pull request also end the status.
 - **Ready check.** In every pass the engine checks the pull request that the session reported, at the reported head
@@ -131,10 +136,11 @@ flowchart TD
 - **Conflict round.** It takes the same way as a fix round. [Conflict rounds](../README.md#conflict-rounds) has the
   rules.
 - **Merged.** Only `cleanup` removes a merged ticket for now. Automatic cleanup is planned.
-- **Hold and blockers.** Neither is a status, and a `Blocked by:` line in the ticket does not park it. They only stop
-  the engine from starting or resuming a ticket, until `release` or until each blocker has a pull request that is
-  merged into `BASE_BRANCH`, or its Linear issue is Done or Canceled. A blocker that is only `done`, `in_review` or
-  `ready_to_merge` still blocks. A running session continues.
+- **Hold and blockers.** Neither is a status, and an open blocker in a `Blocked by:` line does not park the ticket. They
+  only stop the engine from starting or resuming a ticket, until `release` or until each blocker has a pull request that
+  is merged into `BASE_BRANCH`, or its Linear issue is Done. A blocker that is only `done`, `in_review` or
+  `ready_to_merge` still blocks. One that is canceled in Linear and not merged parks the ticket, because it will never be
+  finished. A running session continues.
 - **Local gate.** The engine puts `GATES` in the prompt, and the session runs it. The engine does not check it.
 - **Self-review.** A session can start `self-review.sh` before a push. It refuses more reviews than
   [the limit](../README.md#self-reviews) allows.

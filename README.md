@@ -56,9 +56,16 @@ finished, and then starts without further action. A blocker is finished in one o
     `BASE_BRANCH`.
   - The engine looks at the 200 most recently updated merges. It finds an older one only if the branch starts with
     `<BRANCH_PREFIX>/abc-10-`, or if the title, description or comments contain `ABC-10`.
-- The Linear issue is Done or Canceled, or in another state of these two types. This needs a
-  [Linear API key](#linear-api-key). It counts even if nothing was merged into `BASE_BRANCH`, so if Linear closes issues
-  on its own, let it do so only for merges into that branch.
+- The Linear issue is Done, or in another state of that type. This needs a [Linear API key](#linear-api-key). It
+  counts even if nothing was merged into `BASE_BRANCH`, so if Linear closes issues on its own, let it do so only for
+  merges into that branch.
+
+If the Linear issue of a blocker is Canceled and nothing was merged for it, it will never be finished. The ticket is then
+[parked](#parked-tickets) as `blocker-canceled:ABC-10`, so that a person can decide. Reopen the issue of the blocker, or
+remove the blocker from the `Blocked by:` line in `tickets/ABC-12.md`. If the line names no other blocker, delete the
+whole line, because an empty one blocks the ticket. The ticket then goes on by itself once every blocker that is left is
+finished. If the session named the blocker, there is no such line to change, but a comment on the pull request lets the
+ticket go on without it. If there is no pull request, run `cleanup` and add the ticket to the queue again.
 
 The statuses `done`, `in_review` and `ready_to_merge` are not enough, because the pull request is still open. A
 mention such as `Closes ABC-10` in a description is not enough either.
@@ -105,8 +112,8 @@ A session works on the text of the issue with the permissions of `PERMISSION_MOD
 label can therefore give it instructions, so only use this in a team that you trust.
 
 The engine writes `tickets/ABC-12.md` from `TICKET_TEMPLATE` and adds a `Blocked by:` line with the issues that block this
-one in Linear and are not closed. It then adds the ticket to the end of the queue, the most urgent and then the oldest
-issue first.
+one in Linear and are not Done. One that is Canceled and not merged therefore [parks the ticket](#queue-a-ticket). The
+engine then adds the ticket to the end of the queue, the most urgent and then the oldest issue first.
 
 - It skips an issue that is in the queue, has a status, or has an open pull request. The title of that pull request must
   start with `ABC-12:`, or its branch must match `*/abc-12-*`. A pull request from a fork does not count.
@@ -115,8 +122,9 @@ issue first.
   `release` the ticket after the next pass has queued it again.
 - To stop a queued ticket, remove the label and then the line in the queue, or use `hold`. If you only remove the line,
   the next pass adds it again.
-- An issue of another team that blocks this one blocks the ticket until you remove it from the ticket file. The same
-  applies to the text `more relations than the engine reads`, which stands for the relations after the first 250.
+- An issue of another team that blocks this one and is not Done, also a Canceled one, blocks the ticket until you remove
+  it from the ticket file. The same applies to the text `more relations than the engine reads`, which stands for the
+  relations after the first 250.
 - If Linear or GitHub does not answer one of the requests, the pass queues no issue, and the next pass tries again.
 
 ## Pushes
@@ -487,7 +495,7 @@ the dispatcher, to send events to a routine. The machine file has priority. The 
 | `ready` | The ticket became `ready_to_merge`. Once for each pull request and head. |
 | `merged` | The pull request is merged. |
 | `stuck` | The ticket became `stuck`. `note` has the reason, which can contain text from the session. |
-| `parked` | The ticket became `parked`. `note` has the [reason](#parked-tickets), and for `review-cap` also the details that the engine has. |
+| `parked` | The ticket became `parked`. `note` has the [reason](#parked-tickets), and for `review-cap`, or `awaiting-human` after a [repeated `blocked-by:`](#parked-tickets), also the details that the engine has. |
 
 The body is JSON with the strings `id`, `event`, `ticket`, `pr`, `sha` and `note`, and the number `time`, the Unix
 time of the event. After a failure, events can arrive in another order, so compare `time`. `note` has at most 300
@@ -521,8 +529,9 @@ its pull request is merged or not ready any more, or if you ran `cleanup` for it
 - Both ways give the ticket its full number of resumes again. A start of `run` does so for `running` and
   `waiting` tickets too.
 - When a ticket becomes `stuck`, the engine runs `NOTIFY_CMD stuck <ticket> <reason>`. For a parked ticket it runs
-  `NOTIFY_CMD parked <ticket> <reason>`, and `review-cap` can have `: <detail>` after it. The reason can contain text
-  from the session or a review, so treat it as untrusted.
+  `NOTIFY_CMD parked <ticket> <reason>`. `review-cap`, and `awaiting-human` after a
+  [repeated `blocked-by:`](#parked-tickets), can have `: <detail>` after it. The reason can contain text from the session
+  or a review, so treat it as untrusted.
 
 A ticket that is `running`, `waiting`, `parked`, `done`, `in_review`, `ready_to_merge` or `merged` is not launched
 again from the queue. `cleanup` removes its worktree and its state, so you can queue it again. It refuses to remove a
@@ -532,7 +541,7 @@ stays after `cleanup`, so `release` the ticket before you queue it again.
 ## Parked tickets
 
 A session that a rule stops ends with `DISPATCH_RESULT: parked <reason>`. The ticket is then `parked`, and `reason` in
-its state file is exactly one of these:
+its state file is one of these:
 
 | Reason | Meaning |
 | --- | --- |
@@ -540,11 +549,12 @@ its state file is exactly one of these:
 | `size-limit` | The change is larger than the project allows. |
 | `nit-hold` | Only minor review findings are left, and the project does not let the session go on. |
 | `awaiting-human` | A person must decide or do something first. |
-| `blocked-by:ABC-10` | Another ticket must be finished first. |
+| `blocked-by:ABC-10` | Another ticket must be finished first. The reason names the one that the ticket waits for now. |
+| `blocker-canceled:ABC-10` | A blocker is [canceled](#queue-a-ticket). Only the engine gives this reason, also to a ticket that never started. |
 
-- The engine checks only `review-cap`, with the [caps](#caps), the limit of the [local review](#local-review) and the
-  [verdict](#review-findings) `BLOCK` after a round. It tells the session about the reasons, and your prompt says when
-  they apply.
+- Of the reasons that a session can give, the engine checks only `review-cap`, with the [caps](#caps), the limit of the
+  [local review](#local-review) and the [verdict](#review-findings) `BLOCK` after a round. It tells the session about the
+  reasons, and your prompt says when they apply.
 - `DISPATCH_RESULT: stuck <reason>` also parks the ticket if the text after `stuck` starts with one of these reasons,
   and a space, `,`, `;`, `:` or the end of the line follows, with or without one `.` before it. With any other text, for
   example `size-limit.txt is missing`, the ticket is `stuck`.
@@ -552,7 +562,9 @@ its state file is exactly one of these:
 - `blocked-by:` needs the full ID of a ticket of `LINEAR_TEAM`. Without one, it counts as other text.
 - The queue and a restart of `run` refuse a parked ticket. A queue line for it is dropped, and `dispatch.log` says why.
 - Each time a ticket is parked, the engine runs `NOTIFY_CMD` and sends the event `parked` once. Later passes and
-  restarts do not repeat it. `status` lists the parked tickets with their reasons.
+  restarts do not repeat it. A parked ticket whose blocker is canceled is parked again with the new reason, and keeps its
+  recorded inputs. If GitHub or Linear does not answer later, the reason stays. `status` lists the parked tickets with
+  their reasons.
 - If its pull request is merged, the ticket becomes `merged`.
 
 When it parks a ticket, the engine records these inputs, and later compares them. If one of them is new, whatever the
@@ -567,27 +579,27 @@ the session say which one it was: `base`, `labels`, `comments`, `ready`, `approv
 | Ready | A person marked the pull request ready. It [stays ready](#ready-check) when the ticket resumes. |
 | Approval | A person approved the pull request. |
 | Threads | A person resolved a review thread. |
-| Blocker | The ticket in `blocked-by:` is finished, by the same rules as for a [`Blocked by:` line](#queue-a-ticket). |
+| Blocker | The ticket is parked for a blocker, and every blocker is [finished](#queue-a-ticket): the one that its session named and those in its `Blocked by:` line. |
 
 - A label change, a comment, a mark as ready, an approval or a resolved thread of a bot or a GitHub app is not an input. A
   comment that starts with `🤖 dispatch:` from the account of the engine is none either. A workflow that uses the token of
   a person counts as that person. For the base and the blocker, it does not matter who changed them.
 - The author of a comment or an approval must be the owner, a member or a collaborator of the repository, so a stranger
   cannot start sessions.
-- Each pass checks one parked ticket, in turn, for its inputs and for a merge. The number of parked tickets therefore does
-  not change how many requests the engine sends. With 10 of them and the default `LOOP_SLEEP`, each is checked about
-  every 5 minutes.
+- Each pass checks the blockers of every ticket that is parked for one, as it does for the tickets in the queue.
+- For the other inputs and for a merge, each pass checks one parked ticket, in turn. Their number therefore does not
+  change how many requests that takes. With 10 of them and the default `LOOP_SLEEP`, each is checked about every 5 minutes.
 - Pushes that do not change the base, edited comments and threads that a person opens again are not inputs. The engine
   compares how many of the last 100 threads of a pull request are resolved. So it sees no change if a person resolves an
   older thread, or opens one thread and resolves another between two checks.
 - The engine records the inputs when it parks the ticket, usually when it collects the result of the session. A change
-  before that, for example while the loop is stopped, does not count. Add another comment then.
+  before that, for example while the loop is stopped, does not count. Add another comment then. A blocker that was
+  finished before that does count.
+- If a session reports the same `blocked-by:` again after the ticket resumed because that blocker is finished, the ticket is
+  parked as `awaiting-human`, so that it does not run again and again.
 - If GitHub does not answer, the ticket stays parked. If that happens when it is parked, or if an older engine parked it,
   the next check that gets an answer records the inputs.
-- The engine asks GitHub and Linear separately about the blocker. If one of them does not answer when the ticket is
-  parked, its first answer is recorded and does not restart the ticket, because the blocker may have been finished
-  before.
-- Without a pull request, only a finished blocker or a new pull request is an input. To start the ticket again in any
+- Without a pull request, only finished blockers or a new pull request is an input. To start the ticket again in any
   other case, commit or discard the uncommitted files in its worktree, run `cleanup` and add the ticket to the queue. It
   continues from its branch if that has unpushed commits or is on `origin`.
 
@@ -731,10 +743,11 @@ ticket branch that is older than the file does not have it either.
 To let the engine ask Linear about blockers, [pull ready issues](#pull-ready-issues-from-linear), move issues to In
 Progress and file [tickets for rules](#rules-against-recurring-findings), set `LINEAR_API_KEY` in the environment of the
 dispatcher to a personal API key. For blockers, a read-only key is enough. If you use one, set `RULE_AFTER_DEFECTS` and
-`RULE_AFTER_NITS` to `0`, and do not set `PULL_LABEL`. `LINEAR_API_KEY` comes only from the environment, and a config
-or machine file that sets it is refused. The engine then also needs `curl`. It does not log the key or pass it on to the
-sessions, `gh`, `NOTIFY_CMD` or `FINDINGS_GATE`. Without the key, or if Linear does not answer, only a merged pull request finishes
-a blocker, and the engine files no tickets. With `PULL_LABEL`, `run` and `once` do not start without the key.
+`RULE_AFTER_NITS` to `0`, and do not set `PULL_LABEL`. `LINEAR_API_KEY` comes only from the environment, and a config or
+machine file that sets it is refused. The engine then also needs `curl`. It does not log the key or pass it on to the
+sessions, `gh`, `NOTIFY_CMD` or `FINDINGS_GATE`. Without the key, or if Linear does not answer, only a merged pull
+request finishes a blocker, the engine does not see that one is canceled, and it files no tickets. With `PULL_LABEL`,
+`run` and `once` do not start without the key.
 
 When the engine starts a new session for a ticket, it moves the Linear issue to the first state of the type "started" in
 the issue's team, which is usually In Progress. It only moves an issue forward, from a state of the type "triage",
@@ -745,7 +758,9 @@ resumes a session, so it does not try a failed move again then. Without the key,
 ## Files in `DISPATCH_HOME`
 
 - `state/ABC-12.state` has one `key=value` line each for status, reason, attempt, resumes, pid, log, budget, progress,
-  commit, worktree, branch, session, began, exit_code, result, round, conflict, inputs, checked, unparked and marked.
+  commit, worktree, branch, session, began, exit_code, result, round, conflict, inputs, checked, unparked, marked,
+  blocker and unblocked. `blocker` is the one that the session named, or `none`, and `unblocked` has those that were
+  finished when the ticket resumed.
   `state/ABC-12.exit` is an exit code that the loop has not collected yet. `state/ABC-12.held` marks a held ticket.
   `state/ABC-12.round` has the tasks of a fix round or conflict round that has not ended. `state/ABC-12.reviews` has the
   [local reviews](#local-review).

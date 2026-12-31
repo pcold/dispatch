@@ -1160,8 +1160,7 @@ test_size_limit_parks() { parks size-limit "DISPATCH_RESULT: parked size-limit";
 test_nit_hold_parks() { parks nit-hold "DISPATCH_RESULT: parked nit-hold"; }
 test_awaiting_human_parks() { parks awaiting-human "DISPATCH_RESULT: parked awaiting-human" 1; }
 test_blocked_by_parks() {
-  # The blocker is merged already, so that is no change.
-  merged other "ABC-9: x"
+  merged other "ABC-8: x"
   parks blocked-by:ABC-9 "DISPATCH_RESULT: parked blocked-by:ABC-9"
 }
 BASE1=1111111111111111111111111111111111111111 BASE2=2222222222222222222222222222222222222222
@@ -1187,14 +1186,14 @@ stays_parked() { # <what changed>
   dispatch once
   eq "$1: $(state 1 status) $(state 1 attempt)" "$1: parked 1"
 }
-unparks() { # <reason> <what changed>
+unparks() { # <reason> <what changed> [reason at first, if it was another one]
   dispatch once; eventually started 2
   eq "$(state 1 status) $(state 1 attempt) $(state 1 resumes)" "running 2 0"
   has "$STUB/calls/ABC-1/args" --resume
   has "$T/d/dispatch.log" "ABC-1: no longer parked, because of a change: $2"
   has "$STUB/calls/ABC-1/stdin" "This ticket was parked: $1. Since then there is a new input: $2."
   eventually test -s "$T/notified"
-  eq "$(cat "$T/notified")" "parked ABC-1 $1"
+  eq "$(cat "$T/notified")" "parked ABC-1 ${3:-$1}"
 }
 test_label_unparks_review_cap() {
   parked_with_inputs review-cap
@@ -1260,48 +1259,151 @@ test_finished_blocker_unparks_blocked_by() {
   merged other "ABC-8: x"; stays_parked "merge of another ticket"
   merged other "ABC-9: x"; unparks blocked-by:ABC-9 blocker
 }
-test_blocker_that_is_closed_in_linear_unparks() {
+test_blocker_that_is_done_in_linear_unparks() {
   export LINEAR_API_KEY=key
   echo started > "$STUB/linear/ABC-9"
   parked_with_inputs blocked-by:ABC-9
   touch "$STUB/linear-down"; stays_parked "Linear is down"
   rm "${STUB:?}/linear-down"; echo completed > "$STUB/linear/ABC-9"; unparks blocked-by:ABC-9 blocker
 }
-test_blocker_of_which_one_source_is_unknown() {
-  local case down before recorded later after
+test_blocker_that_finished_before_the_park_unparks_once() {
+  queue 1
+  dispatch once; eventually started 1
+  merged other "ABC-9: x"
+  finish 1 0 "DISPATCH_RESULT: parked blocked-by:ABC-9"; dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "parked blocked-by:ABC-9"
+  unparks blocked-by:ABC-9 blocker
+  has "$T/d/dispatch.log" "ABC-1: every blocker is finished"
+  # A session that does not accept that must not run again and again.
+  finish 1 0 "DISPATCH_RESULT: parked blocked-by:ABC-9"; dispatch once; dispatch once
+  eq "$(state 1 status) $(state 1 reason) $(state 1 attempt)" "parked awaiting-human 2"
+  has "$T/d/dispatch.log" "ABC-1: parked: awaiting-human: its session reported blocked-by:ABC-9 again"
+  repeat_is_notified() { grep -q "^parked ABC-1 awaiting-human: its session reported blocked-by:ABC-9 again" "$T/notified"; }
+  eventually repeat_is_notified
+}
+test_blocker_that_one_source_does_not_know() {
   export LINEAR_API_KEY=key
-  finished() { if [ "$1" = merged ]; then merged other "ABC-9: x"; else echo completed > "$STUB/linear/ABC-9"; fi; }
-  # <what is down when the ticket is parked> <what is finished before> <recorded then> <recorded later> [what is finished after, which restarts it]
-  while read -r case down before recorded later after; do
-    rm -f "${STUB:?}/order"
-    merged other "ABC-8: x"
-    echo started > "$STUB/linear/ABC-9"
-    [ "$before" = none ] || finished "$before"
-    queue 1
-    dispatch once; eventually started 1
-    touch "$STUB/$down"
-    finish 1 0 "DISPATCH_RESULT: parked blocked-by:ABC-9"; dispatch once; dispatch once
-    eq "$case: $(state 1 status) $(state 1 inputs)" "$case: parked 0 0 0 ${recorded/,/ } 0 0 0"
-    [ "$case" = still-down ] || rm "${STUB:?}/$down"
-    dispatch once; dispatch once
-    eq "$case: $(state 1 status) $(state 1 inputs)" "$case: parked 0 0 0 ${later/,/ } 0 0 0"
-    if [ "$after" = no-restart ]; then finished merged; finished closed; else finished "$after"; fi
-    dispatch once
-    if [ "$after" = no-restart ]; then eq "$case: $(state 1 status)" "$case: parked"; else
-      eventually started 2; finish 1 0 "DISPATCH_RESULT: parked size-limit"; dispatch once
-    fi
-    rm -f "${STUB:?}/$down"
-    dispatch cleanup 1
-  done << 'END'
-github-finished search-down merged -,0 1,0 no-restart
-linear-finished linear-down closed 0,- 0,1 no-restart
-github-later search-down none -,0 0,0 merged
-linear-later linear-down none 0,- 0,0 closed
-linear-error-finished linear-error closed 0,- 0,1 no-restart
-linear-error-later linear-error none 0,- 0,0 closed
-linear-error-merged linear-error none 0,- 0,0 merged
-still-down linear-down none 0,- 0,- merged
-END
+  echo started > "$STUB/linear/ABC-9"
+  parked_with_inputs blocked-by:ABC-9
+  merged other "ABC-8: x"
+  touch "$STUB/search-down" "$STUB/linear-error"; stays_parked "no answer"
+  echo completed > "$STUB/linear/ABC-9"; stays_parked "an error with HTTP 200"
+  rm "${STUB:?}/linear-error"; unparks blocked-by:ABC-9 blocker
+}
+test_every_parked_ticket_is_checked_for_its_blocker_in_each_pass() {
+  local n
+  config MAX_JOBS=3
+  queue 1 2 3
+  dispatch once; eventually started 3
+  for n in 1 2 3; do finish "$n" 0 "DISPATCH_RESULT: parked blocked-by:ABC-9"; done
+  dispatch once
+  merged other "ABC-9: x"; dispatch once; eventually started 6
+  eq "$(for n in 1 2 3; do state "$n" status; done | tr '\n' ' ')" "running running running "
+}
+test_parked_ticket_waits_for_the_blockers_in_its_file_too() {
+  parked_with_inputs blocked-by:ABC-9
+  echo "Blocked by: ABC-10, ABC-11" >> "$T/d/tickets/ABC-1.md"
+  merged other "ABC-9: x"; stays_parked "blockers in the ticket file"
+  has <(dispatch status) "parked: ABC-1 (blocked-by:ABC-10) "
+  jq -n '[9, 10, 11] | map({headRefName: "other", title: "ABC-\(.): x"})' > "$STUB/merged.json"
+  unparks blocked-by:ABC-10 blocker blocked-by:ABC-9
+}
+test_blocker_in_the_file_that_is_reported_after_it_finished() {
+  parked_with_inputs blocked-by:ABC-9
+  echo "Blocked by: ABC-10, ABC-11" >> "$T/d/tickets/ABC-1.md"
+  jq -n '[9, 10, 11] | map({headRefName: "other", title: "ABC-\(.): x"})' > "$STUB/merged.json"
+  unparks blocked-by:ABC-9 blocker
+  finish 1 0 "DISPATCH_RESULT: parked blocked-by:ABC-11"; dispatch once; dispatch once
+  eq "$(state 1 status) $(state 1 reason) $(state 1 attempt)" "parked awaiting-human 2"
+}
+test_older_engine_parked_it_for_a_blocker() {
+  parked_with_inputs blocked-by:ABC-9
+  # That engine saved the blocker only in the reason, and recorded here that it was merged before.
+  sed -e '/^blocker=/d' -e 's/^\(inputs=[^ ]* [^ ]* [^ ]*\) 0 0 /\1 1 - /' "$T/d/state/ABC-1.state" > "$T/state"
+  mv -f "$T/state" "$T/d/state/ABC-1.state"
+  echo "Blocked by: ABC-10" >> "$T/d/tickets/ABC-1.md"
+  merged other "ABC-10: x"; stays_parked "blocker in the reason"
+  merged other "ABC-9: x"; stays_parked "blocker in the ticket file"
+  jq -n '[9, 10] | map({headRefName: "other", title: "ABC-\(.): x"})' > "$STUB/merged.json"
+  unparks blocked-by:ABC-10 blocker blocked-by:ABC-9
+}
+notes() { sent '"\(.event) \(.note),"'; }
+test_canceled_blocker_changes_the_reason_of_a_parked_ticket() {
+  local down
+  webhook
+  export LINEAR_API_KEY=key
+  echo started > "$STUB/linear/ABC-9"
+  parked_with_inputs blocked-by:ABC-9
+  merged other "ABC-8: x"
+  echo canceled > "$STUB/linear/ABC-9"
+  touch "$STUB/search-down"; stays_parked "GitHub does not say if it is merged"
+  eq "$(state 1 reason)" "blocked-by:ABC-9"
+  rm "${STUB:?}/search-down"; stays_parked "canceled"; stays_parked "canceled before"
+  # A missing answer does not change the reason, so the next one does not report it again.
+  for down in linear-down linear-error search-down gh-down; do
+    touch "$STUB/$down"; stays_parked "$down"
+    eq "$down: $(state 1 reason)" "$down: blocker-canceled:ABC-9"
+    rm "${STUB:?}/$down"; stays_parked "after $down"
+  done
+  has <(dispatch status) "parked: ABC-1 (blocker-canceled:ABC-9) "
+  has "$T/d/dispatch.log" "ABC-1: parked: blocker-canceled:ABC-9"
+  two_lines() { [ "$(wc -l < "$T/notified" | tr -d ' ')" = 2 ]; }
+  eventually two_lines
+  eq "$(sort "$T/notified" | tr '\n' ,)" "parked ABC-1 blocked-by:ABC-9,parked ABC-1 blocker-canceled:ABC-9,"
+  eq "$(notes)" "parked blocked-by:ABC-9, parked blocker-canceled:ABC-9, "
+  # A person can reopen the issue and finish it.
+  echo started > "$STUB/linear/ABC-9"; stays_parked "open again"
+  eq "$(state 1 reason)" "blocked-by:ABC-9"
+  echo completed > "$STUB/linear/ABC-9"; dispatch once; eventually started 2
+}
+test_comment_unparks_a_ticket_whose_blocker_is_canceled() {
+  export LINEAR_API_KEY=key
+  echo started > "$STUB/linear/ABC-9"
+  parked_with_inputs blocked-by:ABC-9
+  # The new reason must not hide a comment that no pass has seen yet.
+  inputs '.[0].comments.nodes += [owner(2; "Go on without it.")]'
+  echo canceled > "$STUB/linear/ABC-9"; dispatch once; eventually started 2
+  has "$STUB/calls/ABC-1/stdin" "This ticket was parked: blocker-canceled:ABC-9. Since then there is a new input: comments."
+}
+test_canceled_blocker_parks_a_queued_ticket() {
+  export LINEAR_API_KEY=lin_secret
+  queue 1
+  echo "Blocked by: ABC-11, ABC-12" >> "$T/d/tickets/ABC-1.md"
+  echo started > "$STUB/linear/ABC-11"; echo canceled > "$STUB/linear/ABC-12"
+  # Open pull requests of other tickets, which must stay as they are.
+  echo '[{"number":8,"state":"OPEN","headRefOid":"x","isDraft":false}]' > "$STUB/prs.json"
+  dispatch once; dispatch once
+  eq "$(state 1 status) $(state 1 reason) $(cat "$T/d/queue.txt")" "parked blocker-canceled:ABC-12 "
+  eventually test -s "$T/notified"
+  eq "$(cat "$T/notified")" "parked ABC-1 blocker-canceled:ABC-12"
+  # A person decides that it does not need that blocker.
+  sed 's/, ABC-12//' "$T/d/tickets/ABC-1.md" > "$T/ticket"; mv -f "$T/ticket" "$T/d/tickets/ABC-1.md"
+  dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "parked blocked-by:ABC-11"
+  rm "${STUB:?}/prs.json"
+  echo completed > "$STUB/linear/ABC-11"; dispatch once; eventually started 1
+  eq "$(state 1 status) $(cat "$STUB/flips" 2>/dev/null)" "running "
+  has "$STUB/calls/ABC-1/args" --session-id
+}
+test_canceled_blocker_parks_a_ticket_that_waits_or_is_stuck() {
+  export LINEAR_API_KEY=lin_secret
+  queue 1
+  dispatch once; eventually started 1
+  echo "Blocked by: ABC-12" >> "$T/d/tickets/ABC-1.md"
+  echo canceled > "$STUB/linear/ABC-12"
+  finish 1 0 ""; dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "parked blocker-canceled:ABC-12"
+  echo completed > "$STUB/linear/ABC-12"; dispatch once; eventually started 2
+  finish 1 0 "DISPATCH_RESULT: stuck x"; dispatch once
+  echo canceled > "$STUB/linear/ABC-12"
+  echo 1 >> "$T/d/queue.txt"; dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "parked blocker-canceled:ABC-12"
+}
+test_merged_blocker_that_is_canceled_is_finished() {
+  export LINEAR_API_KEY=lin_secret
+  blocked_ticket
+  echo canceled > "$STUB/linear/ABC-12"
+  merged other "ABC-12: x"; dispatch once; eventually started 1
 }
 test_pull_request_is_a_draft_before_a_parked_ticket_is_queued() {
   parked_with_inputs awaiting-human
@@ -1313,20 +1415,19 @@ test_pull_request_is_a_draft_before_a_parked_ticket_is_queued() {
   has "$T/d/dispatch.log" "ABC-1: PR #7 -> draft at $SHA: a resume is queued: a change: comments"
 }
 test_inputs_that_github_does_not_answer_are_no_change() {
-  merged other "ABC-9: x"
   queue 1
   dispatch once; eventually started 1
   touch "$STUB/gh-down"
-  finish 1 0 "DISPATCH_RESULT: parked blocked-by:ABC-9"; dispatch once
+  finish 1 0 "DISPATCH_RESULT: parked awaiting-human"; dispatch once
   eq "$(state 1 status) $(state 1 inputs)" "parked "
   # Like a ticket that an older engine parked. The first answer is what later ones are compared with.
   rm "${STUB:?}/gh-down"; stays_parked "first answer"
-  eq "$(state 1 inputs)" "0 0 0 1 - 0 0 0"
+  eq "$(state 1 inputs)" "0 0 0 0 0 0 0 0"
   touch "$STUB/gh-down"; stays_parked "GitHub is down"
-  rm "${STUB:?}/gh-down" "${STUB:?}/merged.json"; stays_parked "the blocker is not found any more"
+  rm "${STUB:?}/gh-down"
   echo '[{"headRefOid": "x", "labels": {"nodes": []}, "comments": {"nodes": []}, "reviews": {"nodes": []}, "marks": {"nodes": []}, "threads": {"nodes": []}}]' > "$STUB/inputs.json"
   echo '{"message": "Not Found"}' > "$STUB/base"; stays_parked "no answer about the base"
-  eq "$(state 1 inputs)" "0 0 0 1 - 0 0 0"
+  eq "$(state 1 inputs)" "0 0 0 0 0 0 0 0"
 }
 test_parked_tickets_take_turns() {
   local n calls
@@ -1452,6 +1553,7 @@ test_blocked_ticket_waits_for_every_blocker() {
   echo '[{"headRefName":"other","title":"ABC-4: x"},{"headRefName":"x/abc-1-y","title":""}]' > "$STUB/merged.json"
   dispatch once; eventually started 3
   eq "$(state 2 status) $(state 2 reason)" "running "
+  has "$T/d/dispatch.log" "ABC-2: every blocker is finished"
   eq "$(cat "$T/d/queue.txt")" ""
 }
 test_blocker_is_merged_by_branch_name() {
@@ -1491,7 +1593,7 @@ test_ready_blocker_blocks_until_it_is_merged() {
   stays_blocked "ready but not merged"
   merged dispatch/abc-12-fix-the-thing-12; dispatch once; eventually started 2
 }
-test_blocker_is_closed_in_linear() {
+test_blocker_is_done_in_linear() {
   local type
   export LINEAR_API_KEY=lin_secret
   blocked_ticket
@@ -1499,7 +1601,7 @@ test_blocker_is_closed_in_linear() {
   for type in unstarted started duplicate; do
     echo "$type" > "$STUB/linear/ABC-12"; stays_blocked "$type"
   done
-  echo canceled > "$STUB/linear/ABC-12"
+  echo completed > "$STUB/linear/ABC-12"
   touch "$STUB/linear-down"; stays_blocked "Linear is down"
   has "$T/d/dispatch.log" "Linear refused a request with HTTP 500"
   rm "${STUB:?}/linear-down"
@@ -1509,12 +1611,6 @@ test_blocker_is_closed_in_linear() {
   eventually test -f "$STUB/calls/ABC-1/env"
   ! grep -qx LINEAR_API_KEY "$STUB/calls/ABC-1/env" || fail "the session got the key"
   ! grep -rqF lin_secret "$T/d" "$STUB/curl-args" || fail "the key was logged or passed as an argument"
-}
-test_blocker_is_done_in_linear() {
-  export LINEAR_API_KEY=lin_secret
-  blocked_ticket
-  echo completed > "$STUB/linear/ABC-12"
-  dispatch once; eventually started 1
 }
 issues() { # <type...>; queues ABC-1 and up, whose Linear issues have these state types
   local type n=0
@@ -3730,8 +3826,22 @@ test_pulled_ticket_waits_for_what_blocks_its_issue() {
   board '{n: 1, blocks: [["blocks", 12, "started"], ["blocks", 13, "completed"], ["blocks", 14, "canceled"], ["related", 15, "started"],
     ["blocks", 16, "backlog"]] | map({type: .[0], issue: {identifier: "ABC-\(.[1])", state: {type: .[2]}}})}'
   pulls ABC-1
-  eq "$(tail -n 1 "$T/d/tickets/ABC-1.md")" "Blocked by: ABC-12, ABC-16"
+  eq "$(tail -n 1 "$T/d/tickets/ABC-1.md")" "Blocked by: ABC-12, ABC-14, ABC-16"
   eq "$(state 1 reason)" "blocked by ABC-12"
+}
+test_pulled_ticket_parks_if_its_blocker_was_canceled_before() {
+  pull_on MAX_JOBS=2
+  rm "$T/d/state/ABC-1.held" "$T/d/state/ABC-2.held"
+  board '{n: 1, blocks: [["blocks", 14, "canceled"]]}, {n: 2, blocks: [["blocks", 15, "canceled"]]} |
+    .blocks |= map({type: .[0], issue: {identifier: "ABC-\(.[1])", state: {type: .[2]}}})'
+  echo canceled > "$STUB/linear/ABC-14"; echo canceled > "$STUB/linear/ABC-15"
+  merged other "ABC-15: x"
+  pulls; eventually started 1
+  eq "$(cat "$STUB/order") $(state 1 status) $(state 1 reason)" "ABC-2 parked blocker-canceled:ABC-14"
+  # A person decides that it does not need its only blocker.
+  sed '/^Blocked by:/d' "$T/d/tickets/ABC-1.md" > "$T/ticket"; mv -f "$T/ticket" "$T/d/tickets/ABC-1.md"
+  dispatch once; eventually started 2
+  eq "$(state 1 status)" running
 }
 test_pulled_ticket_waits_if_its_issue_has_too_many_relations() {
   pull_on
