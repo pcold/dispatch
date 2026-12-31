@@ -51,6 +51,7 @@ jobs:
           distribution: temurin
           java-version: "21\n25"
       - run: ./gradlew check
+      - run: bash tests/kotlin-suite.sh
 
   # The ruleset of main and mark-ready require a check with this name.
   test:

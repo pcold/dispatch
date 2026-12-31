@@ -1,0 +1,2 @@
+test_install_creates_only_the_folders_and_the_queue
+test_unknown_command_prints_usage
