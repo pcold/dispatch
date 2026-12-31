@@ -4870,13 +4870,49 @@ test_lost_answer_stays_with_the_project_that_asked() {
   filed naming
   eq "$(cat "$T/d/queue.txt")" ABC-101
 }
+test_unknown_team_does_not_use_up_the_findings() {
+  local record="$T/d/rules/naming"
+  an_hour_later() { sed 's/ [0-9]* \([^ ]*\)$/ 0 \1/' "$record" > "$T/record"; cp -f "$T/record" "$record"; }
+  linear_on
+  echo "Agent One" > "$STUB/users"
+  config LINEAR_TEAM=OLD "RULE_ASSIGNEE='Agent One'"
+  found DEFECT naming 1 2 3; filed
+  has "$T/d/dispatch.log" "rules: could not ask Linear about the category naming and the team OLD; next try in an hour"
+  config LINEAR_TEAM=ABC; an_hour_later; filed naming
+  # The same for a category that has a ticket, also with an error instead of an answer.
+  echo completed > "$STUB/linear/ABC-101"
+  found DEFECT naming 4 5 6
+  config LINEAR_TEAM=OLD; filed naming
+  an_hour_later; config LINEAR_TEAM=ABC RULE_ASSIGNEE=; touch "$STUB/linear-error"; filed naming
+  has "$T/d/dispatch.log" "the category naming and the team ABC: Internal error; next try in an hour"
+  rm "${STUB:?}/linear-error"; an_hour_later
+  filed naming; filed naming naming
+}
+test_rules_go_on_after_the_repository_is_renamed() {
+  linear_on
+  found DEFECT naming 1 2 3; filed naming
+  sed 's/^{/{"repo":"example-owner\/example-repo",/' "$T/d/findings.jsonl" > "$T/log"; cp -f "$T/log" "$T/d/findings.jsonl"
+  config GH_REPO=example-owner/new-name
+  echo completed > "$STUB/linear/ABC-101"
+  found DEFECT naming 4; filed naming
+  printf '{"repo":"example-owner/example-repo","pr":5,"severity":"DEFECT","category":"naming","url":"https://r/5"}\n' >> "$T/d/findings.jsonl"
+  found DEFECT naming 6; filed naming naming
+  ! grep -e "other repositories" -e "example-repo" "$T/d/tickets/ABC-102.md" || fail "the ticket takes the old name for another repository"
+  # The same for a project that shares its rules.
+  rm "$T/d/findings.jsonl"; config "RULES_DIR='$T/rules dir'"
+  shared example-owner/new-name DEFECT docs 1 2 3; filed naming naming docs
+  config GH_REPO=example-owner/newer-name
+  echo completed > "$STUB/linear/ABC-103"
+  shared example-owner/newer-name DEFECT docs 4 5 6
+  filed naming naming docs; filed naming naming docs docs
+}
 test_record_of_an_older_engine_still_counts() {
   linear_on
   found DEFECT naming 1 2 3
   mkdir -p "$T/d/rules"; echo "0 old-uuid ABC-101 0" > "$T/d/rules/naming"
   echo "old-uuid ABC-101" > "$STUB/issues"
   filed
-  eq "$(cat "$T/d/rules/naming")" "3 old-uuid ABC-101 0 example-owner/example-repo"
+  eq "$(cat "$T/d/rules/naming")" "3 old-uuid ABC-101 0 $T/d"
 }
 test_rules_dir_is_optional_and_must_be_absolute() {
   config RULES_DIR=; dispatch install

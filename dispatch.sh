@@ -1228,9 +1228,10 @@ check_prs() {
 # ---------- rules against recurring findings ----------
 rule_ticket() { # <category>; reads its findings, prints a ticket if there are enough, or nothing
   jq -rs --arg category "$1" --arg repo "$GH_REPO" --arg owner "${PULL_OWNER:-$BRANCH_PREFIX}" \
-    --argjson defects "$RULE_AFTER_DEFECTS" --argjson nits "$RULE_AFTER_NITS" '
+    --arg shared "$RULES_DIR" --argjson defects "$RULE_AFTER_DEFECTS" --argjson nits "$RULE_AFTER_NITS" '
     def recur($limit): $limit > 0 and length >= $limit;
-    map(.repo = (.repo // $repo)) | # an older engine did not log it
+    # Without RULES_DIR, another name can only be an old one of this repository. An older engine did not log the name.
+    map(if $shared == "" then .repo = $repo else .repo //= $repo end) |
     if (map(select(.severity == "NIT") | [.repo, .pr]) | unique | recur($nits)) or (map(select(.severity != "NIT")) | recur($defects)) then
       "Eliminate a class of review findings: \($category)", "",
       "Owner: \($owner)", "Size: ~150 lines", "",
@@ -1243,20 +1244,21 @@ rule_ticket() { # <category>; reads its findings, prints a ticket if there are e
     else empty end'
 }
 save_rule() { # <category> <lines> <issue> <ticket> <tried>; see file_rule
-  printf '%s\n' "$2 $3 $4 $5 $GH_REPO" > "$RULES/$1.tmp" && mv -f "$RULES/$1.tmp" "$RULES/$1"
+  printf '%s\n' "$2 $3 $4 $5 $DISPATCH_HOME" > "$RULES/$1.tmp" && mv -f "$RULES/$1.tmp" "$RULES/$1"
 }
 file_rule() { # <category>; files a ticket if its findings recur, unless an earlier one is open or was declined
   # The record of a category has the number of lines of findings.jsonl that do not count any more, the id of the Linear
-  # issue, its ticket, the time of a request that has not succeeded, and the repository of the project that wrote it. "-"
+  # issue, its ticket, the time of a request that has not succeeded, and the DISPATCH_HOME of the project that wrote it. "-"
   # stands for none.
-  local lines=0 issue=- ticket=- tried=0 repo="" total now new text="" team="" assignee="" found="" type="" answer="" why
-  [ ! -s "$RULES/$1" ] || read -r lines issue ticket tried repo < "$RULES/$1"
+  local lines=0 issue=- ticket=- tried=0 home="" total now new text="" team="" assignee="" found="" type="" answer="" why
+  [ ! -s "$RULES/$1" ] || read -r lines issue ticket tried home < "$RULES/$1"
   # Only the project that files an issue goes on with it, because the others may not see it in Linear.
-  [ "$issue" = - ] || [ "${repo:-$GH_REPO}" = "$GH_REPO" ] || return 0
+  [ -z "$RULES_DIR" ] || [ "$issue" = - ] || [ "${home:-$DISPATCH_HOME}" = "$DISPATCH_HOME" ] || return 0
   total="$(wc -l < "$FINDINGS" | tr -d ' ')" now="$(date +%s)"
   [ "$lines" -le "$total" ] || lines=0 # somebody has shortened the file
   # Another project can add a line at any time, so read only those in the total.
-  new="$(head -n "$total" "$FINDINGS" | tail -n "+$((lines + 1))" | jq -cR --arg category "$1" 'fromjson? | select(.category == $category)')"
+  new="$(head -n "$total" "$FINDINGS" | tail -n "+$((lines + 1))" |
+    jq -cR --arg category "$1" 'fromjson? | select(.category == $category)')"
   [ -n "$new" ] || return 0
   if [ "$ticket" = - ]; then
     text="$(printf '%s' "$new" | rule_ticket "$1")"
@@ -1277,7 +1279,8 @@ file_rule() { # <category>; files a ticket if its findings recur, unless an earl
       teams(filter: {key: {eq: $team}}) { nodes { id } }
       issues(filter: {id: {eq: $id}}, includeArchived: true) { nodes { identifier state { type } } } }"}')")"
   read -r team assignee found type <<< "$(printf '%s' "$answer" |
-    jq -r '.data | [.teams.nodes[0].id // empty, .users.nodes[0].id // "-", (.issues.nodes[0] // empty | .identifier, .state.type)] | join(" ")' 2>/dev/null)"
+    jq -r '.data | select(.teams.nodes[0].id) |
+      [.teams.nodes[0].id, .users.nodes[0].id // "-", (.issues.nodes[0] // empty | .identifier, .state.type)] | join(" ")' 2>/dev/null)"
   if [ -z "$team" ]; then
     why="$(linear_error "$answer")"
     log "rules: could not ask Linear about the category $1 and the team $LINEAR_TEAM${why:+: $why}; next try in an hour"

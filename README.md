@@ -432,8 +432,8 @@ type or a test that makes the build fail. This needs a [Linear API key](#linear-
 
 - In each pass, the engine counts the findings in `findings.jsonl` by category. It files the ticket once a category has
   `RULE_AFTER_DEFECTS` findings with a label other than `NIT`, also if they are in one pull request. If a later review
-  reports the same problem in a new comment, that is another finding. For NITs, it counts the pull requests that have
-  one, up to `RULE_AFTER_NITS`.
+  reports the same problem in a new comment, that is another finding. For NITs, it files the ticket once
+  `RULE_AFTER_NITS` pull requests have one.
 - Findings without a category, or with the category `other`, do not count, because they are not one class of problem.
   The shared review gives no category to a `NEEDS JUSTIFICATION`.
 - The ticket is a Linear issue of `LINEAR_TEAM` with the priority Urgent, and links the latest 20 findings and their pull
@@ -456,9 +456,10 @@ findings files the ticket in its own team and queue.
 
 - The ticket links the findings of all these projects, so everyone who can read it sees the names of their repositories.
   It tells the session not to name the others in a commit or in the pull request.
-- Only the project that filed a ticket asks Linear about it. If its dispatcher does not run, the category gets no new
-  ticket. To start again without it, delete the record `<category>` in `RULES_DIR`. All findings of the category then
-  count again.
+- Only the project that filed a ticket, or that tried to, goes on with the category. The others file nothing for it
+  while the dispatcher of that project does not run, while Linear refuses its requests, or after its `DISPATCH_HOME`
+  has moved. To start again without it, delete the record `<category>` in `RULES_DIR`. All findings of the category
+  then count again.
 - After you set `RULES_DIR`, only new findings count, and the records in `DISPATCH_HOME` do not apply any more. A
   category that has an open ticket can then get a second one for new findings.
 - All dispatchers must run as the same user, and `RULES_DIR` must be on a local disk that the system does not clean.
