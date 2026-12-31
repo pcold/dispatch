@@ -24,6 +24,7 @@ flowchart TD
   fix_round["Batched fix round<br/>one session for all open findings, one push or only answers"]:::step
   rule_ticket["Ticket for a rule<br/>Urgent, makes the build fail on a category of findings that recurs"]:::step
   conflict_round["Conflict round<br/>one session merges the base branch, one push"]:::step
+  decision["Decision by rule<br/>replaces an older pull request, merges the base branch, or tells the session what to do"]:::step
   local_review{"Local review before each push<br/>does the review of the CI find a DEFECT?"}:::step
   ready_to_merge["ready_to_merge<br/>the ready check passed, sends the ready event"]
   merged["merged<br/>sends the merged event"]
@@ -40,6 +41,9 @@ flowchart TD
   running -->|the same, and there is a merge conflict| conflict_round
   running -->|the same at a head that has had its rounds| parked
   running -->|no result, or the watchdog stopped it, and resumes are left| waiting
+  running -->|DISPATCH_RESULT: parked, with a question that the engine decides by rule| decision
+  decision -->|resumes the session with the answer| waiting
+  decision -->|asked again, or the base has no fix yet| parked
   running -->|DISPATCH_RESULT: stuck, or MAX_RESUMES used| stuck
   running -->|DISPATCH_RESULT: parked, or stuck with the name of a rule| parked
   running -->|git push| local_review
@@ -118,6 +122,9 @@ flowchart TD
   tickets in each pass.
   [Parked tickets](../README.md#parked-tickets) says what counts. The queue and a restart of `run` leave the ticket alone.
   `cleanup` and a merge of its pull request also end the status.
+- **Decision by rule.** The engine answers routine questions itself, so that they do not park the ticket as
+  `awaiting-human`. The ticket becomes `waiting` and resumes with the answer. Each answer is given only once.
+  [Decisions by rule](../README.md#decisions-by-rule) has the list.
 - **Ready check.** In every pass the engine checks the pull request that the session reported, at the reported head
   SHA. The table in [Ready check](../README.md#ready-check) shows what it then does to the pull request, also before it
   queues or starts a session.

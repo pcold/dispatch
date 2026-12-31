@@ -81,7 +81,7 @@ or on `origin`, the ticket continues from it.
 | Status | Meaning |
 | --- | --- |
 | `running` | The session has started and its result has not been collected. |
-| `waiting` | The session ended without a result, a [fix round](#fix-rounds) or [conflict round](#conflict-rounds) is queued, or an [input](#parked-tickets) of a parked ticket changed. It resumes when a slot is free. |
+| `waiting` | The session ended without a result, a [fix round](#fix-rounds) or [conflict round](#conflict-rounds) is queued, an [input](#parked-tickets) of a parked ticket changed, or the engine [decided a question](#decisions-by-rule) of the session. It resumes when a slot is free. |
 | `done` | The session reported a ready pull request, and the engine saw no [final `BLOCK` verdict](#review-findings) at its head. The next pass checks it. |
 | `in_review` | The [ready check](#ready-check) has not passed. `status` shows what is missing. |
 | `ready_to_merge` | The ready check passed. A person merges the pull request. |
@@ -557,7 +557,8 @@ its pull request is merged or not ready any more, or if you ran `cleanup` for it
   `waiting` tickets too.
 - When a ticket becomes `stuck`, the engine runs `NOTIFY_CMD stuck <ticket> <reason>`. For a parked ticket it runs
   `NOTIFY_CMD parked <ticket> <reason>`. `review-cap`, and `awaiting-human` after a
-  [repeated `blocked-by:`](#parked-tickets), can have `: <detail>` after it. The reason can contain text from the session
+  [repeated `blocked-by:`](#parked-tickets) or a [decision by rule](#decisions-by-rule) that did not help, can have
+  `: <detail>` after it. The reason can contain text from the session
   or a review, so treat it as untrusted.
 
 A ticket that is `running`, `waiting`, `parked`, `done`, `in_review`, `ready_to_merge` or `merged` is not launched
@@ -575,7 +576,7 @@ its state file is one of these:
 | `review-cap` | The reviews make no [progress](#progress-of-the-reviews), or the ticket has used all the reviews or pushes that it may have. See [Caps](#caps). |
 | `size-limit` | The change is larger than the project allows. |
 | `nit-hold` | Only minor review findings are left, and the project does not let the session go on. |
-| `awaiting-human` | A person must decide or do something first. |
+| `awaiting-human` | A person must decide or do something first, and the engine does not [decide it by rule](#decisions-by-rule). |
 | `blocked-by:ABC-10` | Another ticket must be finished first. The reason names the one that the ticket waits for now. |
 | `blocker-canceled:ABC-10` | A blocker is [canceled](#queue-a-ticket). Only the engine gives this reason, also to a ticket that never started. |
 
@@ -585,7 +586,7 @@ its state file is one of these:
 - `DISPATCH_RESULT: stuck <reason>` also parks the ticket if the text after `stuck` starts with one of these reasons,
   and a space, `,`, `;`, `:` or the end of the line follows, with or without one `.` before it. With any other text, for
   example `size-limit.txt is missing`, the ticket is `stuck`.
-- After `parked`, any other text counts as `awaiting-human`. `result` in the state file keeps what the session reported.
+- After `parked`, any other text counts as the question of `awaiting-human`. `result` in the state file keeps what the session reported.
 - `blocked-by:` needs the full ID of a ticket of `LINEAR_TEAM`. Without one, it counts as other text.
 - The queue and a restart of `run` refuse a parked ticket. A queue line for it is dropped, and `dispatch.log` says why.
 - Each time a ticket is parked, the engine runs `NOTIFY_CMD` and sends the event `parked` once. Later passes and
@@ -629,6 +630,33 @@ the session say which one it was: `base`, `labels`, `comments`, `ready`, `approv
 - Without a pull request, only finished blockers or a new pull request is an input. To start the ticket again in any
   other case, commit or discard the uncommitted files in its worktree, run `cleanup` and add the ticket to the queue. It
   continues from its branch if that has unpushed commits or is on `origin`.
+
+### Decisions by rule
+
+The engine decides these questions itself. The prompt lists them with their answers, and tells the session not to ask a
+person about them. A session that cannot go on without the engine ends with `DISPATCH_RESULT: parked <name>`.
+
+| Name | Question | What the engine does |
+| --- | --- | --- |
+| `older-pr` | An open pull request of the ticket comes from another branch. | Opens a draft from the ticket's branch, and then closes the old one with a comment. The old branch stays. If the ticket's branch has no commit on `origin` yet, it first tells the session to push. |
+| `base-broken` | The local gate also fails at `origin/BASE_BRANCH`. | Merges `origin/BASE_BRANCH` into the ticket's branch, without the project's hooks and without a push. The session then runs the gate again. |
+| `merge-conflict` | The branch conflicts with `BASE_BRANCH`. | Tells the session to merge `origin/BASE_BRANCH` and to resolve the conflicts, as in a [conflict round](#conflict-rounds). |
+
+- A session asks a person with `DISPATCH_RESULT: parked awaiting-human: <question>`. The engine compares the question
+  with this list by its words. If one matches, or if there is no question, the ticket becomes `waiting` instead of
+  `parked`, and resumes with the answer in its prompt. This uses no resume and does not run `NOTIFY_CMD`.
+- The engine gives each answer once. If the session asks the same again, the ticket is parked as `awaiting-human`. The
+  engine can answer again after the ticket was `done` or a new input ended a park. This also limits what a wrong match can
+  cost to one session.
+- A ticket has only one pull request. So the engine also closes the older ones when the session reports `ready` and the
+  ticket's branch has a pull request of its own. A pull request belongs to the ticket if its title starts with `ABC-12:` or
+  its branch contains `/abc-12-`. Those from forks and those for another base are left alone.
+- The engine does not check that the gate fails at `origin/BASE_BRANCH`. If the ticket's branch already has the newest
+  commit of it, the ticket is parked as `awaiting-human`, because there is no fix to merge yet.
+- If the worktree has uncommitted changes, has a merge or rebase that has not ended, or if the merge has conflicts, the
+  engine leaves the branch as it was and tells the session to merge.
+- After a refused push, a question is not compared with the list, because the session could not push again.
+- If GitHub or `origin` does not answer, the ticket stays `running` without a session, and the next pass tries again.
 
 ## Config
 
@@ -786,7 +814,8 @@ resumes a session, so it does not try a failed move again then. Without the key,
 
 - `state/ABC-12.state` has one `key=value` line each for status, reason, attempt, resumes, pid, log, budget, progress,
   commit, worktree, branch, session, began, exit_code, result, round, conflict, inputs, checked, unparked, marked,
-  why, ci_reviews, blocker and unblocked. `blocker` is the one that the session named, or `none`, and `unblocked` has
+  why, ci_reviews, blocker, unblocked and ruled. `ruled` has the [decisions by rule](#decisions-by-rule) and the attempt
+  that asked for each. `blocker` is the one that the session named, or `none`, and `unblocked` has
   those that were finished when the ticket resumed.
   `state/ABC-12.exit` is an exit code that the loop has not collected yet. `state/ABC-12.held` marks a held ticket.
   `state/ABC-12.round` has the tasks of a fix round or conflict round that has not ended. `state/ABC-12.reviews` has the

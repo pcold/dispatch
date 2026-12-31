@@ -1158,7 +1158,148 @@ parks() { # <reason> <final message> [exit code]; the ticket parks, tells it onc
 test_review_cap_parks() { parks review-cap "DISPATCH_RESULT: parked review-cap"; }
 test_size_limit_parks() { parks size-limit "DISPATCH_RESULT: parked size-limit"; }
 test_nit_hold_parks() { parks nit-hold "DISPATCH_RESULT: parked nit-hold"; }
-test_awaiting_human_parks() { parks awaiting-human "DISPATCH_RESULT: parked awaiting-human" 1; }
+test_awaiting_human_parks() { parks awaiting-human "DISPATCH_RESULT: parked awaiting-human: Which color?" 1; }
+asks() { # <text after "parked"> [status]; ABC-1 ends its session with it, which by default must resume it
+  local before
+  before="$(state 1 attempt)"
+  finish 1 0 "DISPATCH_RESULT: parked $1"; dispatch once
+  eq "$1: $(state 1 status)" "$1: ${2:-running}"
+  [ "${2:-running}" != running ] || eventually started "$((before + 1))"
+}
+base_moves() { # <file> <text>; a commit on the main branch of origin
+  git -C "$T/repo" pull -q --ff-only origin main
+  echo "$2" > "$T/repo/$1"
+  git -C "$T/repo" add "$1"; git -C "$T/repo" commit -q -m "base: $1"; git -C "$T/repo" push -q origin main
+}
+works() { # <file> <text>; a commit on the branch of ABC-1
+  echo "$2" > "$T/wt/abc-1/$1"
+  git -C "$T/wt/abc-1" add "$1"; git -C "$T/wt/abc-1" commit -q -m "work: $1"
+}
+older_prs() { # one that the branch of ABC-1 replaces, and others that the engine must not touch
+  jq -n '[{number: 5, title: "ABC-1: old", headRefName: "someone/fix", baseRefName: "main"},
+    {number: 6, title: "x", headRefName: "someone/abc-1-try", baseRefName: "main"},
+    {number: 8, title: "ABC-1: fork", headRefName: "f", baseRefName: "main", isCrossRepository: true},
+    {number: 9, title: "ABC-1: backport", headRefName: "b", baseRefName: "release"},
+    {number: 10, title: "ABC-11: other ticket", headRefName: "dispatch/abc-11-x", baseRefName: "main"}]' > "$STUB/prs.json"
+}
+open_prs() { jq -r '.[] | select((.state // "OPEN") == "OPEN") | .number' "$STUB/prs.json" | sort -n | tr '\n' ' '; }
+test_older_pull_request_is_replaced_by_a_draft() {
+  local branch
+  older_prs
+  queue 1
+  dispatch once; eventually started 1
+  branch="$(state 1 branch)"
+  asks "awaiting-human: An older PR for this ticket conflicts with main. Close it?"
+  has "$STUB/calls/ABC-1/stdin" "Your branch has no pushed commit yet."
+  [ ! -e "$STUB/pr-changes" ] || fail "changed a pull request without a pushed commit"
+  works a.txt 1; git -C "$T/wt/abc-1" push -q origin "$branch"
+  # GitHub fails between the two steps, so the next pass goes on where this one stopped.
+  touch "$STUB/close-down"
+  finish 1 0 "DISPATCH_RESULT: parked older-pr"; dispatch once
+  eq "$(state 1 reason) $(open_prs)" "could not settle its question yet; see dispatch.log 5 6 8 9 10 12 "
+  rm "${STUB:?}/close-down"; dispatch once; eventually started 3
+  eq "$(open_prs)" "8 9 10 12 "
+  eq "$(grep -c '^pr create' "$STUB/pr-changes")" 1
+  has "$STUB/pr-changes" "pr create -R example-owner/example-repo --draft --base main --head $branch --title ABC-1: "
+  has "$STUB/pr-changes" "pr close 5 -R example-owner/example-repo --comment 🤖 dispatch: Replaced by #12"
+  has "$STUB/calls/ABC-1/stdin" "Yours is #12."
+}
+test_question_about_an_older_pull_request_that_is_not_open() {
+  queue 1
+  dispatch once; eventually started 1
+  asks older-pr
+  has "$STUB/calls/ABC-1/stdin" "Open a draft from your branch as usual."
+  [ ! -e "$STUB/pr-changes" ] || fail "changed a pull request"
+}
+test_older_pull_request_is_closed_when_the_ticket_is_ready() {
+  older_prs
+  queue 1
+  dispatch once; eventually started 1
+  jq --arg b "$(state 1 branch)" '. + [{number: 7, title: "ABC-1: new", headRefName: $b, baseRefName: "main", isDraft: true}]' \
+    "$STUB/prs.json" > "$T/prs"; mv -f "$T/prs" "$STUB/prs.json"
+  finish 1; dispatch once
+  eq "$(state 1 status) $(open_prs)" "done 7 8 9 10 "
+}
+test_base_that_fails_the_gate_is_merged() {
+  local head
+  queue 1
+  dispatch once; eventually started 1
+  works a.txt 1; head="$(git -C "$T/wt/abc-1" rev-parse HEAD)"
+  base_moves fix.txt 1
+  asks "awaiting-human: The gate fails on origin/main itself. Should I fix it here?"
+  eq "$(git -C "$T/wt/abc-1" log -1 --format=%P)" "$head $(git -C "$T/repo" rev-parse HEAD)"
+  has "$STUB/calls/ABC-1/stdin" "you run the gate again. The merge is done."
+  eq "$(state 1 resumes)" ""
+  # Only once, even if there is something new, and a person then hears of it.
+  base_moves fix.txt 2
+  asks base-broken parked
+  eq "$(state 1 reason): $(state 1 why)" "awaiting-human: its session asked again after the engine had decided base-broken"
+}
+test_base_without_a_fix_parks() {
+  queue 1
+  dispatch once; eventually started 1
+  asks base-broken parked
+  eq "$(state 1 reason): $(state 1 why)" "awaiting-human: the gate fails at origin/main, which has no newer commit to merge"
+}
+test_engine_that_was_killed_after_the_merge_does_not_park() {
+  queue 1
+  dispatch once; eventually started 1
+  base_moves fix.txt 1
+  git -C "$T/wt/abc-1" pull -q --no-rebase origin main
+  echo "ruled= base-broken:1" >> "$T/d/state/ABC-1.state"
+  asks base-broken
+  has "$STUB/calls/ABC-1/stdin" "The merge is done."
+}
+test_merge_of_the_base_never_loses_work() {
+  local head
+  config MAX_JOBS=2
+  queue 1 2
+  dispatch once; eventually started 2
+  works a.txt branch; head="$(git -C "$T/wt/abc-1" rev-parse HEAD)"
+  echo x > "$T/wt/abc-2/b.txt"; git -C "$T/wt/abc-2" add b.txt
+  base_moves a.txt base
+  finish 1 0 "DISPATCH_RESULT: parked base-broken"; finish 2 0 "DISPATCH_RESULT: parked base-broken"
+  dispatch once; eventually started 4
+  eq "$(git -C "$T/wt/abc-1" rev-parse HEAD) $(git -C "$T/wt/abc-1" status --porcelain)" "$head "
+  eq "$(git -C "$T/wt/abc-2" status --porcelain)" "A  b.txt"
+  has "$STUB/calls/ABC-1/stdin" 'The engine could not do the merge.'
+  has "$STUB/calls/ABC-2/stdin" 'run "git merge origin/main" yourself'
+}
+test_routine_questions_are_not_for_a_person() {
+  local question
+  queue 1
+  dispatch once; eventually started 1
+  has "$STUB/calls/ABC-1/stdin" "never ask a person about them"
+  for question in older-pr base-broken merge-conflict; do has "$STUB/calls/ABC-1/stdin" "- $question: "; done
+  asks "awaiting-human: The branch has merge conflicts. Rebase or merge?"
+  has "$STUB/calls/ABC-1/stdin" 'The engine decides this by rule: Your branch conflicts with origin/main.'
+  asks awaiting-human
+  has "$STUB/calls/ABC-1/stdin" "Nobody can answer awaiting-human without a question."
+  eq "$(cat "$T/notified" 2>/dev/null)" ""
+  asks awaiting-human parked
+}
+test_other_questions_are_for_a_person() {
+  local n=0 question
+  config MAX_JOBS=5
+  queue 1 2 3 4 5
+  dispatch once; eventually started 5
+  while read -r question; do n=$((n + 1)); finish "$n" 0 "DISPATCH_RESULT: parked awaiting-human: $question"; done << 'END'
+Which provider of payments should it use?
+The database is broken in production. Who can restore it?
+Should the threshold for a PR stay at 400 lines?
+The API key for the mail service is missing.
+Is the domain name final?
+END
+  dispatch once
+  eq "$(for n in 1 2 3 4 5; do state "$n" status; done | sort | uniq -c | tr -s ' ')" " 5 parked"
+}
+test_decision_of_a_person_lets_the_engine_decide_again() {
+  parked_with_inputs awaiting-human
+  echo "ruled= merge-conflict:1" >> "$T/d/state/ABC-1.state"
+  inputs '.[0].comments.nodes += [owner(2; "x")]'; unparks awaiting-human comments
+  eq "$(state 1 ruled)" ""
+  asks merge-conflict
+}
 test_blocked_by_parks() {
   merged other "ABC-8: x"
   parks blocked-by:ABC-9 "DISPATCH_RESULT: parked blocked-by:ABC-9"
@@ -1179,7 +1320,7 @@ parked_with_inputs() { # <reason>; parks ABC-1, whose pull request has a base, a
   echo "$BASE1" > "$STUB/base"
   queue 1
   dispatch once; eventually started 1
-  finish 1 0 "DISPATCH_RESULT: parked $1"; dispatch once
+  finish 1 0 "DISPATCH_RESULT: parked $1: Which color?"; dispatch once
   eq "$(state 1 status) $(state 1 inputs | cut -d " " -f 1-4)" "parked $BASE1 2026-01-02T01:00:00Z 2026-01-02T01:00:00Z 0"
 }
 stays_parked() { # <what changed>
@@ -1420,7 +1561,7 @@ test_inputs_that_github_does_not_answer_are_no_change() {
   queue 1
   dispatch once; eventually started 1
   touch "$STUB/gh-down"
-  finish 1 0 "DISPATCH_RESULT: parked awaiting-human"; dispatch once
+  finish 1 0 "DISPATCH_RESULT: parked awaiting-human: Which color?"; dispatch once
   eq "$(state 1 status) $(state 1 inputs)" "parked "
   # Like a ticket that an older engine parked. The first answer is what later ones are compared with.
   rm "${STUB:?}/gh-down"; stays_parked "first answer"
@@ -1439,7 +1580,7 @@ test_parked_tickets_take_turns() {
   config MAX_JOBS=3
   queue 2 3 4
   dispatch once; eventually started 4
-  for n in 2 3 4; do dispatch hold "$n"; finish "$n" 0 "DISPATCH_RESULT: parked awaiting-human"; done
+  for n in 2 3 4; do dispatch hold "$n"; finish "$n" 0 "DISPATCH_RESULT: parked awaiting-human: Which color?"; done
   dispatch once; dispatch hold 1
   # As an older engine leaves them, without inputs. Tickets that stay parked do not keep the others waiting.
   for n in 1 2 3 4; do sed '/^inputs=/d' "$T/d/state/ABC-$n.state" > "$T/state"; mv -f "$T/state" "$T/d/state/ABC-$n.state"; done
@@ -3715,7 +3856,7 @@ test_merge_closes_a_ticket_without_a_reported_pull_request() {
   queue 1 2 3 4
   dispatch once; eventually started 4
   dispatch hold 3
-  finish 1 0 "DISPATCH_RESULT: parked awaiting-human"; finish 2 0 "DISPATCH_RESULT: stuck x"; finish 3 0 ""; finish 4
+  finish 1 0 "DISPATCH_RESULT: parked awaiting-human: Which color?"; finish 2 0 "DISPATCH_RESULT: stuck x"; finish 3 0 ""; finish 4
   dispatch once
   eq "$(for n in 1 2 3 4; do state "$n" status; done | tr '\n' ' ')" "parked stuck waiting done "
   # An older engine set "done" for a merged pull request that no session had reported.
@@ -3729,7 +3870,7 @@ test_merge_closes_a_ticket_without_a_reported_pull_request() {
 test_pull_request_of_a_fork_does_not_count() {
   queue 1
   dispatch once; eventually started 1
-  finish 1 0 "DISPATCH_RESULT: parked awaiting-human"; dispatch once
+  finish 1 0 "DISPATCH_RESULT: parked awaiting-human: Which color?"; dispatch once
   echo '[{"number":8,"state":"MERGED","isCrossRepository":true}]' > "$STUB/prs.json"
   dispatch once
   eq "$(state 1 status)" parked

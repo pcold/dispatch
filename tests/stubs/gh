@@ -3,7 +3,8 @@
 # $STUB/merged.json (default base: main) that GitHub would find: "text" in the title or the body, or a branch that
 # starts with head:text. A search without either returns the entries that are not marked as old.
 # Fails while $STUB/gh-down exists. $STUB/search-down makes only a search fail, after its output.
-# "pr ready" records the change in $STUB/flips and in the files, and fails while $STUB/flip-down exists.
+# "pr create" and "pr close" change that file and are recorded in $STUB/pr-changes. They fail while $STUB/create-down or
+# $STUB/close-down exists. "pr ready" records the change in $STUB/flips and in the files, and fails while $STUB/flip-down exists.
 # While $STUB/flip-kills exists, it kills the engine instead. While $STUB/flip-late exists, it says that
 # somebody else has already marked the pull request ready, and succeeds without a change. "api graphql"
 # answers from $STUB/pr.json, which tests/run.sh writes, with one thread on each page, or only the first page
@@ -17,6 +18,18 @@
 echo "$1 $2" >> "$STUB/gh-calls"
 [ ! -f "$STUB/gh-down" ] || exit 1
 case "$1 $2" in
+  "pr create" | "pr close")
+    [ ! -f "$STUB/$2-down" ] || { echo "stub: no $2" >&2; exit 1; }
+    printf '%s\n' "$*" >> "$STUB/pr-changes"
+    if [ "$2" = close ]; then change='map(if .number == $n then .state = "CLOSED" else . end)' n="$3"
+    else
+      while [ "$#" -gt 0 ]; do case "$1" in --head) branch="$2" ;; --title) title="$2" ;; esac; shift; done
+      change='. + [{number: $n, state: "OPEN", isDraft: true, title: $title, headRefName: $branch, baseRefName: "main"}]' n=12
+      echo "https://github.com/o/r/pull/$n"
+    fi
+    jq --argjson n "$n" --arg branch "${branch:-}" --arg title "${title:-}" "$change" "$STUB/prs.json" > "$STUB/prs.tmp" &&
+      mv -f "$STUB/prs.tmp" "$STUB/prs.json"
+    exit ;;
   "pr ready")
     [ ! -f "$STUB/flip-down" ] || { echo "stub: no change" >&2; exit 1; }
     [ ! -f "$STUB/flip-kills" ] || { kill -9 "$(cat "$STUB/../d/dispatch.pid")"; exit 1; }
@@ -76,7 +89,9 @@ case "$1 $2" in
     [ -f "$STUB/pushed" ] || { echo '[]'; exit; }
     exec jq -R '[{timestamp: .}]' "$STUB/pushed" ;;
 esac
-file=prs.json filter=.
+# An entry of $STUB/prs.json without a branch belongs to every branch, and one without a state is open.
+file=prs.json filter='($q | capture("--head (?<h>[^ ]+)").h // null) as $h | map(select($h == null or .headRefName == null or .headRefName == $h)) |
+  if $q | contains("--state open") then map(select((.state // "OPEN") == "OPEN")) else . end'
 case "$*" in
   *--search*)
     file=merged.json

@@ -237,6 +237,17 @@ done,in_review,ready_to_merge,stuck,parked branch-open * * leave
 done,in_review,ready_to_merge,waiting,stuck,parked,session-starting branch-none,branch-unknown * * leave
 "
 
+# The questions that the engine decides itself. write_prompt shows them, and settle finds them in a result. Each line has a
+# name, a pattern without spaces for a question in lower case that does not use the name, and the answer.
+rulings() {
+  local start='(^|[^a-z])' end='([^a-z]|$)' base='(main|base|base.branch|origin/[^[:space:]]+)'
+  cat << END
+older-pr $start(old|older|existing|second|duplicate|stale|superseded).(open.|draft.)?(pull.request|prs?)$end|(pull.request|prs?)[^a-z].*(old|older|other|another|different).branch An open pull request of this ticket comes from another branch. Your branch replaces it. Do your work and push it, but do not open or close a pull request. The engine opens the draft from your branch and closes the old one.
+base-broken $start$base.(itself.)?(is.)?(broken|red|fails|failing)$end|(fail|fails|failed|failing|broken|red).(on|at|in).(the.)?$base$end The local gate also fails at origin/$BASE_BRANCH. The engine merges origin/$BASE_BRANCH into your branch, and you run the gate again.
+merge-conflict merge.conflict|conflicts?.with.(the.)?$base$end Your branch conflicts with origin/$BASE_BRANCH. Run "git fetch origin" and "git merge origin/$BASE_BRANCH" yourself, and resolve the conflicts. Never rebase, and never force-push.
+END
+}
+
 # ---------- ticket state: one key=value file per ticket ----------
 sget() { # <ticket> <key>
   [ -f "$STATE/$1.state" ] || return 0
@@ -625,6 +636,43 @@ draft_before() { # <ticket> <resume-queued|retry-queued|parking> [detail]; if a 
   local action reason
   pr_action "$1" "$2" branch-open - - "" "" "${3:-}"
   [ "$action" != draft ] || draft_branch_prs "$1" "$(sget "$1" branch)" "$reason"
+}
+supersede() { # <ticket> [open]; closes its open pull requests from other branches once its own branch has one, which "open"
+  # creates. Sets own to the number. 0 none is left or "open" is missing, 1 the branch has nothing to open one from, 2 try again
+  local prs older pr sha title branch
+  branch="$(sget "$1" branch)" own=""
+  # Not those from forks, because anybody can open one with any title, and not those for another base, such as a backport.
+  prs="$(gh pr list -R "$GH_REPO" --state open --limit 1000 --json number,title,headRefName,baseRefName,isCrossRepository \
+    < /dev/null 2>> "$DISPATCH_HOME/dispatch.log" | jq -r --arg t "$1" --arg branch "$branch" --arg base "$BASE_BRANCH" '
+    .[] | select(.isCrossRepository != true and .baseRefName == $base) |
+    if .headRefName == $branch then "own \(.number)"
+    elif (.title | startswith($t + ":")) or (.headRefName | test("/" + $t + "-"; "i")) then "older \(.number)" else empty end' \
+    2>> "$DISPATCH_HOME/dispatch.log"; [ "${PIPESTATUS[*]}" = "0 0" ])" ||
+    { log "$1: could not list its pull requests"; return 2; }
+  own="$(printf '%s\n' "$prs" | sed -n 's/^own //p' | head -n 1)"
+  older="$(printf '%s\n' "$prs" | sed -n 's/^older //p')"
+  [ -n "$older" ] || return 0
+  if [ -z "$own" ]; then
+    [ "${2:-}" = open ] || return 0
+    # Asks origin, because fetch keeps the refs of branches that were deleted there.
+    if ! sha="$(git -C "$REPO_DIR" ls-remote origin "refs/heads/$branch" 2>> "$DISPATCH_HOME/dispatch.log")" ||
+      ! git -C "$REPO_DIR" fetch -q origin 2>> "$DISPATCH_HOME/dispatch.log"; then log "$1: git fetch failed"; return 2; fi
+    sha="${sha%%[[:space:]]*}"
+    [ -n "$sha" ] && [ -n "$(git -C "$REPO_DIR" rev-list -n 1 "$sha" "^origin/$BASE_BRANCH")" ] || return 1
+    title="$(awk 'NF { print; exit }' "$TICKETS/$1.md" | sed 's/^#* *//')"
+    title="${title#"$1: "}"
+    # Before the old one is closed, so that a crash or an error between the two never leaves the ticket without one.
+    own="$(gh pr create -R "$GH_REPO" --draft --base "$BASE_BRANCH" --head "$branch" --title "$1: ${title:0:200}" \
+      --body "Replaces #${older//$'\n'/, #}." < /dev/null 2>> "$DISPATCH_HOME/dispatch.log")" ||
+      { log "$1: could not open a pull request from $branch"; return 2; }
+    own="${own##*/}"
+    log "$1: opened PR #$own as a draft from $branch"
+  fi
+  for pr in $older; do
+    gh pr close "$pr" -R "$GH_REPO" --comment "🤖 dispatch: Replaced by #$own, because a ticket has only one pull request." \
+      < /dev/null >> "$DISPATCH_HOME/dispatch.log" 2>&1 || { log "$1: could not close PR #$pr"; return 2; }
+    log "$1: closed PR #$pr, which PR #$own replaces"
+  done
 }
 branch_pr() { # <branch>; prints "open", "merged <pr> <sha>" or "none", or nothing if GitHub does not answer
   # GitHub compares only the name, and anyone can open a pull request from a fork that has a branch of the same name.
@@ -1029,6 +1077,7 @@ unpark() { # <ticket> <input that is new>
   why="$(sget "$1" why)"
   sset "$1" unparked "This ticket was parked: $(sget "$1" reason)${why:+: $why}. Since then there is a new input: $2."
   sset "$1" resumes 0
+  sset "$1" ruled ""
   set_status "$1" waiting
   because "$1" "no longer parked, because of a change: $2"
 }
@@ -1336,7 +1385,7 @@ prepare_worktree() { # <ticket>; 0 ready, 1 finished without a session, 2 tempor
     { log "$t: could not set the upstream of $branch; will retry"; return 2; }
 }
 write_prompt() { # <ticket>
-  local labels defer=""
+  local labels name answer defer=""
   labels="$(printf '%s\n' "$FINDING_LABELS" | sed '/^$/d' | paste -s -d , -)"
   [ -z "$DEFER_NITS" ] ||
     defer=$'\n- "🤖 dispatch: Deferred to <ticket>: <reason>", only for a NIT, and after you created that follow-up ticket'
@@ -1425,6 +1474,12 @@ END
     echo
   fi
   cat << 'END'
+The engine decides these questions itself, so never ask a person about them. If you cannot go on without the engine, end
+with "DISPATCH_RESULT: parked <name>". It then does its part and resumes you:
+END
+  rulings | while read -r name _ answer; do printf -- '- %s: %s\n' "$name" "$answer"; done
+  cat << 'END'
+
 This is a headless session: the process exits when your turn ends. End your final message with one line, exactly one of:
 DISPATCH_RESULT: ready <pr-number> <full-head-sha>
 DISPATCH_RESULT: parked <rule>
@@ -1434,7 +1489,7 @@ Use parked if a rule stops you and another attempt would fail the same way. <rul
 - review-cap: the reviews make no progress, or the ticket has used all the reviews or pushes that it may have
 - size-limit: the change is larger than the project allows
 - nit-hold: only minor review findings are left, and the project does not let you go on
-- awaiting-human: a person must decide or do something first
+- awaiting-human: <question>: a person must decide or do something first, and the engine does not decide it itself
 - blocked-by:<ticket>: another ticket must be finished first
 Use stuck for every other problem.
 END
@@ -1480,8 +1535,77 @@ launch() { # <ticket>
   sset "$t" pid "$!"
   log "$t: launched attempt $n, pid $!, $flag $session, auto-compact window $AUTO_COMPACT_WINDOW"
 }
+merge_base() { # <ticket>; 0 merged BASE_BRANCH into its branch, 1 the session must do it, 2 try again, 3 there is nothing new
+  local wt
+  wt="$(sget "$1" worktree)"
+  [ -e "$wt/.git" ] || return 1
+  git -C "$wt" fetch -q origin 2>> "$DISPATCH_HOME/dispatch.log" || { log "$1: git fetch failed"; return 2; }
+  if git -C "$wt" merge-base --is-ancestor "origin/$BASE_BRANCH" HEAD; then
+    # The engine can have been killed after the merge.
+    [[ " $(sget "$1" ruled) " != *" base-broken:$(sget "$1" attempt) "* ]] || return 0
+    return 3
+  fi
+  # A failed merge must not cost the session its uncommitted changes, or a merge or rebase that it has begun.
+  if [ -n "$(git -C "$wt" status --porcelain --untracked-files=no 2>&1)" ] || git -C "$wt" rev-parse -q --verify MERGE_HEAD > /dev/null ||
+    [ "$(git -C "$wt" symbolic-ref -q --short HEAD)" != "$(sget "$1" branch)" ]; then return 1; fi
+  sset "$1" ruled "$(sget "$1" ruled) base-broken:$(sget "$1" attempt)"
+  # Without the hooks of the project, which could stop the loop.
+  if git -C "$wt" -c core.hooksPath=/dev/null merge -q --ff --no-edit "origin/$BASE_BRANCH" >> "$DISPATCH_HOME/dispatch.log" 2>&1; then
+    log "$1: merged origin/$BASE_BRANCH into its branch"
+    return 0
+  fi
+  git -C "$wt" merge --abort 2>> "$DISPATCH_HOME/dispatch.log"
+  return 1
+}
+settle() { # <ticket> <result>; answers a question by the rulings and queues a resume. 1 if a person must answer it, 2 to try again
+  local text name pattern answer own attempt ruled
+  text="$(printf '%s' "$2" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+  [[ ! "$text" =~ ^(parked|stuck)([^a-z0-9]+awaiting-human)?[^a-z0-9]*(.*)$ ]] || text="${BASH_REMATCH[3]}"
+  if [ -z "$text" ]; then
+    name=no-question answer='Nobody can answer awaiting-human without a question. Go on, or put the question after "awaiting-human: ".'
+  else
+    while read -r name pattern answer; do
+      pattern="^$name([^a-z-]|\$)|$pattern"
+      [[ ! "$text" =~ $pattern ]] || break
+    done <<< "$(rulings)"
+    # At the end of the list, read has made it empty.
+    [ -n "$name" ] || return 1
+  fi
+  if [ "$name" = older-pr ]; then
+    supersede "$1" open
+    case "$?" in
+      0)
+        if [ -n "$own" ]; then answer="$answer It is done. Yours is #$own. Give it the title and the body that the project wants."
+        else answer="No older pull request of this ticket is open. Open a draft from your branch as usual."; fi
+        ;;
+      1) name=older-pr-unpushed answer="$answer Your branch has no pushed commit yet. End with \"parked older-pr\" after the push." ;;
+      *) return 2 ;;
+    esac
+  fi
+  # Once for each attempt that asks. If the answer did not help, a second one would not either.
+  attempt="$(sget "$1" attempt)" ruled=" $(sget "$1" ruled) "
+  if [[ "$ruled" = *" $name:"* && "$ruled" != *" $name:$attempt "* ]]; then
+    detail="its session asked again after the engine had decided $name"
+    return 1
+  fi
+  if [ "$name" = base-broken ]; then
+    merge_base "$1"
+    case "$?" in
+      0) answer="$answer The merge is done." ;;
+      1) answer="$answer The engine could not do the merge. Commit your changes, and then run \"git merge origin/$BASE_BRANCH\" yourself. Never rebase." ;;
+      2) return 2 ;;
+      3) detail="the gate fails at origin/$BASE_BRANCH, which has no newer commit to merge"; return 1 ;;
+    esac
+    ruled=" $(sget "$1" ruled) "
+  fi
+  [[ "$ruled" = *" $name:$attempt "* ]] || sset "$1" ruled "$(sget "$1" ruled) $name:$attempt"
+  draft_before "$1" resume-queued "the engine decided $name"
+  sset "$1" unparked "Your last result was \"$2\". The engine decides this by rule: $answer"
+  because "$1" "the engine decided $name"
+  set_status "$1" waiting
+}
 finish_job() { # <ticket> [why the engine stopped it]
-  local t="$1" file code result session block why n capped="" detail="" refused="$DISPATCH_HOME/push-guard/$1/refused"
+  local t="$1" file code result session block why n own capped="" detail="" refused="$DISPATCH_HOME/push-guard/$1/refused"
   file="$(sget "$t" log)"
   code="$(cat "$STATE/$t.exit" 2>/dev/null)"
   result="$(jq -rR 'fromjson? | objects | select(.type == "result") | .result // empty' "$file" 2>/dev/null |
@@ -1510,10 +1634,19 @@ finish_job() { # <ticket> [why the engine stopped it]
     if [[ "$why" = *DEFECT* ]]; then block=review-cap detail="$why"
     elif [ "${block:-review-cap}" = review-cap ]; then capped=review-cap detail="$why"; fi
   elif [ "$block" = review-cap ]; then detail="$(reviews "$t" stop)"; fi
+  if [ "$block" = awaiting-human ] && [ -z "$detail" ] && [ ! -e "$refused" ]; then
+    settle "$t" "$result"
+    case "$?" in
+      0) rm -f "${STATE:?}/${t:?}.exit"; return 0 ;;
+      2) because "$t" "could not settle its question yet; see dispatch.log"; return 0 ;;
+    esac
+  fi
   if [ -z "$block" ] && [ "${code:-0}" = 0 ] && [[ "$result" =~ ^ready\ ([0-9]+)\ [0-9a-f]{40}$ ]] &&
     ! refuse_ready "$t" "${BASH_REMATCH[1]}"; then
+    supersede "$t" || { because "$t" "could not close its older pull request yet; see dispatch.log"; return 0; }
     rm -f "${STATE:?}/${t:?}.round"
     sset "$t" unparked ""
+    sset "$t" ruled ""
     set_status "$t" "done"
     log "$t: done: $result"
   elif [ "$(sget "$t" status)" = waiting ]; then # refuse_ready has queued a round
