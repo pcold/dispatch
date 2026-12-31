@@ -338,7 +338,7 @@ END
   release 1; release 2; eventually started 4
   eq "$(state 1 status) $(state 2 status)" "done done"
   has "$(engine_of 4)/job.sh" "# version 2"
-  has "$STUB/moved" "ABC-4 progress-uuid"
+  eventually grep -qsxF "ABC-4 progress-uuid" "$STUB/moved"
   ! grep -x LINEAR_API_KEY "$STUB/calls/ABC-4/env" || fail "a session got the key"
   # Only a restart by a person retries a stuck ticket.
   eq "$(state 3 status)" stuck
@@ -2703,7 +2703,7 @@ test_readme_shows_the_pull_request_actions() {
 test_every_pull_request_action_is_exercised() {
   local engine="$ROOT" ROOT="$T/engine" review='{name: "review", status: "COMPLETED", conclusion: "SUCCESS"}' n loop
   # A copy of the engine that also records each row that it uses.
-  mkdir "$ROOT"; cp "$engine"/*.sh "$ROOT"
+  mkdir "$ROOT"; cp "$engine"/*.sh "$engine"/local-review.mjs "$ROOT"
   workflow
   awk '{ print } /^    if \[\[ ",\$tickets,"/ { print "echo \"$tickets $prs $checks $merges\" >> \"$STUB/rows\"" }' \
     "$engine/dispatch.sh" > "$ROOT/dispatch.sh"
