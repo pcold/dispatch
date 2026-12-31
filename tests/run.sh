@@ -1578,14 +1578,59 @@ test_park_that_github_did_not_show_is_shown_later() {
   rm "${STUB:?}/create-down"; touch "$STUB/state-down"
   # Its own pull request has a base, which none had before, and is no input.
   echo "$BASE2" > "$STUB/base"; stays_parked "opened by the engine"
-  # Recorded in the same pass, so that an answer of a person before the next one counts.
-  eq "$(state 1 inputs | cut -d " " -f 1)" "$BASE2"
   [ ! -e "$STUB/states" ] || fail "set a status while GitHub was down"
   rm "${STUB:?}/state-down"; stays_parked "status"
   eq "$(cat "$STUB/states")" "$(git -C "$T/wt/abc-1" rev-parse HEAD) failure size-limit"
   # The status follows the head.
   open_pr; stays_parked "push"
   eq "$(tail -n 1 "$STUB/states")" "$SHA failure size-limit"
+}
+test_draft_of_the_engine_is_no_input_if_the_answer_got_lost() {
+  queue 1; dispatch once; eventually started 1
+  finish 1 0 "DISPATCH_RESULT: parked size-limit"; dispatch once
+  git -C "$T/wt/abc-1" commit -q --allow-empty -m "local work"
+  touch "$STUB/create-lost" "$STUB/state-lost"; echo "$BASE1" > "$STUB/base"
+  stays_parked "create"; stays_parked "opened by the engine"; stays_parked "again"
+  eq "$(wc -l < "$STUB/opened" | tr -d ' ')" 1
+  # An answer of a person on that draft counts, and ends the failure that GitHub has.
+  rm "${STUB:?}/state-lost"; inputs '.[0].comments.nodes = [owner(2; "Go on.")]'; unparks size-limit comments
+  eq "$(tail -n 1 "$STUB/states" | cut -d " " -f 2-)" "success not parked"
+}
+test_draft_of_the_engine_needs_a_local_review_to_become_ready() {
+  local head
+  reviewed_session
+  head="$(git -C "$T/wt/abc-1" rev-parse HEAD)"; echo "$BASE1" > "$STUB/base"
+  finish 1 0 "DISPATCH_RESULT: parked awaiting-human: Which one?"; dispatch once
+  eq "$(origin_ref "$THING") $(reviews)" "$head 0"
+  inputs '.[0].comments.nodes = [owner(2; "A")]'; dispatch once; eventually started 2
+  has "$STUB/calls/ABC-1/stdin" "the engine pushed the branch without this review"
+  pr ".headRefOid = \"$head\" | .oid = \"$head\""
+  finish 1 0 "DISPATCH_RESULT: ready 7 $head"; dispatch once; dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "in_review the local review has not passed at $head"
+}
+test_question_of_awaiting_human_is_kept_whole() {
+  local n=0 text want
+  config MAX_JOBS=5
+  while IFS='|' read -r text want; do
+    n=$((n + 1))
+    queue "$n"; dispatch once; eventually started "$n"
+    finish "$n" 0 "DISPATCH_RESULT: $text"; dispatch once
+    eq "$text: $(state "$n" reason) $(state "$n" why)" "$text: awaiting-human $want"
+  done << 'END'
+parked awaiting-humans must approve|awaiting-humans must approve
+parked awaiting-human-approval: X|awaiting-human-approval: X
+parked: .env needs a key|.env needs a key
+Parked. Awaiting-Human. .env needs a key|.env needs a key
+parked awaiting-human|
+END
+}
+test_title_of_the_draft_names_its_own_ticket() {
+  # The title of another ticket would count as the pull request of that one.
+  queue 1; echo "ABC-10: follow-up" > "$T/d/tickets/ABC-1.md"
+  dispatch once; eventually started 1
+  git -C "$T/wt/abc-1" commit -q --allow-empty -m "local work"
+  finish 1 0 "DISPATCH_RESULT: parked size-limit"; dispatch once
+  has "$STUB/opened" "--title ABC-1: ABC-10: follow-up --body"
 }
 test_first_pull_request_that_a_person_opens_unparks() {
   queue 1; dispatch once; eventually started 1

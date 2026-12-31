@@ -285,8 +285,7 @@ park() { # <ticket> <rule> [detail]; fails if a pull request stays ready or the 
   [[ "$2" != blocked-by:* ]] || sset "$1" blocker "${2#*:}"
   sset "$1" reason "$2"
   sset "$1" why "${3:-}"
-  # Before the inputs, because a new pull request is one. If it fails, the ticket is parked anyway, because it would keep its
-  # slot for as long as GitHub refuses. check_prs tries again.
+  # If it fails, the ticket is parked anyway, because it would keep its slot for as long as GitHub refuses. check_prs tries again.
   show_parked "$1"
   # If it is parked already, a decision of a person that no pass has seen yet must still count.
   # If GitHub does not answer, the next pass records them.
@@ -642,23 +641,27 @@ branch_pr() { # <branch>; prints "open <pr> <sha>", "merged <pr> <sha>", "none <
     jq -r 'map(select(.isCrossRepository != true) | {(.state): "\(.number) \(.headRefOid)"}) | reverse | add // {} |
       if .OPEN then "open \(.OPEN)" elif .MERGED then "merged \(.MERGED)" else "none \(.CLOSED // "")" end'
 }
+OWN_DRAFT="🤖 dispatch: The engine opened this draft" # the start of its text, which check_inputs looks for
 open_draft() { # <ticket> <branch>; opens a draft for commits that have no pull request, so that GitHub shows the ticket
   local title
   [ -n "$(git -C "$REPO_DIR" rev-list -n 1 "refs/heads/$2" --not "refs/remotes/origin/$BASE_BRANCH" 2> /dev/null)" ] || return 0
-  # Without the hooks of the project, which could stop the loop for minutes or refuse the push again in every pass.
+  # Without the hooks, which could stop the loop for minutes or refuse the push again in every pass. So no local review has
+  # passed this head, and it cannot become ready.
+  [ -z "$LOCAL_REVIEW" ] || : >> "$STATE/$1.reviews" || return 1
   # If it fails, the branch can still be on origin, with other commits.
   git -C "$REPO_DIR" push -q --no-verify origin "refs/heads/$2:refs/heads/$2" < /dev/null 2>> "$DISPATCH_HOME/dispatch.log" ||
     log "$1: could not push $2 to open its pull request"
   title="$(awk 'NF { print; exit }' "$TICKETS/$1.md" | sed 's/^#* *//')"
-  [[ "$title" = "$1"* ]] || title="$1: $title"
+  case "$title" in "$1" | "$1:"* | "$1 "*) ;; *) title="$1: $title" ;; esac
   gh pr create -R "$GH_REPO" --draft --base "$BASE_BRANCH" --head "$2" --title "$(public_text 200 "$title")" \
-    --body "🤖 dispatch: The engine opened this draft because $1 is parked and its branch had no pull request. The commit status \`dispatch/state\` says why it is parked." \
+    --body "$OWN_DRAFT because $1 is parked and its branch had no pull request. The commit status \`dispatch/state\` says why it is parked." \
     < /dev/null > /dev/null 2>> "$DISPATCH_HOME/dispatch.log" || { log "$1: could not open a pull request for $2"; return 1; }
   log "$1: opened a draft pull request for $2"
-  sset "$1" inputs "$(park_inputs "$1")" # because the old ones, without a pull request, would make this one a new input
 }
 set_state() { # <ticket> <sha> <failure|success> <text>; sets the commit status dispatch/state, unless it is set already
   [ "$(sget "$1" shown)" != "$2 $3 $4" ] || return 0
+  # If the answer gets lost, GitHub can still have the failure, and show_unparked must end it.
+  [ "$3" != failure ] || sset "$1" shown "$2 failure"
   gh api "repos/$GH_REPO/statuses/$2" --silent -f context=dispatch/state -f state="$3" \
     -f description="$(public_text 140 "$4")" < /dev/null 2>> "$DISPATCH_HOME/dispatch.log" ||
     { log "$1: could not set the commit status dispatch/state at $2"; return 1; }
@@ -1030,12 +1033,19 @@ park_inputs() { # <ticket>; fails if GitHub does not answer
   echo "$base $label $comment 0 0 $ready $approval $resolved"
 }
 check_inputs() { # <ticket>; lets a parked ticket run again if one of its inputs is new
-  local now base label comment ready approval resolved changed=""
+  local now base label comment ready approval resolved own changed=""
   local old_base old_label old_comment old_ready old_approval old_resolved
   now="$(park_inputs "$1")" || return 0
   read -r base label comment _ _ ready approval resolved <<< "$now"
   read -r old_base old_label old_comment _ _ old_ready old_approval old_resolved <<< "$(sget "$1" inputs)"
   if [ -z "$old_base" ]; then sset "$1" inputs "$now"; return 0; fi
+  # The first pull request is no input if the engine opened it.
+  if [ "$old_base" = 0 ] && [ "$base" != 0 ]; then
+    own="$(gh pr list -R "$GH_REPO" --head "$(sget "$1" branch)" --state all --json body,isCrossRepository < /dev/null 2>> "$DISPATCH_HOME/dispatch.log" |
+      jq --arg own "$OWN_DRAFT" 'any(.[]; .isCrossRepository != true and (.body // "" | startswith($own)))')"
+    [ -n "$own" ] || return 0
+    [ "$own" = false ] || old_base="$base"
+  fi
   # Only something newer counts. A deleted comment does not.
   [ "$base" = 0 ] || [ "$base" = "$old_base" ] || changed="base"
   [[ ! "$label" > "$old_label" ]] || changed="labels"
@@ -1102,7 +1112,6 @@ check_prs() {
   sset "$next" checked "$((max + 1))"
   check_branch "$next"
   [ "$(sget "$next" status)" = parked ] || return 0
-  # First, because a new pull request replaces the inputs.
   check_inputs "$next"
   [ "$(sget "$next" status)" != parked ] || show_parked "$next"
 }
@@ -1453,6 +1462,8 @@ Every push first runs the review of the CI on the pushed commit, and is refused 
 checks before it, and give the push command a timeout of 1800000 ms. A refused push prints the findings. Fix all of them
 and commit before you push again. If a DEFECT is wrong, commit a test that pins the behavior, and give the reason in the
 commit message, which the review reads. Do not use --no-verify, because the pull request then stays a draft.
+If the description of the pull request says that the engine opened it, the engine pushed the branch without this review. If
+you have not pushed a commit since then, make one, if need be with --allow-empty, and push it before you report ready.
 
 END
   else
@@ -1567,7 +1578,8 @@ finish_job() { # <ticket> [why the engine stopped it]
   elif [ "$block" = review-cap ]; then detail="$(reviews "$t" stop)"; fi
   if [ "$block" = awaiting-human ] && [ -z "$detail" ]; then
     # What the person must decide is the rest of the line.
-    detail="$(printf '%s' "$result" | perl -pe 's/^(parked|stuck)[\s:.]*(awaiting-human[\s:.,;]*)?//i')"
+    detail="$(printf '%s' "$result" | perl -pe '
+      s/^(parked|stuck)([\s:,;]|\.(?=\s|$))*//i; s/^[\s:.]*awaiting-human\.?(?=[\s,;:]|$)([\s:,;]|\.(?=\s|$))*//i')"
   fi
   if [ -z "$block" ] && [ "${code:-0}" = 0 ] && [[ "$result" =~ ^ready\ ([0-9]+)\ [0-9a-f]{40}$ ]] &&
     ! refuse_ready "$t" "${BASH_REMATCH[1]}"; then

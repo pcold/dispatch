@@ -150,8 +150,8 @@ replaces `pre-push` in a session turns the refusal off for that ticket until its
 ### Local review
 
 If the CI of your project uses the shared review of [pcold/actions](https://github.com/pcold/actions), the engine can
-run the same review before each push, so that no pull request opens with a DEFECT that it finds. Set `LOCAL_REVIEW` to the
-path of the workflow in the repository, such as `.github/workflows/claude-review.yml`.
+run the same review before each push of a session, so that it opens no pull request with a DEFECT that the review finds. Set
+`LOCAL_REVIEW` to the path of the workflow in the repository, such as `.github/workflows/claude-review.yml`.
 
 The same git hook then reviews the pushed commit against `origin/<BASE_BRANCH>`, after the project's own `pre-push` hook. It
 takes the inputs, such as the contract and the models, from the workflow in that commit. It fetches the version of
@@ -181,6 +181,8 @@ instead. The review runs through `claude -p` on the subscription, also if the CI
 - `git push --no-verify` skips the review. If the session then reports a head that has not passed, the
   [ready check](#ready-check) keeps the pull request a draft. This applies from the first push of the ticket that starts a
   review, also if that review does not finish.
+- When the engine opens the draft of a [parked ticket](#parked-tickets), it pushes without this review, so the draft can
+  contain a DEFECT that the review found or would find. It stays a draft until the session pushes a commit that passes.
 
 `state/ABC-12.reviews` has one line of JSON for each review, with the fields `ticket`, `time`, `head`, `verdict`, `defects`,
 `model` and `findings`, and with `old` if it no longer counts. `cleanup` moves the lines to `local-reviews.jsonl`.
@@ -601,9 +603,9 @@ The pull request of a parked ticket shows that it is parked, and why:
 
 - Before the engine parks a ticket, it makes the open pull request of its branch a draft, unless
   [a person decided that it is ready](#ready-check). If that fails, the next pass tries again.
-- If the branch has commits but never had a pull request, the engine pushes it and opens a draft. It pushes without the
-  hooks of the project and without force, and does not count this push in `CI_CAP`. It does not open another one if a
-  person has closed the pull request.
+- If the branch has commits but never had a pull request, the engine pushes it and opens a draft. It pushes without
+  force, and without the hooks of the project and the [local review](#local-review), so the draft can contain a DEFECT. The
+  push does not count in `CI_CAP`. The engine does not open another draft if a person has closed the pull request.
 - The commit status `dispatch/state` at the head is a failure with the reason, such as `size-limit` or
   `awaiting-human: <question>`. GitHub allows 140 characters. Everybody who can read the pull request can read it. The
   engine removes what looks like an Anthropic or GitHub token.
