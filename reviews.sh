@@ -24,7 +24,7 @@ judge() { # <jq filter>; its input has the reviews that count, in their order, a
     {reviews: ., count: ((map(select(.ci == null)) | length) + ([map(select(.ci)) | group_by(.pr)[] | .[0].pr as $pr |
       (map(.ci) | max) - ([$past[] | select(.pr == $pr) | .ci] | max // 0)] | add // 0))} |
     def defects: .findings[]? | select(.severity == "DEFECT");
-    def places: map("\(.path):\(.line)") | join(", ") | if . == "" then . else ": " + . end;
+    def places: map(select(.path) | "\(.path):\(.line)") | join(", ") | if . == "" then . else ": " + . end;
     '"$1"
 }
 stop() { # finish_job in dispatch.sh parks a ticket whatever its session reported if the reason has the word DEFECT
@@ -61,7 +61,7 @@ fetch() { # <repository> <branch>
     def found($regex): [$lines[] | capture($regex) | .x];
     # The two records come before the notes of the review, and the verdict and the count after them.
     found("^<!-- claude-review-head: (?<x>[0-9a-f]{40}) ")[0] as $head |
-    found("^\\*\\*Verdict: [A-Z ]+\\*\\* at `(?<x>[0-9a-f]{7})`$")[-1] as $at |
+    found("^\\*\\*Verdict: [A-Z ]+\\*\\* at `(?<x>[0-9a-f]{7,40})`$")[-1] as $at |
     (found("^<!-- claude-review-history: (?<x>[0-9]+) ")[0] // "1" | tonumber) as $number |
     (found("^- DEFECT: (?<x>[0-9]+)$")[-1] // "0" | tonumber) as $defects |
     select($head and $at and ($head | startswith($at)) and $number > ($last.ci // 0)) |
@@ -86,7 +86,7 @@ case "$2" in
     echo "dispatch: refused to push, because $why. End with DISPATCH_RESULT: parked review-cap" >&2
     exit 1
     ;;
-  earlier) judge '.reviews[] | defects | "- \(.path):\(.line): \(.body)"' ;;
+  earlier) judge '.reviews[] | defects | "- " + (if .path then "\(.path):\(.line): " else "" end) + .body' ;;
   status) judge '"reviews=\(.count) defects=\(.reviews[-5:] | map(.defects) | join(","))"' ;;
   reset)
     for name in "$file" "$ci"; do

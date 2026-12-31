@@ -782,7 +782,7 @@ new_reviews() { # <ticket> <pr> <pr info> <branch>; records the last review of t
   # One more request only after a new review.
   [ "$n" = 0 ] || [ "$2 $n" = "$(sget "$1" ci_reviews)" ] || { reviews "$1" fetch "$GH_REPO" "$4" && sset "$1" ci_reviews "$2 $n"; }
 }
-cap_reached() { # <ticket>; prints why the ticket gets no other round, because the push of the round would be refused, or nothing
+no_round_reason() { # <ticket>; prints why the ticket gets no other round, because the push of the round would be refused, or nothing
   local pushes
   pushes="$(grep -c . "$DISPATCH_HOME/push-guard/$1/pushes" 2> /dev/null)"
   if [ "${pushes:-0}" -ge "$CI_CAP" ]; then echo "of CI_CAP=$CI_CAP"
@@ -815,9 +815,9 @@ ready_check() { # <pr info> <sha>; prints a value of the check column of PR_ACTI
     elif .lost then "lost-findings"
     else "pass" end | gsub("[[:cntrl:]]"; " ")' 2>> "$DISPATCH_HOME/dispatch.log"
 }
-had_round() { # <ticket> <sha>; changes check, merge and detail of the caller if the head has had its round or a cap allows none
+had_round() { # <ticket> <sha>; changes check, merge and detail of the caller if the head has had its round or may have none
   local cap
-  cap="$(cap_reached "$1")"
+  cap="$(no_round_reason "$1")"
   case "$check" in unaddressed | blocked)
     if [[ "$(sget "$1" round)" = *" $2" ]]; then check="still-$check"
     elif [ -n "$cap" ]; then check=capped detail="$cap: $detail"; fi
@@ -1504,12 +1504,11 @@ finish_job() { # <ticket> [why the engine stopped it]
   fi
   reviews "$t" fetch "$GH_REPO" "$(sget "$t" branch)" # if it fails, the next push or pass tries again
   if [ -e "$refused" ]; then
-    detail="$(cat "$refused")"
-    detail="a push was refused because ${detail:-of CI_CAP=$CI_CAP}"
+    why="$(cat "$refused")"
+    why="a push was refused because ${why:-of CI_CAP=$CI_CAP}"
     # Reviews without progress count, whatever the session reported. Over a cap, another session could not push either.
-    if [[ "$detail" = *DEFECT* ]]; then block=review-cap
-    elif [ "${block:-review-cap}" = review-cap ]; then capped=review-cap
-    else detail=""; fi
+    if [[ "$why" = *DEFECT* ]]; then block=review-cap detail="$why"
+    elif [ "${block:-review-cap}" = review-cap ]; then capped=review-cap detail="$why"; fi
   elif [ "$block" = review-cap ]; then detail="$(reviews "$t" stop)"; fi
   if [ -z "$block" ] && [ "${code:-0}" = 0 ] && [[ "$result" =~ ^ready\ ([0-9]+)\ [0-9a-f]{40}$ ]] &&
     ! refuse_ready "$t" "${BASH_REMATCH[1]}"; then

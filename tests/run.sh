@@ -1275,6 +1275,8 @@ test_blocker_that_finished_before_the_park_unparks_once() {
   unparks blocked-by:ABC-9 blocker
   has "$T/d/dispatch.log" "ABC-1: every blocker is finished"
   # A session that does not accept that must not run again and again.
+  # A push that a cap refused in the same session does not hide why.
+  mkdir -p "$T/d/push-guard/ABC-1"; echo "of CI_CAP=1" > "$T/d/push-guard/ABC-1/refused"
   finish 1 0 "DISPATCH_RESULT: parked blocked-by:ABC-9"; dispatch once; dispatch once
   eq "$(state 1 status) $(state 1 reason) $(state 1 attempt)" "parked awaiting-human 2"
   has "$T/d/dispatch.log" "ABC-1: parked: awaiting-human: its session reported blocked-by:ABC-9 again"
@@ -3315,6 +3317,11 @@ test_unreadable_record_of_the_reviews_parks_instead_of_a_round() {
   checked "$FINDINGS | .threads = [found(\"DEFECT\")]" parked review-cap ""
   parked_because "no fix round is left because the engine could not read its reviews, see dispatch.log"
   started 1 || fail "started a round"
+}
+test_defect_without_a_place_has_none_in_the_reason() {
+  jq -nc '{pr: 7, ci: (1, 2), time: 1, head: "a", defects: 1, findings: [{severity: "DEFECT", path: null, line: null, body: "text"}]}' > "$T/x.ci-reviews"
+  eq "$("$ROOT/reviews.sh" "$T/x.reviews" stop)" "the DEFECT count did not drop, from 1 to 1"
+  eq "$("$ROOT/reviews.sh" "$T/x.reviews" earlier | tail -n 1)" "- text"
 }
 test_local_reviews_and_those_of_the_ci_have_one_ceiling() {
   queue 1; dispatch once; eventually started 1
