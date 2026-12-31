@@ -237,6 +237,33 @@ done,in_review,ready_to_merge,stuck,parked branch-open * * leave
 done,in_review,ready_to_merge,waiting,stuck,parked,session-starting branch-none,branch-unknown * * leave
 "
 
+# Every other reason why a ticket stops, one in each row: a name for the code, the status that the ticket gets, and the
+# text for the user. In "parked/<rule>", the engine parks the ticket under that rule, which comes before the text. What is in
+# <> varies, or can be missing. The three texts about reviews come from reviews.sh.
+# docs/workflow.md explains these reasons and those of the rows with the action "park" above. tests/run.sh compares them.
+STOP_REASONS="
+review-cap parked review-cap
+size-limit parked size-limit
+nit-hold parked nit-hold
+awaiting-human parked awaiting-human<: what a person must decide>
+blocked-by parked blocked-by:<ticket>
+blocker-canceled parked blocker-canceled:<ticket>
+blocker-again parked/awaiting-human its session reported blocked-by:<ticket> again after it was resumed because that is finished
+push-refused parked/review-cap a push was refused because of CI_CAP=<CI_CAP>
+defect-back parked/review-cap <a push was refused because >a DEFECT that was already reported is back<: findings>
+no-drop parked/review-cap <a push was refused because >the DEFECT count did not drop, from <number> to <number><: findings>
+reviews-used parked/review-cap <a push was refused because >all <REVIEW_CAP> reviews are used (REVIEW_CAP)<, and the last one found a DEFECT>
+no-ticket-file stuck no ticket file
+other-directory stuck <worktree> exists but was not created by the dispatcher
+no-worktree stuck git worktree add failed; see dispatch.log
+session stuck <reason of the session>
+no-resumes stuck <reason of the last stop>, after <number> resumes
+no-result waiting exit code <code> without a valid DISPATCH_RESULT
+over-budget waiting over budget of <JOB_BUDGET> seconds
+no-output waiting no output for <STALL_TIMEOUT> seconds
+no-commits waiting no commits for <PROGRESS_TIMEOUT> seconds
+"
+
 # ---------- ticket state: one key=value file per ticket ----------
 sget() { # <ticket> <key>
   [ -f "$STATE/$1.state" ] || return 0
@@ -273,6 +300,25 @@ mark_merged() { # <ticket> <pr> <sha> <reason>; fails if the event is not saved,
   queue_event merged "$1" "$2" "$3" "$4" "$2" || return 1
   set_status "$1" merged
 }
+reason_text() { # <name> [value...]; prints the text of its row in STOP_REASONS, with the values for its <placeholders>
+  local rest text="" value
+  rest=${STOP_REASONS#*$'\n'"$1 "}
+  if [ "$rest" = "$STOP_REASONS" ]; then log "undeclared stop reason: $*"; echo "$*"; return; fi
+  rest=${rest%%$'\n'*}
+  rest="${rest#* }"
+  shift
+  for value in "$@"; do text="$text${rest%%<*}$value" rest="${rest#*>}"; done
+  printf '%s\n' "$text$rest"
+}
+check_reason() { # <ticket> <status> <text>; only logs a reason without a row, as check_transition does
+  local row
+  while IFS= read -r row; do
+    # shellcheck disable=SC2053 # each <placeholder> of the row is a "*" here
+    [[ "$3" != $row ]] || return 0
+  done <<< "$(printf '%s' "$STOP_REASONS" "$PR_ACTIONS" | sed -nE -e 's/^([^ ]+ ){4}park /- parked review-cap: /' \
+    -e 's/^[^ ]+ parked\/([^ ]+) /- parked \1: /' -e 's/<[^>]*>/*/g' -e "s/^[^ ]+ $2 //p")"
+  log "$1: undeclared stop reason: $2 $3"
+}
 park() { # <ticket> <rule> [detail]; fails if a pull request stays ready or the event is not saved, so that the next pass tries again
   local note="$2${3:+: $3}" key
   # A ticket that never started has no branch.
@@ -291,6 +337,7 @@ park() { # <ticket> <rule> [detail]; fails if a pull request stays ready or the 
   # If GitHub does not answer, the next pass records them.
   [ "$(sget "$1" status)" = parked ] || sset "$1" inputs "$(park_inputs "$1")"
   set_status "$1" parked
+  check_reason "$1" parked "$note"
   log "$1: parked: $note"
   notify parked "$1" "$note"
 }
@@ -303,12 +350,14 @@ notify() { # <stuck|parked> <ticket> <reason>; called once, when the ticket gets
     nohup "$NOTIFY_CMD" "$1" "$2" "$3" < /dev/null >> "$DISPATCH_HOME/dispatch.log" 2>&1 3<&- &
   fi
 }
-mark_stuck() { # <ticket> <reason>
-  sset "$1" reason "$2"
+mark_stuck() { # <ticket> <name in STOP_REASONS> [value...]
+  local reason
+  reason="$(reason_text "${@:2}")"
+  sset "$1" reason "$reason"
   set_status "$1" stuck
-  queue_event stuck "$1" "" "" "$2" "$(date +%s)-$$" # each time is an event of its own
-  log "$1: stuck: $2"
-  notify stuck "$1" "$2"
+  queue_event stuck "$1" "" "" "$reason" "$(date +%s)-$$" # each time is an event of its own
+  log "$1: stuck: $reason"
+  notify stuck "$1" "$reason"
 }
 rule_block() { # <result>; prints the reason to park the ticket, or nothing if no rule blocks it
   local result ticket rule='review-cap|size-limit|nit-hold|awaiting-human|blocked-by:[[:space:]]*([a-z0-9]+-[0-9]+)'
@@ -1350,12 +1399,12 @@ track_own_branch() { # <branch>; a plain push must not depend on the git config 
 }
 prepare_worktree() { # <ticket>; 0 ready, 1 finished without a session, 2 temporary failure, 3 only this ticket must wait
   local t="$1" file="$TICKETS/$1.md" key slug branch wt found pr sha base pushed action reason
-  if [ ! -s "$file" ]; then mark_stuck "$t" "no ticket file"; return 1; fi
+  if [ ! -s "$file" ]; then mark_stuck "$t" no-ticket-file; return 1; fi
   key="$(printf '%s' "$t" | tr '[:upper:]' '[:lower:]')"
   wt="$(sget "$t" worktree)"
   if [ -z "$wt" ]; then
     wt="$WORKTREE_ROOT/$key"
-    if [ -e "$wt" ]; then mark_stuck "$t" "$wt exists but was not created by the dispatcher"; return 1; fi
+    if [ -e "$wt" ]; then mark_stuck "$t" other-directory "$wt"; return 1; fi
   fi
   branch="$(sget "$t" branch)"
   if [ -z "$branch" ]; then
@@ -1394,7 +1443,7 @@ prepare_worktree() { # <ticket>; 0 ready, 1 finished without a session, 2 tempor
     base="origin/$BASE_BRANCH"
     if [ -n "$pushed" ]; then base="origin/$branch"; fi
     git -C "$REPO_DIR" worktree add -q --no-track -b "$branch" "$wt" "$base"
-  fi 2>> "$DISPATCH_HOME/dispatch.log" || { mark_stuck "$t" "git worktree add failed; see dispatch.log"; return 1; }
+  fi 2>> "$DISPATCH_HOME/dispatch.log" || { mark_stuck "$t" no-worktree; return 1; }
   track_own_branch "$branch" 2>> "$DISPATCH_HOME/dispatch.log" ||
     { log "$t: could not set the upstream of $branch; will retry"; return 2; }
 }
@@ -1566,12 +1615,12 @@ finish_job() { # <ticket> [why the engine stopped it]
   block="$(rule_block "$result")"
   if [[ "$block" = blocked-by:* && " $(sget "$t" unblocked) " = *" ${block#*:} "* ]]; then
     # Without this, a session that does not accept that its blocker is finished would run again and again.
-    detail="its session reported $block again after it was resumed because that is finished" block=awaiting-human
+    detail="$(reason_text blocker-again "${block#*:}")" block=awaiting-human
   fi
   reviews "$t" fetch "$GH_REPO" "$(sget "$t" branch)" # if it fails, the next push or pass tries again
   if [ -e "$refused" ]; then
-    why="$(cat "$refused")"
-    why="a push was refused because ${why:-of CI_CAP=$CI_CAP}"
+    why="$(reason_text push-refused "$CI_CAP")"
+    [ ! -s "$refused" ] || why="a push was refused because $(cat "$refused")"
     # Reviews without progress count, whatever the session reported. Over a cap, another session could not push either.
     if [[ "$why" = *DEFECT* ]]; then block=review-cap detail="$why"
     elif [ "${block:-review-cap}" = review-cap ]; then capped=review-cap detail="$why"; fi
@@ -1599,12 +1648,13 @@ finish_job() { # <ticket> [why the engine stopped it]
     log "$t: the session reported: $result"
   elif [ "${result#stuck }" != "$result" ]; then
     sset "$t" unparked ""
-    mark_stuck "$t" "${result#stuck }"
+    mark_stuck "$t" session "${result#stuck }"
   else
-    why="${2:-exit code ${code:-unknown} without a valid DISPATCH_RESULT}"
+    why="${2:-$(reason_text no-result "${code:-unknown}")}"
+    check_reason "$t" waiting "$why" # also before the ticket gets stuck, because that reason contains this one
     n="$(sget "$t" resumes)"
     if [ "${n:-0}" -ge "$MAX_RESUMES" ]; then
-      mark_stuck "$t" "$why, after ${n:-0} resumes"
+      mark_stuck "$t" no-resumes "$why" "${n:-0}"
     else
       draft_before "$t" resume-queued "$why"
       sset "$t" resumes "$((${n:-0} + 1))"
@@ -1636,12 +1686,12 @@ stop_reason() { # <ticket>; prints why its session must be stopped, or nothing. 
   # The ticket's branch and not HEAD, because a checkout is not progress.
   head="$(git -C "$REPO_DIR" rev-parse -q --verify "refs/heads/$(sget "$t" branch)" 2>/dev/null)"
   if unchanged_for "$t" budget "$(sget "$t" attempt)" "$now" "$JOB_BUDGET"; then
-    echo "over budget of $JOB_BUDGET seconds"
+    reason_text over-budget "$JOB_BUDGET"
   elif unchanged_for "$t" progress "${size:-0}" "$now" "$STALL_TIMEOUT"; then
-    echo "no output for $STALL_TIMEOUT seconds"
+    reason_text no-output "$STALL_TIMEOUT"
   # If git cannot read the branch, that is neither a commit nor a stall.
   elif [ -n "$head" ] && unchanged_for "$t" commit "$head" "$now" "$PROGRESS_TIMEOUT"; then
-    echo "no commits for $PROGRESS_TIMEOUT seconds"
+    reason_text no-commits "$PROGRESS_TIMEOUT"
   fi
 }
 reap() {

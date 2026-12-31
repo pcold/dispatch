@@ -118,41 +118,47 @@ DISPATCH_RESULT: ready 7 $SHA}" > "$T/release.tmp"
 }
 only_declared_transitions() {
   local found
-  found="$(find "$T" -name dispatch.log -exec grep -F -e "undeclared transition" -e "undeclared pull request action" {} +)"
-  [ -z "$found" ] || fail "add it to TRANSITIONS or PR_ACTIONS in dispatch.sh: $found"
+  found="$(find "$T" -name dispatch.log -exec grep -F -e "undeclared transition" -e "undeclared pull request action" \
+    -e "undeclared stop reason" {} +)"
+  [ -z "$found" ] || fail "add it to TRANSITIONS, PR_ACTIONS or STOP_REASONS in dispatch.sh: $found"
 }
 finish() { release "$@"; eventually test -f "$T/d/state/ABC-$1.exit"; }
 
-workflow_problems() { # <dispatch.sh> <workflow.md>; prints each difference between TRANSITIONS and the diagram
+workflow_problems() { # <dispatch.sh> <workflow.md>; prints each difference between TRANSITIONS and the full state machine
   LC_ALL=C awk '
     FNR == 1 { file++; on = 0 }
     file == 1 && $0 == "TRANSITIONS=\"" { on = 1; next }
     file == 1 && $0 == "\"" { on = 0 }
     file == 1 { if (on) { code[$1 " " $2]; code[$1]; code[$2] } next }
-    /^```/ { on = ($0 == "```mermaid"); next }
+    /^## / { section = substr($0, 4); sections[section] }
+    section == "Planned" && /^[-*+] / && !/^- SCA-[0-9]+: / { print "planned without a ticket: " $0 }
+    section == "Planned" && /^ +[-*+] / && !/^ +- `[a-z_]+ -> [a-z_]+`: / { print "cannot read: " $0 }
+    section == "Planned" {
+      for (rest = $0; match(rest, /`[a-z_]+ -> [a-z_]+`/); rest = substr(rest, RSTART + RLENGTH)) {
+        id = substr(rest, RSTART + 1, RLENGTH - 2); sub(/ -> /, " ", id)
+        if (id in code) print "still planned: " id
+      }
+    }
+    /^```/ { on = (section == "Full state machine" && $0 == "```mermaid"); next }
     !on || /^ *($|%%|flowchart [A-Z]+$|classDef [^;]*$)/ { next }
     {
-      named = /planned SCA-[0-9]+/
-      if (/^ *[a-z_]+ (-->|-\.->)\|[^|]+\| [a-z_]+$/) {
-        id = $1 " " $NF; planned = ($2 ~ /^-\.->/); used[$1]; used[$NF]
-      } else if (/^ *[a-z_]+(\["[^"]*"\]|[{]"[^"]*"[}])(:::(planned|step))?$/) {
-        id = $0; sub(/^ */, "", id); sub(/[^a-z_].*/, "", id); planned = /:::planned$/; node[id]
+      if (/^ *[a-z_]+ -->\|[^|]+\| [a-z_]+$/) {
+        id = $1 " " $NF; used[$1]; used[$NF]
+      } else if (/^ *[a-z_]+(\["[^"]*"\]|[{]"[^"]*"[}])(:::step)?$/) {
+        id = $0; sub(/^ */, "", id); sub(/[^a-z_].*/, "", id); node[id]
       } else { print "cannot read: " $0; next }
-      if (planned && !named) print "planned without a ticket: " id
-      if (!planned && named) print "names a ticket but is not drawn as planned: " id
-      if (planned) plan[id]; else if (/:::step$/) step[id]; else drawn[id]
+      if (/planned/) print "planned, but in the diagram: " id
+      if (/:::step$/) step[id]; else drawn[id]
     }
     END {
-      for (id in code) { found = 1; if (!(id in drawn)) print "not drawn as implemented: " id }
-      for (id in code) if (id in plan) print "still marked as planned: " id
+      for (id in code) { found = 1; if (!(id in drawn)) print "not drawn: " id }
       for (id in drawn) {
         split(id, ends, " ") # a box has one end, a line has two
-        if (ends[1] in step || ends[2] in step) {
-          if (ends[1] in plan || ends[2] in plan) print "solid line to a planned box: " id
-        } else if (!(id in code)) print "not in the code: " id
+        if (!(ends[1] in step || ends[2] in step || id in code)) print "not in the code: " id
       }
       for (id in used) if (!(id in node)) print "has no node: " id
       if (!found) print "found no TRANSITIONS"
+      if (!("Planned" in sections)) print "found no section Planned"
     }' "$1" "$2"
 }
 
@@ -170,23 +176,29 @@ test_workflow_check_finds_differences() {
   # Its own small table and diagram, so that a change to the real ones cannot break these cases.
   printf '%s\n' 'TRANSITIONS="' 'queued running' 'running waiting' 'waiting running' '"' > "$T/table"
   cat > "$T/diagram" << 'END'
+## Main path
+```mermaid
+  a --> b
+```
+## Full state machine
 a --> b outside the block is ignored
 ```mermaid
 flowchart TD
   %% comment
-  classDef planned stroke-dasharray: 5 5
+  classDef step stroke-width: 3px
 
   queued["queued"]
   running["running<br/>with [brackets]"]
   waiting["waiting"]
-  costs["Costs"]:::step
-  parked{"Parked<br/>planned SCA-1"}:::planned
+  costs{"Costs"}:::step
   queued -->|start| running
   running -->|no result| waiting
   waiting -->|resume| running
   running -->|usage| costs
-  costs -.->|planned SCA-1: over the cap| parked
 ```
+## Planned
+- SCA-1: Parks tickets.
+  - `running -> parked`: over the cap
 END
   eq "$(workflow_problems "$T/table" "$T/diagram")" ""
   problem() { # <expected> <sed script for the table> <sed script for the diagram>
@@ -194,24 +206,157 @@ END
     workflow_problems "$T/engine" "$T/doc" > "$T/out"
     has "$T/out" "$1"
   }
-  problem "not drawn as implemented: running parked" 's/^running waiting$/running parked/' ''
-  problem "still marked as planned: parked" 's/^running waiting$/running parked/' ''
+  problem "not drawn: running parked" 's/^running waiting$/running parked/' ''
+  problem "still planned: running parked" 's/^running waiting$/running parked/' ''
+  problem "still planned: running waiting" '' 's/^- SCA-1: /&`a -> b`, `running -> waiting`. /'
+  problem "planned without a ticket: * Parks" '' 's/^- SCA-1: /* /'
   problem "not in the code: running waiting" '/^running waiting$/d' ''
-  problem "not in the code: parked" '' '/^ *parked/s/:::planned//'
-  problem "names a ticket but is not drawn as planned: parked" '' '/^ *parked/s/:::planned//'
-  problem "names a ticket but is not drawn as planned: costs parked" '' 's/-\.->/-->/'
-  problem "planned without a ticket: parked" '' '/^ *parked/s/planned SCA-1//'
-  problem "not drawn as implemented: waiting" '' '/^ *waiting\[/d'
-  problem "not drawn as implemented: waiting" '' '/^ *waiting\[/s/$/:::step/'
-  problem "not drawn as implemented: running waiting" '' '/^ *running -->.* waiting$/d'
-  problem "solid line to a planned box: costs parked" '' 's/-\.->/-->/'
-  problem "has no node: costs" '' '/^ *costs\[/d'
+  problem "not in the code: costs" '' '/^ *costs/s/:::step//'
+  problem "planned, but in the diagram: running costs" '' 's/usage/planned SCA-1: usage/'
+  problem "found no section Planned" '' 's/^## Planned/& changes/'
+  problem "planned without a ticket: - Parks" '' 's/SCA-1: //'
+  problem "cannot read:   - running" '' 's/`running -> parked`/running to parked/'
+  problem "not drawn: waiting" '' '/^ *waiting\[/d'
+  problem "not drawn: waiting" '' '/^ *waiting\[/s/$/:::step/'
+  problem "not drawn: running waiting" '' '/^ *running -->.* waiting$/d'
+  problem "not drawn: queued" '' 's/^## Full.*/## Other/'
+  problem "has no node: costs" '' '/^ *costs\{/d'
   problem "cannot read: " '' 's/^( *queued) -->/\1 ==>/'
   # Mermaid also accepts these, and each one would hide a line from the check.
   problem 'cannot read:   running["a"] -->' '' 's/^  running -->.* waiting$/  running["a"] -->|x| removed["b"]/'
+  problem "cannot read:   running -.->" '' 's/^  running -->(.* waiting)$/  running -.->\1/'
   problem "cannot read:   classDef" '' '/^ *classDef/s/$/; running --> removed/'
   problem "cannot read: flowchart" '' '/^flowchart/s/$/; running --> removed/'
   problem "found no TRANSITIONS" '/^TRANSITIONS=/d' ''
+}
+
+declared_reasons() { # <dispatch.sh>; prints "<status> <text>" for each reason to stop a ticket, as the table in the doc has it
+  awk '
+    /^(STOP_REASONS|PR_ACTIONS)="$/ { table = $0; next }
+    $0 == "\"" { table = "" }
+    table ~ /^STOP/ {
+      text = $0; sub(/^[^ ]+ [^ ]+ /, "", text)
+      if (split($2, part, "/") == 2) text = part[2] ": " text
+      print part[1], text
+    }
+    table ~ /^PR/ && $5 == "park" { text = $0; for (i = 1; i <= 5; i++) sub(/^[^ ]+ /, "", text); print "parked review-cap: " text }
+  ' "$1"
+}
+used_reasons() { # <dispatch.sh>; prints the name of each reason that the code uses. One that is not a literal stays as it is written
+  {
+    # reviews.sh next to it has whole texts. Each one gives the name of its row, or itself if it has none.
+    sed -n '/^stop() /,/^}/p' "${1%/*}/reviews.sh" | grep -oE '"[a-z][^"]* [^"]*"' | tr -d '"' |
+      sed -E -e 's/\\\([^)]*\)/<>/g' -e 's/(<>)+$//' | awk '
+        FNR == NR { if (/^STOP_REASONS="$/) on = 1; else if ($0 == "\"") on = 0
+          if (on && NF > 2) { name = $1; sub(/^[^ ]+ [^ ]+ (<[^>]*>)?/, ""); gsub(/<[^>]*>/, "<>"); sub(/(<>)+$/, ""); row[$0] = name }
+          next }
+        { print ($0 in row) ? row[$0] : $0 }' "$1" -
+    # Without the definition of mark_stuck, which passes its arguments on.
+    grep -oE '(mark_stuck +[^ ]+|reason_text) +[^ );]+' "$1" | grep -vxF 'reason_text "${@:2}"' | awk '{ print $NF }'
+    # The rules that a session can report, and those that the engine sets itself.
+    sed -n '/^rule_block() /,/^}/p' "$1" | sed -n -e "s/^  local .* rule='\(.*\)'\$/\1/p" -e 's/.*echo \([a-z][a-z-]*\).*/\1/p' |
+      tr '|' '\n' | sed 's/:.*//'
+    sed -n '/^unfinished_blocker() /,/^}/p' "$1" | grep -oE 'echo "[a-z][^"$]*' | sed -E 's/.*"|:$//g'
+    grep -oE '(park "[$]t" |[^a-z_](block|capped)=)"?[a-z][a-z-]*' "$1" | sed -E 's/.*[ ="]//'
+  } | sort -u
+}
+stop_reason_problems() { # <dispatch.sh> <workflow.md>; prints each reason that only the code, only STOP_REASONS or only the doc has
+  local status
+  declared_reasons "$1" | LC_ALL=C sort > "$T/declared"
+  [ -s "$T/declared" ] || echo "found no STOP_REASONS"
+  # A row that is not complete stays as it is written, so it fails the comparison, also if it is one too many.
+  awk -F ' *[|] *' '/^## / { on = ($0 == "## Why it stopped") }
+    !on || !/^ *[|]/ || /^[|] (Status|---) [|]/ { next }
+    !/^[|] `/ || NF != 6 || $3 == "" || $4 == "" || $5 == "" { print "cannot read: " $0; next }
+    { gsub(/`/, "", $2); gsub(/^`|`$/, "", $3); print $2, $3 }' "$2" |
+    LC_ALL=C sort > "$T/documented"
+  LC_ALL=C comm -23 "$T/declared" "$T/documented" | sed 's/^/not in the doc: /'
+  LC_ALL=C comm -13 "$T/declared" "$T/documented" | sed 's/^/not in the code: /'
+  sed -n '/^STOP_REASONS="$/,/^"$/p' "$1" | awk 'NF > 2 { print $1 }' | LC_ALL=C sort > "$T/names"
+  used_reasons "$1" | LC_ALL=C sort > "$T/used"
+  LC_ALL=C comm -13 "$T/names" "$T/used" | sed 's/^/has no row: /'
+  LC_ALL=C comm -23 "$T/names" "$T/used" | sed 's/^/is never used: /'
+  # The names above are only complete if every stop goes through these places.
+  for status in stuck parked; do
+    [ "$(grep -cE "set_status .*[ \"]$status([\" ;)]|\$)" "$1")" = 1 ] || echo "more than one place sets $status"
+  done
+  # A text in a variable is left to check_reason in dispatch.sh, which compares it with the rows when a ticket stops.
+  grep -E '(^|[^a-z_=])park +["$]|mark_stuck .* session|(^|[^a-z_])(why|detail)="?[A-Za-z]' "$1" |
+    grep -vE -e 'park "[$]t" (review-cap "[$]reason" [|]|"[$]block" "[$]detail";)' -e 'park "[$]t" [a-z-]+$' \
+      -e 'park "[$][t1]" "[$]blocker"( [|][|] return 1| ;;)$' -e 'why="a push was refused because [$][(]cat "[$]refused"[)]"$' \
+      -e 'mark_stuck "[$]t" session "[$][{]result#stuck [}]"$' | sed 's/^/cannot check the reason: /'
+}
+test_workflow_doc_has_every_stop_reason() {
+  eq "$(stop_reason_problems "$ROOT/dispatch.sh" "$ROOT/docs/workflow.md")" ""
+}
+test_stop_reason_check_finds_differences() {
+  problem() { # <expected> <file> <pattern of a line> <replacement for the line, where & is the line and @ a new line>
+    cp "$ROOT/dispatch.sh" "$ROOT/reviews.sh" "$ROOT/docs/workflow.md" "$T/"
+    LINE="$3" NEW="$4" awk '!done && index($0, ENVIRON["LINE"]) {
+      done = 1; line = $0; n = split(ENVIRON["NEW"], new, "@")
+      for (i = 1; i <= n; i++) if (new[i] == "&") print line; else if (new[i] != "") print new[i]
+      next } { print }' "$2" > "$T/changed"
+    ! cmp -s "$2" "$T/changed" || fail "no line with '$3'"
+    cp "$T/changed" "$T/${2##*/}"
+    stop_reason_problems "$T/dispatch.sh" "$T/workflow.md" > "$T/out"
+    has "$T/out" "$1"
+  }
+  local engine="$ROOT/dispatch.sh" doc="$ROOT/docs/workflow.md"
+  problem "not in the doc: stuck no luck" "$engine" 'STOP_REASONS="' '&@no-luck stuck no luck'
+  problem "not in the doc: parked review-cap: no luck" "$engine" 'PR_ACTIONS="' '&@done draft no-luck * park no luck'
+  problem "not in the doc: parked size-limit" "$doc" '| `parked` | `size-limit` |' ''
+  problem "not in the doc: parked size-limit" "$doc" '| `parked` | `size-limit` |' '| `parked` | `size-limit` | Nothing. | |'
+  problem "not in the code: stuck no luck" "$doc" '| `parked` | `size-limit` |' '&@| `stuck` | `no luck` | Nothing. | Always. |'
+  problem "not in the code: cannot read: " "$doc" '| `parked` | `size-limit` |' '&@| `stuck` | `no luck` | Nothing. | |'
+  problem "not in the code: cannot read: " "$doc" '| `parked` | `size-limit` |' '&@| `parked` | `size-limit` | | Always. |'
+  problem "not in the code: parked size-limit" "$doc" '| `parked` | `size-limit` |' '&@&'
+  problem "not in the code: parked size-limit" "$engine" 'size-limit parked size-limit' ''
+  problem "has no row: no-luck" "$engine" 'mark_stuck "$t" no-worktree' '&@  mark_stuck "$t" no-luck'
+  problem 'has no row: "no' "$engine" 'mark_stuck "$t" no-worktree' '&@  mark_stuck "$t" "no luck"'
+  problem "has no row: no-luck" "$engine" "rule='review-cap|" "  local result ticket rule='no-luck|review-cap'"
+  problem "has no row: no-luck" "$engine" 'park "$t" review-cap' '&@  park "$t" no-luck'
+  problem "is never used: no-worktree" "$engine" 'mark_stuck "$t" no-worktree' ''
+  problem "more than one place sets stuck" "$engine" 'set_status "$1" stuck' '&@&'
+  problem "more than one place sets stuck" "$engine" 'mark_stuck "$t" no-worktree' '&@  set_status "$t" "stuck"'
+  unchecked() { problem "cannot check the reason: " "$engine" "$1" "&@$2"; } # <pattern of a line> <line to add after it>
+  unchecked 'mark_stuck "$t" no-worktree' '  park "$t" review-cap "the disk is full"'
+  unchecked 'mark_stuck "$t" no-worktree' '  park "$1" no-luck'
+  unchecked 'mark_stuck "$t" no-worktree' '  park "$t" "$why"'
+  unchecked 'mark_stuck "$t" no-worktree' '  mark_stuck "$t" session "no luck"'
+  unchecked 'block="$(rule_block' '  detail="no luck"'
+  unchecked 'why="$(stop_reason' '        why="no luck"'
+  problem "has no row: no-luck" "$engine" 'block="$(rule_block' '&@  block="no-luck"'
+  problem "has no row: no-luck" "$engine" 'capped=review-cap' '    capped=no-luck detail="$why"'
+  problem "has no row: no-luck" "$engine" 'echo "blocker-canceled:$b"; return ;;' '&@  echo "no-luck:$b"'
+  problem "has no row: no luck with <> reviews" "$ROOT/reviews.sh" 'elif .count >= $cap then' '&@      "no luck with \($cap) reviews"'
+  problem "is never used: no-drop" "$ROOT/reviews.sh" '"the DEFECT count did not drop' '      empty'
+  problem "has no row: no-luck" "$engine" 'then echo awaiting-human; fi' '  if true; then echo no-luck; fi'
+  : > "$T/dispatch.sh"
+  stop_reason_problems "$T/dispatch.sh" "$doc" > "$T/out"
+  has "$T/out" "found no STOP_REASONS"
+}
+test_undeclared_stop_reason_is_logged() {
+  # Each one gives the text in a form that the check of the code cannot read.
+  undeclared() { # <reason> <pattern of a line> <line to add after it> <command...>
+    rm -rf "${T:?}/engine"; mkdir "$T/engine"
+    cp "$REAL"/*.sh "$T/engine/"
+    LINE="$2" NEW="$3" awk '{ print } index($0, ENVIRON["LINE"]) { print ENVIRON["NEW"] }' "$REAL/dispatch.sh" > "$T/engine/dispatch.sh"
+    ROOT="$T/engine"
+    "${@:4}"
+    has "$T/d/dispatch.log" "undeclared stop reason: $1"
+    rm "$T/d/dispatch.log" # the runner fails a test that leaves this message
+  }
+  local REAL="$ROOT"
+  run_one() { # <number> <final message>
+    queue "$1"; dispatch once; eventually started "$1"; finish "$1" 0 "$2"; dispatch once
+  }
+  run_ready() { run_one 1 "DISPATCH_RESULT: ready 7 $SHA"; dispatch once; } # the pass after "done" checks the pull request
+  pr .
+  undeclared "parked review-cap: the disk is full" 'pr_action "$t" "$(sget "$t" status)"' \
+    '  action=park reason="the disk is full"' run_ready
+  undeclared "parked no-luck" 'local result ticket rule=' "  printf 'no-luck\n'; return" run_one 2 "DISPATCH_RESULT: parked"
+  undeclared "parked review-cap: no luck" 'detail="$(reviews "$t" stop)"' '  detail=$(echo no luck)' run_one 3 "DISPATCH_RESULT: parked review-cap"
+  undeclared "waiting no luck" 'why="${2:-' '    why=$(echo no luck)' run_one 4 ""
 }
 test_undeclared_transition_is_logged() {
   mkdir "$T/engine"
