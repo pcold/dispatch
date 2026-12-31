@@ -19,7 +19,7 @@ flowchart TD
   local_review -->|finds a DEFECT| work
   local_review -->|clean| push
   push --> checks
-  checks -->|a finding blocks, or a merge conflict| fix
+  checks -->|a finding blocks, a person comments, or a merge conflict| fix
   fix --> local_review
   checks -->|all pass| ready
 ```
@@ -98,8 +98,8 @@ flowchart TD
   done["done<br/>session reported a ready pull request"]
   removed["removed<br/>worktree and state are gone"]
   in_review["in_review<br/>pull request, CI and review, checked in every pass"]
-  findings_gate{"Findings gate<br/>are all findings that block addressed?"}:::step
-  fix_round["Batched fix round<br/>one session for all open findings, one push or only answers"]:::step
+  findings_gate{"Findings gate<br/>are all findings that block and all comments of a person addressed?"}:::step
+  fix_round["Batched fix round<br/>one session for all open findings and comments, one push or only answers"]:::step
   rule_ticket["Ticket for a rule<br/>Urgent, makes the build fail on a category of findings that recurs"]:::step
   conflict_round["Conflict round<br/>one session merges the base branch, one push"]:::step
   local_review{"Local review before each push<br/>does the review of the CI find a DEFECT?"}:::step
@@ -112,7 +112,7 @@ flowchart TD
   queued -->|a blocker is canceled| parked
   queued -->|cleanup| removed
   running -->|DISPATCH_RESULT: ready| done
-  running -->|DISPATCH_RESULT: ready, but the review verdict at the head is BLOCK| fix_round
+  running -->|DISPATCH_RESULT: ready, but the review verdict at the head is BLOCK or a person has commented| fix_round
   running -->|the same, and there is a merge conflict| conflict_round
   running -->|the same at a head that has had its rounds| parked
   running -->|no result, or the watchdog stopped it, and resumes are left| waiting
@@ -148,7 +148,7 @@ flowchart TD
   ready_to_merge -->|ready check no longer passes| in_review
   ready_to_merge -->|cleanup| removed
   in_review -->|read the review findings in every pass| findings_gate
-  findings_gate -->|findings that block, first time at this head, becomes a draft| fix_round
+  findings_gate -->|findings that block, first time at this head, or a new comment of a person, becomes a draft| fix_round
   findings_gate -->|still open after the round at this head and the verdict is not BLOCK, stays a draft| in_review
   findings_gate -->|none that blocks, CI green| ready_to_merge
   findings_gate -->|a category recurs in enough pull requests| rule_ticket
@@ -192,14 +192,15 @@ flowchart TD
   [Ready check](../README.md#ready-check) has the rules.
 - **Findings gate.** This part of the ready check holds back a pull request while a finding of the AI review that blocks
   is not addressed. [Review findings](../README.md#review-findings) says when it is. A NIT blocks only if the project
-  wants that.
+  wants that. An unanswered [comment of a person](../README.md#comments-of-a-person) holds it back too.
 - **Verdict.** Before the engine accepts `ready`, it reads the verdict of the AI review at the head. With `BLOCK` and no
   running check, the ticket gets a round or is parked, and does not become `done`. The ready check does the same with a
   verdict that arrives later. [Review findings](../README.md#review-findings) has the order and the exceptions.
 - **Fix round.** The ticket goes through `waiting` and `running` like a resume. [Fix rounds](../README.md#fix-rounds) has
-  the rules.
+  the rules. A new [comment of a person](../README.md#comments-of-a-person) starts another one at the same head.
 - **Progress.** Fix rounds and full reviews go on while each review finds fewer DEFECTs than the one before. The ticket is
   parked if a DEFECT that was already reported is back, if the count did not drop, or after `REVIEW_CAP` reviews in total.
+  A new comment of a person starts the counts again.
   [Progress of the reviews](../README.md#progress-of-the-reviews) has the rules.
 - **Ticket for a rule.** It is a new ticket, and the one with the finding goes on as before.
   [Rules against recurring findings](../README.md#rules-against-recurring-findings) says when the engine files it.

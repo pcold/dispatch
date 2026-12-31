@@ -201,7 +201,8 @@ checks it. The check passes if all of this is true:
   same name, are one check, as in `gh pr checks`, so an earlier failure of one can be hidden. Give the jobs of a
   matrix different names.
 - Each check in `REVIEW_CHECKS` succeeded at the head. Leave it unset if the repository has no AI review.
-- No [finding of the AI review](#review-findings) that blocks is open, and no other review thread is unresolved.
+- No [finding of the AI review](#review-findings) that blocks is open, no other review thread is unresolved, and no
+  [comment of a person](#comments-of-a-person) is unanswered.
 - If a [local review](#local-review) of the ticket has started, one has found no DEFECT in this head.
 - The description has a complete [edge-case table](#edge-cases).
 - `FINDINGS_GATE`, if it is set, exits with 0.
@@ -228,8 +229,9 @@ pull request and each failed one, with the reason and the SHA. A failed change i
   - `branch-none`: none is open or merged.
   - `branch-unknown`: GitHub did not answer. No session starts then.
 - **Check** is the first problem at the head, in the order of the table, or `pass` if there is none. It is `unreviewed`
-  if a push skipped the [local review](#local-review), unless the verdict of the AI review makes it `blocked`, and
-  `unknown` if the engine could not read the checks. A merge conflict is not part of it, but of the merge state.
+  if a push skipped the [local review](#local-review), unless the verdict of the AI review makes it `blocked` or a
+  [comment of a person](#comments-of-a-person) makes it `commented`. It is `unknown` if the engine could not read
+  the checks. A merge conflict is not part of it, but of the merge state.
 - **Merge state** is `mergeStateStatus/mergeable`, as GitHub reports them. The engine adds `/again` to a conflict if the
   head has had its [conflict round](#conflict-rounds), and `/capped` if the
   [progress of the reviews](#progress-of-the-reviews) or a [cap](#caps) allows none.
@@ -262,6 +264,7 @@ pull request and each failed one, with the reason and the SHA. A failed change i
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `running` | any | `wait` | `checks are still running` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | any | `*/CONFLICTING` | `conflict` | `PR #<pr> has merge conflicts` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | any | `*/CONFLICTING/capped` | `park` | `PR #<pr> has merge conflicts, and no round is left because <detail>` |
+| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `commented` | any | `round` | `unanswered comments of a person: <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `blocked` | any | `round` | `unaddressed review findings: <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `still-blocked` | any | `park` | `the review verdict is BLOCK after a fix round at this head: <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `capped` | any | `park` | `no fix round is left because <detail>` |
@@ -272,6 +275,7 @@ pull request and each failed one, with the reason and the SHA. A failed change i
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `failed` | any | `draft` | `failed checks: <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `review-missing` | any | `draft` | `review checks without a success at the head: <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `threads` | any | `draft` | `unresolved review threads: <detail>` |
+| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `still-commented` | any | `draft` | `comments of a person are unanswered after a fix round at this head: <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `unread-comments` | any | `wait` | `more than 100 comments, which the engine cannot read` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `lost-findings` | any | `wait` | `the AI review counts findings, but the engine finds none in its comments` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `edge-cases` | any | `draft` | `the edge-case table is not complete: <detail>` |
@@ -305,7 +309,8 @@ pull request and each failed one, with the reason and the SHA. A failed change i
   - If GitHub does not say who marked it or when the last push was, the pull request stays as it is, and the next pass
     asks again.
 - The table also applies if a person made the pull request a draft, and if the ticket is held or blocked. To keep the
-  engine from marking a draft ready, open a review thread and leave it unresolved.
+  engine from marking a draft ready, open a review thread and say in it that it must stay unresolved. Your comment starts
+  one [round](#comments-of-a-person).
 - The limit of 100 checks counts check runs and commit statuses together. The limit of 100 comments does not count those
   in review threads.
 - Branch protection can keep a draft `BLOCKED`, so that does not prevent the action `ready`. If the protection requires
@@ -402,6 +407,8 @@ of the status `done`:
 3. The ticket becomes `parked` as `review-cap`. This also happens instead of a round that the
    [progress of the reviews](#progress-of-the-reviews) or a [cap](#caps) does not allow.
 
+A new [comment of a person](#comments-of-a-person) has the same effect, but it gets a round even if the head has had one.
+
 If the review blocks on findings other than a `DEFECT`, answers are enough only after a new review. The session answers the
 findings and asks for one at the same head.
 
@@ -456,6 +463,26 @@ again.
 - A ticket gets rounds as long as its reviews make [progress](#progress-of-the-reviews). `round` in the state file has
   the number of rounds and the head of the last one.
 - A round waits for a slot, a hold and blockers as any other resume, and has its full number of resumes.
+
+### Comments of a person
+
+An unanswered comment of a person starts a fix round too, once no check is running at the head. This does not need a check
+that has run. The prompt lists the comment next to the open findings. The session makes the change or answers, starts each
+reply with `🤖 dispatch:`, and resolves the thread.
+
+- The author must be the owner, a member or a collaborator of the repository, and not a bot. A comment from the account of
+  the engine counts if it does not start with `🤖 dispatch:`.
+- In a review thread, a comment is open until a session replies after it or somebody resolves the thread. The engine reads
+  the last 20 comments of a thread.
+- A comment on the pull request is open until a comment of a session has the link to it. The same applies to the text of a
+  review that comments or requests changes, but the text of an approval does not count.
+- A hidden comment does not count, and neither does one of a review that is not submitted yet.
+- Each comment gets one round at a head, which can be a [conflict round](#conflict-rounds). A new comment starts another
+  round at the same head, but an edited one does not. `heard` in the state file has the head of the last round and the
+  comments that were open then. If one is still open after its round, the pull request stays a draft and `status` says so.
+- A new comment sets the counts of the [caps](#caps) to zero, so that they do not stop its round. This needs an answer from
+  GitHub, and no round starts until then. If the comment is still open at a later head, it does not set them to zero again.
+- For a parked ticket, a comment is an [input](#parked-tickets) instead.
 
 ### Conflict rounds
 
@@ -512,7 +539,8 @@ Reviews and CI runs cost money, also on runners of your own. So each ticket has 
 
 A ticket may use its caps fully. It is parked as `review-cap` when it needs more:
 
-- A finding that blocks or the verdict `BLOCK` would start another fix round, and the reviews make no
+- A finding that blocks, the verdict `BLOCK` or a [comment](#comments-of-a-person) that has had a round at an earlier head
+  would start another fix round, and the reviews make no
   [progress](#progress-of-the-reviews), or `REVIEW_CAP` or `CI_CAP` is used up.
 - A merge conflict would start another conflict round, and the same applies, because that round needs a push.
 - The hook has refused a push because of a cap, and the session then ends without a ready pull request. If it reports
