@@ -220,7 +220,7 @@ done,in_review,ready_to_merge draft,ready failed * draft failed checks: <detail>
 done,in_review,ready_to_merge draft,ready review-missing * draft review checks without a success at the head: <detail>
 done,in_review,ready_to_merge draft,ready threads * draft unresolved review threads: <detail>
 done,in_review,ready_to_merge draft,ready still-commented * draft comments of a person are unanswered after a fix round at this head: <detail>
-done,in_review,ready_to_merge draft,ready unread-comments * wait more than 100 comments, which the engine cannot read
+done,in_review,ready_to_merge draft,ready unread-comments * wait more than 100 comments or reviews, which the engine cannot read
 done,in_review,ready_to_merge draft,ready lost-findings * wait the AI review counts findings, but the engine finds none in its comments
 done,in_review,ready_to_merge draft,ready edge-cases * draft the edge-case table is not complete: <detail>
 done,in_review,ready_to_merge draft,ready edge-cases-unknown * wait could not read the diff of PR #<pr>; see dispatch.log
@@ -766,7 +766,7 @@ pr_info() { # <pr>; one query, so that the head, its checks, the threads and the
           last: comments(last: 20) { nodes { author { login __typename } authorAssociation viewerDidAuthor state url minimizedReason body } }
         } }
         comments(last: 100) { totalCount nodes { author { login __typename } authorAssociation viewerDidAuthor createdAt url minimizedReason body } }
-        reviews(last: 100) { nodes { author { login __typename } authorAssociation viewerDidAuthor state url minimizedReason body } }
+        reviews(last: 100) { totalCount nodes { author { login __typename } authorAssociation viewerDidAuthor state url minimizedReason body } }
         fixes: commits(last: 100) { nodes { commit { oid committedDate parents { totalCount } } } }
         commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { totalCount nodes {
           ... on CheckRun { name status conclusion startedAt checkSuite { app { slug } workflowRun { event workflow { name } } } }
@@ -786,7 +786,7 @@ pr_info() { # <pr>; one query, so that the head, its checks, the threads and the
 #   asked     the comments of a person that no worker has answered, each with its place and URL
 #   nits      the other unresolved threads of NITs that do not block, with "answered" if a worker wrote the last comment
 #   log       every finding, as a line of findings.jsonl without the ticket and the pull request
-#   unread    true if there are more comments than the query returns
+#   unread    true if there are more comments or reviews than the query returns
 #   lost      true if the review counts findings that block, but none of its comments is one
 findings_gate() {
   jq -sce --arg labels "$FINDING_LABELS" --arg defer "$DEFER_NITS" '
@@ -841,7 +841,7 @@ findings_gate() {
       asked: $asked,
       nits: [$inline[] | select(.minor and (.other | not)) | {thread, answered}],
       log: [$all[] | {severity, category: (.category // ""), at, url}],
-      unread: ($pr.comments.totalCount > ($comments | length)),
+      unread: ($pr.comments.totalCount > ($comments | length) or $pr.reviews.totalCount > ($pr.reviews.nodes | length)),
       lost: ($counts != [] and ([$all[] | select(.blocks)] == []))
     }'
 }

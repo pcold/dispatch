@@ -3229,7 +3229,7 @@ test_every_pull_request_action_is_exercised() {
   row "$PEOPLE | .comments = [told(8)]" "" "7 draft=true" running
   finish 1; dispatch once
   row "$PEOPLE | .comments = [told(8)]" "$STILL pull request" "7 draft=true"
-  row '.comment_total = 101' "more than 100 comments, which the engine cannot read" ""
+  row '.comment_total = 101' "more than 100 comments or reviews, which the engine cannot read" ""
   row "$FINDINGS | .comments = [counts(1)]" "the AI review counts findings, but the engine finds none in its comments" ""
   row '.checks[0].checkSuite = "x"' "could not read the checks of PR #7" ""
   row '.bodyHTML = ""' "the edge-case table is not complete: $NO_HEADING" "7 draft=true"
@@ -3640,6 +3640,11 @@ test_every_form_of_a_comment_of_a_person_starts_a_round() {
   asks '.comments = [told(8), comment(9; person(0; "See https://github.com/o/r/pull/7#issuecomment-8."))]' "pull request"
   asks '.reviews = [reviewed("COMMENTED")]' "pull request"
   asks '.reviews = [reviewed("CHANGES_REQUESTED")]' "pull request"
+}
+test_more_reviews_than_the_engine_reads_do_not_pass() {
+  reported
+  checked "$PEOPLE | .review_total = 101" in_review "more than 100 comments or reviews, which the engine cannot read" ""
+  checked "$PEOPLE | .reviews = [reviewed(\"APPROVED\")] | .review_total = 1" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
 }
 test_new_comment_after_a_round_starts_another_at_the_same_head() {
   local head="${SHA%7}8"
@@ -4335,7 +4340,7 @@ test_unreadable_findings_do_not_pass() {
   reported
   checked "$FINDINGS | .comments = [counts(1)]" in_review "$lost" ""
   checked "$FINDINGS | .isDraft = false | .comments = [counts(1)]" in_review "$lost" ""
-  checked "$FINDINGS | .comment_total = 101" in_review "more than 100 comments, which the engine cannot read" ""
+  checked "$FINDINGS | .comment_total = 101" in_review "more than 100 comments or reviews, which the engine cannot read" ""
   # A NIT that it can read does not make up for a defect that it cannot.
   checked "$FINDINGS | .comments = [counts(1), outside]" in_review "$lost" ""
   checked "$FINDINGS | .comments = [counts(1)] | .threads = [found(\"DEFECT\") | .isResolved = true]" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"

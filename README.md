@@ -276,7 +276,7 @@ pull request and each failed one, with the reason and the SHA. A failed change i
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `review-missing` | any | `draft` | `review checks without a success at the head: <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `threads` | any | `draft` | `unresolved review threads: <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `still-commented` | any | `draft` | `comments of a person are unanswered after a fix round at this head: <detail>` |
-| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `unread-comments` | any | `wait` | `more than 100 comments, which the engine cannot read` |
+| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `unread-comments` | any | `wait` | `more than 100 comments or reviews, which the engine cannot read` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `lost-findings` | any | `wait` | `the AI review counts findings, but the engine finds none in its comments` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `edge-cases` | any | `draft` | `the edge-case table is not complete: <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `edge-cases-unknown` | any | `wait` | `could not read the diff of PR #<pr>; see dispatch.log` |
@@ -312,7 +312,7 @@ pull request and each failed one, with the reason and the SHA. A failed change i
   engine from marking a draft ready, open a review thread and say in it that it must stay unresolved. Your comment starts
   one [round](#comments-of-a-person).
 - The limit of 100 checks counts check runs and commit statuses together. The limit of 100 comments does not count those
-  in review threads.
+  in review threads, but the limit of 100 reviews does, because GitHub counts each reply in a thread as a review.
 - Branch protection can keep a draft `BLOCKED`, so that does not prevent the action `ready`. If the protection requires
   an approval, the `ready` event goes out only after somebody approves. The event does not ask for that approval.
 - The repository must support draft pull requests.
@@ -457,7 +457,8 @@ session to put every fix, including those for failed checks, into one push, and 
 push. If answers are enough, the session pushes nothing and reports the same head, and the next pass checks that head
 again.
 
-- Each head gets one round. If findings are still open after it, the pull request stays as it is and `status` shows them.
+- Each head gets one round, and another one for each new [comment of a person](#comments-of-a-person). If findings are
+  still open after it, the pull request stays as it is and `status` shows them.
   If the [verdict](#review-findings) at that head is `BLOCK`, the engine parks the ticket instead, and `dispatch.log`
   has the findings.
 - A ticket gets rounds as long as its reviews make [progress](#progress-of-the-reviews). `round` in the state file has
@@ -474,8 +475,11 @@ reply with `🤖 dispatch:`, and resolves the thread.
   the engine counts if it does not start with `🤖 dispatch:`.
 - In a review thread, a comment is open until a session replies after it or somebody resolves the thread. The engine reads
   the last 20 comments of a thread.
+- A comment in a resolved thread does not count, also if it is newer than the resolution. To go on there, unresolve the
+  thread, or comment on the pull request.
 - A comment on the pull request is open until a comment of a session has the link to it. The same applies to the text of a
-  review that comments or requests changes, but the text of an approval does not count.
+  review that comments or requests changes, but the text of an approval does not count. The engine reads the last 100
+  reviews, and does not mark a pull request with more of them ready.
 - A hidden comment does not count, and neither does one of a review that is not submitted yet.
 - Each comment gets one round at a head, which can be a [conflict round](#conflict-rounds). A new comment starts another
   round at the same head, but an edited one does not. `heard` in the state file has the head of the last round and the
@@ -876,11 +880,11 @@ resumes a session, so it does not try a failed move again then. Without the key,
 ## Files in `DISPATCH_HOME`
 
 - `state/ABC-12.state` has one `key=value` line each for status, reason, attempt, resumes, pid, log, budget, progress,
-  commit, worktree, branch, session, began, exit_code, result, round, conflict, inputs, checked, unparked, marked,
+  commit, worktree, branch, session, began, exit_code, result, round, conflict, heard, inputs, checked, unparked, marked,
   why, ci_reviews, shown, blocker, unblocked and edge_cases. `shown` is the last commit status that the
   engine set. `blocker` is the one that the session named, or `none`, and `unblocked` has those that were finished when
   the ticket resumed. `edge_cases` says that the prompt of the last session asked for the
-  [edge-case table](#edge-cases).
+  [edge-case table](#edge-cases). `heard` has the [comments of a person](#comments-of-a-person) that had a round.
   `state/ABC-12.exit` is an exit code that the loop has not collected yet. `state/ABC-12.held` marks a held ticket.
   `state/ABC-12.round` has the tasks of a fix round or conflict round that has not ended. `state/ABC-12.reviews` has the
   [local reviews](#local-review), and `state/ABC-12.ci-reviews` the [reviews of the CI](#progress-of-the-reviews).

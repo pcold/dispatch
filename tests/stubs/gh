@@ -88,7 +88,7 @@ case "$1 $2" in
         commits: {nodes: [{commit: {oid: $pr.oid, statusCheckRollup: (if $pr.checks == null then null else
           {contexts: {totalCount: ($pr.total // ($pr.checks | length)), nodes: $pr.checks}} end)}}]}}
         + {comments: {totalCount: ($pr.comment_total // ($pr.comments | length)), nodes: ($pr.comments // [])}}
-        + {reviews: {nodes: ($pr.reviews // [])}}
+        + {reviews: {totalCount: ($pr.review_total // ($pr.reviews | length)), nodes: $pr.reviews}}
         + {fixes: {nodes: [($pr.commits // [])[] | {commit: .}]}, reviewThreads: {nodes: $page}})}}}' "$STUB/pr.json" ;;
   "api repos/"*/compare/*) # $STUB/base is the commit that the branch is based on
     exec cat "$STUB/base" ;;
