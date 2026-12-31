@@ -442,16 +442,14 @@ the hook refuses every further push, if one of these is true. The reason of the 
 
 `status` shows the number of reviews of each ticket and its last five DEFECT counts: `reviews=3 defects=4,2,1`.
 
-- The engine reads the reviews of the CI from the summary comment of the shared review of
-  [pcold/actions](https://github.com/pcold/actions), before each push and when it checks the pull request. That comment
-  has the number of reviews of its pull request. The engine sees only the last review, so one that it missed has no DEFECT
-  count. If the ticket gets another pull request, the reviews of both count.
+- Before each push and when it checks the pull request, the engine reads the last review of the CI from the summary
+  comment of [pcold/actions](https://github.com/pcold/actions). It has the number of reviews of its pull request, so one
+  that the engine missed counts, but has no DEFECT count. The reviews of another pull request of the ticket count too.
 - While GitHub does not answer, no round starts and the hook refuses the push. If the engine cannot read its own record of
   the reviews, it parks the ticket instead of starting a round. A new [input](#parked-tickets) then starts a new record,
   and the damaged one stays in `state/` with the ending `.damaged` until `cleanup`.
-- After a new input of a ticket that was parked as `review-cap`, the reviews so far do not count any more. This includes
-  one that the CI finished while the ticket was parked, so the ticket stays parked until GitHub answers. A review that is
-  still running then is the first one of the new count.
+- After a new input of a ticket that was parked as `review-cap`, the reviews so far do not count, also one that the CI
+  finished since. So the ticket stays parked until GitHub answers. A review that still runs then is the first new one.
 - A DEFECT of the CI is back if its review says so, or if it counts more of them than it has new comments. If the CI
   reviews the same head again, every DEFECT that it finds still stands.
 - With `LOCAL_REVIEW`, the CI can add one more review after the last local one, because each push starts one by itself.

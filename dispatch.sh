@@ -193,7 +193,7 @@ merged removed
 #   pull request: the reported one, or "branch-..." for what a search by the ticket's branch found
 #   check: the result of ready_check, is_unreviewed or FINDINGS_GATE
 #   merge: mergeStateStatus/mergeable of GitHub, and "/again" after a conflict that is still there after its round, or
-#     "/capped" if a cap allows no conflict round
+#     "/capped" if no_round_reason prints why it gets none
 #   action: see check_pr
 #   reason: the rest of the line
 PR_ACTIONS="
@@ -1027,7 +1027,7 @@ unpark() { # <ticket> <input that is new>
   # Without a branch, that would change the pull requests of other tickets.
   [ -z "$(sget "$1" branch)" ] || draft_before "$1" resume-queued "a change: $2"
   why="$(sget "$1" why)"
-  sset "$1" unparked "This ticket was parked: $(sget "$1" reason)${why:+, because $why}. Since then there is a new input: $2."
+  sset "$1" unparked "This ticket was parked: $(sget "$1" reason)${why:+: $why}. Since then there is a new input: $2."
   sset "$1" resumes 0
   set_status "$1" waiting
   because "$1" "no longer parked, because of a change: $2"

@@ -29,7 +29,7 @@ judge() { # <jq filter>; its input has the reviews that count, in their order, a
 }
 stop() { # finish_job in dispatch.sh parks a ticket whatever its session reported if the reason has the word DEFECT
   judge '.reviews[-1] as $new | .reviews[-2] as $old | ($new.defects // 0) as $now | ($old.defects // 0) as $prior |
-    [$new | defects | select(.posted)] as $back |
+    [$new | defects | select(.posted or .repeated)] as $back |
     if $now > 0 and ($new.again or ($back != [] and any(.reviews[:-1][]; .defects > 0))) then
       "a DEFECT that was already reported is back\($back | places)"
     elif $now > 0 and $prior > 0 and $now >= $prior then
@@ -38,7 +38,7 @@ stop() { # finish_job in dispatch.sh parks a ticket whatever its session reporte
       "all \($cap) reviews are used (REVIEW_CAP)" + if $now > 0 then ", and the last one found a DEFECT" else "" end
     else empty end | gsub("[[:cntrl:]]"; " ")'
 }
-fetch() { # <repository> <branch>
+fetch() { # <repository> <branch> [any text: also a review whose verdict is gone, because the next one runs]
   local answer line known
   known="$(cat "$ci" 2> /dev/null | jq -sc '{all: map(del(.findings)), urls: [.[].findings[]?.url]}')" || return 0 # "stop" fails for it too
   answer="$(gh api graphql -f owner="${1%%/*}" -f repo="${1#*/}" -f branch="$2" -f query='
@@ -50,8 +50,8 @@ fetch() { # <repository> <branch>
           first: comments(first: 1) { nodes { author { login } url body } } } }
       } }
     } }' < /dev/null)" || return
-  # The format is that of the shared review in pcold/actions. While a review runs, there is no verdict.
-  line="$(printf '%s' "$answer" | jq -c --argjson known "$known" '
+  # The format is that of the shared review in pcold/actions. While a review runs, there is no verdict, but still the number of the one before.
+  line="$(printf '%s' "$answer" | jq -c --argjson known "$known" --arg any "${3:-}" '
     def by_review: .author.login == "github-actions";
     [.data.repository.pullRequests.nodes[] | select(.isCrossRepository | not)][0] // empty | . as $pr |
     [.comments.nodes[] | select(by_review and (.body | startswith("<!-- claude-review -->"))) | .body][0] // empty |
@@ -65,7 +65,7 @@ fetch() { # <repository> <branch>
     (found("^<!-- claude-review-history: (?<x>[0-9]+) ")[0] // "1" | tonumber) as $number |
     (found("^<!-- claude-review-history: [0-9]+ .*?(?<x>[^ ]+) -->$")[0] == "repeated-defect") as $repeated |
     (found("^- DEFECT: (?<x>[0-9]+)$")[-1] // "0" | tonumber) as $defects |
-    select($head and $at and ($head | startswith($at)) and $number > ($last.ci // 0)) |
+    select($head and ($any != "" or ($at and ($head | startswith($at)))) and $number > ($last.ci // 0)) |
     # The review writes a comment only for a new finding, but counts every one that still stands. Its time says nothing,
     # because the head can be older than the comments on the one before.
     [($pr.reviewThreads.nodes[] | {path, line: (.line // .originalLine)} + .first.nodes[0]), $pr.comments.nodes[] |
@@ -81,7 +81,7 @@ case "$2" in
   fetch) fetch "$3" "$4" ;;
   stop) stop ;;
   gate)
-    why="$(stop)" || { echo "dispatch: refused to push, because the record of the reviews is damaged: $file or $ci" >&2; exit 1; }
+    why="$(stop)" || { echo "dispatch: refused to push, because the record of the reviews is damaged: $file or $ci. End with DISPATCH_RESULT: parked review-cap" >&2; exit 1; }
     [ -n "$why" ] || exit 0
     echo "$why" > "$DISPATCH_PUSH_GUARD/refused"
     echo "dispatch: refused to push, because $why. End with DISPATCH_RESULT: parked review-cap" >&2
@@ -95,7 +95,7 @@ case "$2" in
       [ ! -s "$name" ] || jq '.old = true' "$name" > /dev/null || { cat "$name" >> "$name.damaged" && : > "$name"; } || exit 1
     done
     # Nobody has read a review that the CI finished after the ticket was parked, and it is not one of the new ones.
-    fetch "$3" "$4" || exit 1
+    fetch "$3" "$4" any || exit 1
     for name in "$file" "$ci"; do
       [ -s "$name" ] || continue
       jq -c '.old = true' "$name" > "$name.tmp" && mv -f "$name.tmp" "$name" || exit 1

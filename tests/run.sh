@@ -2300,10 +2300,11 @@ test_flat_count_of_local_reviews_parks() {
 test_repeated_defect_of_a_local_review_parks() {
   reviewed_session
   finds DEFECT DEFECT DEFECT; push_refused "The next review must find fewer than 3."
-  # The count drops, but one of them is back.
-  jq -n '[{path: "b.sh", line: 7, severity: "DEFECT", body: "still wrong", posted: true}]' > "$STUB/findings.json"
-  work second; push_refused "a DEFECT that was already reported is back: b.sh:7"
-  parked_by_the_local_review "a DEFECT that was already reported is back: b.sh:7"
+  # The count drops, but two of them are back. The shared review has two marks for that.
+  jq -n '{line: 7, severity: "DEFECT", body: "still wrong", posted: false} |
+    [. + {path: "b.sh", posted: true}, . + {path: "c.sh", repeated: true}]' > "$STUB/findings.json"
+  work second; push_refused "a DEFECT that was already reported is back: b.sh:7, c.sh:7"
+  parked_by_the_local_review "a DEFECT that was already reported is back: b.sh:7, c.sh:7"
 }
 test_ceiling_of_local_reviews_parks() {
   reviewed_session
@@ -2324,7 +2325,7 @@ test_unparked_ticket_gets_its_reviews_again() {
   echo "[{\"headRefOid\": \"$SHA\", \"labels\": {\"nodes\": []}, \"comments\": {\"nodes\": []}, \"reviews\": {\"nodes\": []}, \"marks\": {\"nodes\": []}, \"threads\": {\"nodes\": []}}]" > "$STUB/inputs.json"
   dispatch once; eventually started 2
   has <(dispatch status) "reviews=0 defects= "
-  has "$STUB/calls/ABC-1/stdin" "parked: review-cap, because a push was refused because the DEFECT count did not drop"
+  has "$STUB/calls/ABC-1/stdin" "parked: review-cap: a push was refused because the DEFECT count did not drop"
   work third; push_refused "fewer than 1"
   finds; work fourth; push_passes
   finish 1 0 "DISPATCH_RESULT: ready 7 $(git -C "$T/wt/abc-1" rev-parse HEAD)"; dispatch once
@@ -3266,6 +3267,18 @@ test_review_that_the_ci_finished_after_the_park_does_not_count_after_a_new_input
   ci_finds 3 1 1; commit fixed; session_git push -q origin HEAD || fail "compared with a review before the new input"
   has <(dispatch status) "reviews=1 defects=1 "
 }
+test_review_that_runs_at_a_new_input_is_the_first_new_one() {
+  parked_with_inputs review-cap
+  # The summary has the number of review 5, which the engine has not seen, and no verdict while review 6 runs.
+  ci_finds 5 2 2 "${CI_HEADS[0]}"
+  jq '.comments[0].body |= sub("\\*\\*Verdict(.|\n)*"; "**Review running** at `1234567`")' "$STUB/pr.json" > "$STUB/pr.tmp" && mv -f "$STUB/pr.tmp" "$STUB/pr.json"
+  has "$STUB/pr.json" "Review running"
+  inputs '.[0].comments.nodes += [owner(2; "Go on.")]'; dispatch once; eventually started 2
+  has <(dispatch status) "reviews=0 defects= "
+  ci_finds 6 1 1 "${CI_HEADS[1]}"
+  commit fixed; session_git push -q origin HEAD || fail "counted the reviews before the new input"
+  has <(dispatch status) "reviews=1 defects=1 "
+}
 test_damaged_record_of_the_reviews_starts_again_after_a_new_input() {
   parked_with_inputs review-cap
   ci_finds 5 2 2 "${CI_HEADS[0]}"
@@ -3274,7 +3287,7 @@ test_damaged_record_of_the_reviews_starts_again_after_a_new_input() {
   # An earlier damaged record is kept too.
   echo "older" > "$T/d/state/ABC-1.ci-reviews.damaged"
   commit one; ! session_git push -q origin HEAD 2> "$T/err" || fail "the push was not refused"
-  has "$T/err" "dispatch: refused to push, because the record of the reviews is damaged: $T/d/state/ABC-1.reviews or $T/d/state/ABC-1.ci-reviews"
+  has "$T/err" "dispatch: refused to push, because the record of the reviews is damaged: $T/d/state/ABC-1.reviews or $T/d/state/ABC-1.ci-reviews. End with DISPATCH_RESULT: parked review-cap"
   inputs '.[0].comments.nodes += [owner(2; "Go on.")]'; dispatch once; eventually started 2
   eq "$(cat "$T/d/state/ABC-1.reviews.damaged" "$T/d/state/ABC-1.ci-reviews.damaged")" $'no JSON\nolder\nno JSON'
   has <(dispatch status) "reviews=0 defects= "
