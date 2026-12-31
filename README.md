@@ -36,9 +36,9 @@ To set up a project on a machine:
 3. Write the [machine file](#machine-file) outside the repository. Start from [example/machine.sh](example/machine.sh).
 4. If `PROMPT_FILE` is not in the repository, write the prompt.
 5. Run `install`. It fetches and checks the config, and creates the folders and an empty queue. It keeps a queue and
-   folders that exist. Then it [starts the loop](#start-after-a-reboot), which works on the tickets that are ready. If the
-   loop could not start, for example without the prompt, `install` says why, creates only the folders and the queue, and
-   fails.
+   folders that exist. Then it [starts the loop](#start-after-a-reboot), which works on the tickets that are ready. If
+   the loop could not start, for example without the prompt or the skill of [`MODE`](#mode), `install` says why, creates
+   only the folders and the queue, and fails.
 
 To start the loop yourself instead, use `run`, which creates the folders too.
 
@@ -64,9 +64,10 @@ it ends:
 - The registration contains the `PATH` of the shell that runs `install`, but no other variable of it. `git`, `gh` and
   `claude` must work without one such as `GH_TOKEN`. Set the [webhook](#webhook) in the machine file. If the sessions need
   a variable such as `JAVA_HOME`, set it in `env` in the Claude settings of the project.
-- `LINEAR_API_KEY` must come from the service manager, for example from `~/.config/environment.d` with systemd, or from
-  `launchctl setenv` after each login on macOS. Cron cannot give it to the loop. Without the key, the loop runs without
-  [Linear](#linear-api-key), and `install` refuses a config with `PULL_LABEL`.
+- `LINEAR_API_KEY` must come from the service manager, for example from `~/.config/environment.d` with systemd. On macOS,
+  run `launchctl setenv` after each login, and then `kill <loop pid>`, because the loop has already started without the
+  key. Cron cannot give it to the loop. Without the key, the loop runs without [Linear](#linear-api-key), and `install`
+  refuses a config with `PULL_LABEL`.
 - `kill <loop pid>` restarts an installed loop, for example after an update of the engine or the config. To stop it, run
   `uninstall`. With cron, also run `kill <loop pid>` after that. Sessions keep running in each case.
 - If another loop with the same `DISPATCH_HOME` runs, the installed one exits, and tries again every minute until it can
@@ -798,10 +799,10 @@ use until that session ends. The project's engine stops such a session in its ne
 The engine puts `MODE` on the first line of every session prompt, also when it resumes a session. Do not repeat it in
 the prompt template. It is one slash command without arguments, such as `/my-mode` or `/my-plugin:my-mode`.
 
-Claude would run a session without a skill that it does not have. `run` and `once` therefore ask `claude` in `REPO_DIR`
-for its commands first, and stop with a message if the skill is missing. They also stop if `claude` gives no list of
-commands within 60 seconds, and `dispatch.log` then has its error output. The check takes a few seconds and uses no
-tokens.
+Claude would run a session without a skill that it does not have. `install`, `run` and `once` therefore ask `claude` in
+`REPO_DIR` for its commands first, and stop with a message if the skill is missing. They also stop if `claude` gives no
+list of commands within 60 seconds, and `dispatch.log` then has its error output. The check takes a few seconds and uses
+no tokens.
 
 If the skill is missing, the engine first installs the plugins that `.claude/settings.json` in `REPO_DIR` enables. It adds
 the marketplace of a plugin from `extraKnownMarketplaces`, installs the plugin and asks `claude` again, one plugin at a

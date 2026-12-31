@@ -77,6 +77,9 @@ load_config() { # <machine file> <command>
     [ -n "${!key:-}" ] || die "config: $key is required in $1"
     [[ "${!key}" = /* ]] || die "config: $key must be an absolute path"
   done
+  PIDFILE="$DISPATCH_HOME/dispatch.pid"
+  # A project whose clone, config or prompt is gone or broken must not keep its loop registered.
+  [ "$2" != uninstall ] || return 0
   git -C "$REPO_DIR" rev-parse --git-dir > /dev/null 2>&1 || die "config: REPO_DIR is not a git repository"
   LOADED_CONFIG="$DISPATCH_HOME/loaded-config.sh" CONFIG_TEXT=""
   case "$2" in
@@ -138,7 +141,7 @@ NEEDS JUSTIFICATION}"
     die "config: TICKET_TEMPLATE must contain @@TITLE@@ and @@DESCRIPTION@@"
   [ -z "$FINDINGS_GATE" ] || [ -x "$FINDINGS_GATE" ] || die "config: FINDINGS_GATE is not executable"
   # A prompt in DISPATCH_HOME can only be written after install.
-  [[ "$2" = *install ]] || [ -r "$PROMPT_FILE" ] || die "config: cannot read PROMPT_FILE $PROMPT_FILE"
+  [ "$2" = install ] || [ -r "$PROMPT_FILE" ] || die "config: cannot read PROMPT_FILE $PROMPT_FILE"
 
   QUEUE="$DISPATCH_HOME/queue.txt"
   TICKETS="$DISPATCH_HOME/tickets"
@@ -146,7 +149,6 @@ NEEDS JUSTIFICATION}"
   LOGS="$DISPATCH_HOME/logs"
   EVENTS="$DISPATCH_HOME/events"
   RULES="$DISPATCH_HOME/rules"
-  PIDFILE="$DISPATCH_HOME/dispatch.pid"
 }
 
 # Every status change the engine makes, as "from to". docs/workflow.md draws the same ones, and
@@ -2015,7 +2017,7 @@ install_loop() { # <secrets that this shell has>; they are unset, because the in
   if service_has_linear_key; then LINEAR_API_KEY="set"; fi
   for key in $1; do [ -n "${!key}" ] || missing="$missing $key"; done
   [ -z "$missing" ] || echo "The installed loop does not get these variables of this shell:$missing. See the README."
-  ([ -r "$PROMPT_FILE" ] || die "cannot read PROMPT_FILE $PROMPT_FILE"; check_requirements) ||
+  ([ -r "$PROMPT_FILE" ] || die "cannot read PROMPT_FILE $PROMPT_FILE"; check_requirements; check_mode) ||
     die "not installed, because the loop could not start. The folders exist now, and the registration did not change." \
       "Fix this, and run install again"
   definition="$(service_definition)"

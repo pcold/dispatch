@@ -734,7 +734,7 @@ test_config_is_validated() { # with install, because status does not fetch a cha
     ! dispatch install 2> "$T/err" || fail "accepted MODE=$value"
     has "$T/err" "MODE must be one slash command"
   done
-  config MODE=/my-plugin:my-mode
+  config MODE=/my-plugin:my-mode; echo my-plugin:my-mode > "$STUB/commands"
   LINEAR_API_KEY=lin_secret dispatch install > /dev/null || fail "refused a key from the environment"
   for value in @@TITLE@@ @@DESCRIPTION@@; do
     config "TICKET_TEMPLATE='$value'"
@@ -881,9 +881,10 @@ test_install_without_the_prompt_creates_only_the_folders_and_the_queue() {
   echo 1 > "$T/new/queue.txt"; echo prompt > "$T/new/prompt.md"
   dispatch install || fail "install failed with the prompt"
   eq "$(cat "$T/new/queue.txt")" 1
-  # A prompt that is gone must not keep the loop registered.
-  rm "$T/new/prompt.md"
-  dispatch uninstall || fail "uninstall needs the prompt"
+  # A project that is gone must not keep the loop registered.
+  rm "$T/new/prompt.md"; mv "$T/repo" "$T/gone"
+  dispatch uninstall || fail "uninstall needs the project"
+  [ -z "$(ls "$HOME/Library/LaunchAgents")" ] || fail "still registered"
 }
 test_build_lock() {
   local lock="$ROOT/build-lock.sh" i
@@ -4671,6 +4672,9 @@ test_install_does_not_rely_on_the_shell() {
     [ -z "$(ls "$dir" 2> /dev/null)" ] || fail "registered it: $1"
   }
   service_on Darwin
+  mv "$STUB/commands" "$T/commands"; echo other > "$STUB/commands"
+  refused "claude has no skill for MODE /poteto-mode"
+  mv -f "$T/commands" "$STUB/commands"
   export DISPATCH_WEBHOOK_URL=https://h DISPATCH_WEBHOOK_SECRET=hidden
   dispatch install > "$T/out" || fail "install failed"
   has "$T/out" "does not get these variables of this shell: DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET."
