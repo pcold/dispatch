@@ -47,6 +47,8 @@ if [ -n "${DISPATCH_CATCH_UP:-}" ]; then
     jq -cn --arg result "DISPATCH_RESULT: $result" '{type: "result", result: $result}' > "$base.jsonl"
     finish 0
   fi
+  # A person can hold the ticket and then stop the catch-up. That must not start a session. The next job tries again.
+  [ ! -e "${exit_file%.exit}.held" ] || finish 1
   cat >> "$base.prompt.md" << END
 
 Before this session, the engine brought the branch up to date with what it builds on. It stopped at the last step in

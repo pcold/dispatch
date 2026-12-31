@@ -1901,9 +1901,11 @@ test_overlapping_tickets_share_a_stream_and_others_run_next_to_it() {
   ticket 1 "Touches: src/a.txt"
   ticket 2 "Touches: src"
   ticket 3 "Touches: docs"
+  ticket 4 "Touches: docs/a.md"
   dispatch once; eventually started 2
   eq "$(sort "$STUB/order" | paste -s -d , -)" "ABC-1,ABC-3"
   eq "$(state 2 reason)" "stream ABC-1: waits for ABC-1, which overlaps at src/a.txt and has nothing to build on yet"
+  eq "$(state 4 reason)" "stream ABC-3: waits for ABC-3, which overlaps at docs/a.md and has nothing to build on yet"
   # Once the first one has a pull request, the changed files count, and it can still be running.
   write 1 src/a.txt one
   session_git push -q
@@ -2127,6 +2129,28 @@ test_interrupted_catch_up_goes_on_without_a_session() {
   done
   eq "$(on_origin 1)" "$(tip 1)"
   started 1 || fail "started a session, although no step failed"
+}
+test_held_ticket_starts_no_session_when_its_catch_up_is_stopped() {
+  local stop job gate
+  stacked_and_ready
+  squash_pr 7
+  # The stop in the README, and one that only reaches the direct children of the job.
+  for stop in "$ROOT/kill-tree.sh" "pkill -P"; do
+    rm -f "$T/gate.waits"; touch "$T/gate.wait"
+    dispatch once; eventually test -e "$T/gate.waits"
+    job="$(state 1 pid)" gate="$(pgrep -f "bash $T/gate")"
+    dispatch hold 1
+    $stop "$job"
+    [ "$stop" = "pkill -P" ] || gone "$gate" || fail "the gate still runs"
+    rm "$T/gate.wait"; eventually gone "$job"
+    dispatch once; dispatch once
+    eq "$stop: $(state 1 status)" "$stop: waiting"
+    dispatch release 1
+  done
+  started 1 || fail "started a session for a held ticket"
+  caught_up 1 "done, "
+  started 1 || fail "the release did not go on without a session"
+  eq "$(on_origin 1)" "$(tip 1)"
 }
 rebase_pr() { # <number> [new subject of its first commit]; two commits, merged into main as GitHub does it
   local first second

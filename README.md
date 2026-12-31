@@ -38,8 +38,8 @@ To set up a project on a machine:
 
 Only one dispatcher runs per `DISPATCH_HOME`. Stop it with `kill <loop pid>`, using the pid from `status`. Sessions
 keep running, and the next start collects their results. Restart it after you update the engine. To stop one
-session for good, run `hold ABC-12` and then `pkill -P <ticket pid>`. Use `nohup` to keep the loop running after
-you log out.
+session for good, run `hold ABC-12` and then `./kill-tree.sh <ticket pid>`, which also stops everything that it started.
+Use `nohup` to keep the loop running after you log out.
 
 ## Queue a ticket
 
@@ -87,7 +87,7 @@ or on `origin`, the ticket continues from it.
 [docs/workflow.md](docs/workflow.md) has a diagram of every status change, and of the planned ones.
 
 `hold` works in every status. A running session continues, but the engine does not start or resume the ticket
-until `release`.
+until `release`. A [catch-up](#streams) continues too, but if it fails, no session starts.
 
 ### Streams
 
@@ -114,9 +114,9 @@ unmerged branch. Streams without an overlap run in parallel, up to `MAX_JOBS`. W
 4. Once the pull request below is merged, the engine merges it and `BASE_BRANCH`, runs `GATES`, pushes and opens a draft with
    the title and description that the session wrote. The next ticket of the stream then builds on this pull request.
 
-Steps 3 and 4 use a slot, but no Claude session unless a step fails, or the session had not finished. After an
-interruption, such as a restart of the machine, the next attempt goes on without a session too, unless a merge was left
-unfinished. Step 4 works for a merge commit, a squash and a rebase. If it cannot tell which commits a rebase added, a
+Steps 3 and 4 are a catch-up. It uses a slot, but no Claude session unless a step fails, or the session had not finished.
+After an interruption, such as a restart of the machine, the next attempt goes on without a session too, unless a merge
+was left unfinished. Step 4 works for a merge commit, a squash and a rebase. If it cannot tell which commits a rebase added, a
 session does the merge.
 The engine never rebases. After the push, it merges `BASE_BRANCH` only in a [conflict round](#conflict-rounds). This also
 covers the overlaps that a footprint did not show.
@@ -163,7 +163,8 @@ issue first.
 
 The engine sets the upstream and the push remote of each ticket branch to the branch of the same name on `origin`. In a
 session it also sets `push.default` to `simple`. A plain `git push` therefore ignores `branch.autoSetupMerge`,
-`push.default` and `remote.pushDefault` of the machine. Do not set `remote.origin.push`, which git uses first.
+`push.default` and `remote.pushDefault` of the machine. Do not set `remote.origin.push`, which git uses first. What this
+section says about a session also applies to a [catch-up](#streams).
 
 In a session, a git hook refuses every push to `BASE_BRANCH` or to the default branch of the remote, and prints
 `dispatch: refused to push to <branch>`. It also refuses every push of a [stacked ticket](#streams) and after the
@@ -337,9 +338,10 @@ pull request and each failed one, with the reason and the SHA. A failed change i
 - The repository must support draft pull requests.
 - Only the actions `round` and `conflict` start a session. After `park`, a new [input](#parked-tickets) does. For any other
   problem, run `cleanup` and queue the ticket again.
-- The engine never pushes, adds a label or edits the description. It changes between draft and ready, and it answers and
-  resolves the threads of [NITs that do not block](#review-findings). So do not let your CI or review workflow start on
-  `ready_for_review`, `converted_to_draft` or an event for review comments.
+- The engine never adds a label or edits the description. It pushes and opens a pull request only when it releases a
+  [stacked ticket](#streams). It changes between draft and ready, and it answers and resolves the threads of
+  [NITs that do not block](#review-findings). So do not let your CI or review workflow start on `ready_for_review`,
+  `converted_to_draft` or an event for review comments.
 
 **Review checks.** `REVIEW_CHECKS` has check names such as `review / AI review`, with `\n` between them. `gh pr checks` lists
 the names. The page of the pull request can also show the name of the workflow and the event, which do not belong to
@@ -467,10 +469,11 @@ Reviews and CI runs cost money, also on runners of your own. So each ticket has 
 
 - `REVIEW_CAP` is the number of fix rounds. Only a finding that blocks or the [verdict](#review-findings) `BLOCK` starts
   one, so a NIT that does not block never counts. Conflict rounds do not count either.
-- `CI_CAP` is the number of pushes from the sessions of the ticket, because a push starts one CI run. This includes the
-  pushes of conflict rounds and those before the pull request is open. A git hook counts them. Another try to push the
-  same head does not count again. A push that the remote rejects counts, but a dry run or one that a hook refuses does not.
-  The engine does not see CI jobs that somebody starts again, or a push with `--no-verify`.
+- `CI_CAP` is the number of pushes of the ticket, because a push starts one CI run. This includes the pushes of conflict
+  rounds, those before the pull request is open, and the one that releases a [stacked ticket](#streams). A git hook
+  counts them. Another try to push the same head does not count again. A push that the remote rejects counts, but a dry
+  run or one that a hook refuses does not. The engine does not see CI jobs that somebody starts again, or a push with
+  `--no-verify`.
 
 A ticket may use its caps fully. It is parked as `review-cap` when it needs more:
 

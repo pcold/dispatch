@@ -150,8 +150,9 @@ flowchart TD
   runs the command itself in a catch-up.
 - **Self-review.** A session can start `self-review.sh` before a push. It refuses more reviews than
   [the limit](../README.md#self-reviews) allows.
-- **Push.** The session pushes the ticket branch to the branch of the same name on `origin`. A git hook refuses a
-  push to the base branch or the default branch, every push of a stacked ticket, and every push after `CI_CAP`.
+- **Push.** The session, or the catch-up that releases a stacked ticket, pushes the ticket branch to the branch of the
+  same name on `origin`. A git hook refuses a push to the base branch or the default branch, every push of a stacked
+  ticket, and every push after `CI_CAP`.
 - **Local review.** If the project sets `LOCAL_REVIEW`, the same hook runs the review of the CI on the pushed commit, and
   refuses the push if it finds a DEFECT. The status stays `running`. After the second reviewed commit in a row with a DEFECT,
   the engine parks the ticket when its session ends. [Local review](../README.md#local-review) has the rules.
