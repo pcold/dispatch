@@ -9,15 +9,18 @@ export GIT_TERMINAL_PROMPT=0
 ENGINE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 die() { echo "dispatch: $*" >&2; exit 1; }
-RESTARTED="${DISPATCH_RESTARTED:-}" # set by update_engine for the version that it starts, and for nothing below that
-unset DISPATCH_RESTARTED
+# Set by update_engine and start_version for the version that they start, and for nothing below that.
+RESTARTED="${DISPATCH_RESTARTED:-}" MACHINE_TEXT="${DISPATCH_MACHINE_TEXT:-}"
+export -n MACHINE_TEXT
+unset DISPATCH_RESTARTED DISPATCH_MACHINE_TEXT
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$DISPATCH_HOME/dispatch.log"; }
 # At the time limit, or if this is stopped, the whole process group ends, so that no child of the command stays behind.
 with_limit() { # <seconds> <command...>
   # shellcheck disable=SC2016
   perl -e 'my $limit = shift; my $pid = fork // exit 126;
     if (!$pid) { setpgrp; exec @ARGV or exit 127 }
-    $SIG{ALRM} = $SIG{INT} = $SIG{TERM} = $SIG{HUP} = sub { kill KILL => -$pid; exit 124 };
+    $SIG{ALRM} = $SIG{INT} = $SIG{TERM} = sub { kill KILL => -$pid; exit 124 };
+    $SIG{HUP} = $SIG{TERM} if ($SIG{HUP} // "") ne "IGNORE"; # nohup ignores it
     alarm $limit; waitpid $pid, 0; exit($? & 127 ? 125 : $? >> 8)' "$@"
 }
 
@@ -79,10 +82,13 @@ load_config() { # <machine file> <command>
   # Only the engine uses these. Its sessions and the other commands that it starts, such as a git hook, must not inherit
   # them, and no message may contain them. The machine file can set the last two.
   : "${LINEAR_API_KEY:=}" "${DISPATCH_WEBHOOK_URL:=}" "${DISPATCH_WEBHOOK_SECRET:=}"
-  MACHINE_FILE="$1" GIVEN_WEBHOOK_URL="$DISPATCH_WEBHOOK_URL" GIVEN_WEBHOOK_SECRET="$DISPATCH_WEBHOOK_SECRET"
-  export -n LINEAR_API_KEY DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET GIVEN_WEBHOOK_URL GIVEN_WEBHOOK_SECRET
-  if [ ! -f "$1" ] || [ ! -r "$1" ]; then die "cannot read the machine file: $1"; fi
-  load_keys "$1" "$(cat "$1")" "$MACHINE_KEYS"
+  export -n LINEAR_API_KEY DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET
+  MACHINE_FILE="$1"
+  if [ -z "$MACHINE_TEXT" ]; then
+    if [ ! -f "$1" ] || [ ! -r "$1" ]; then die "cannot read the machine file: $1"; fi
+    MACHINE_TEXT="$(cat "$1")"
+  fi
+  load_keys "$1" "$MACHINE_TEXT" "$MACHINE_KEYS"
   for key in REPO_DIR DISPATCH_HOME WORKTREE_ROOT; do
     [ -n "${!key:-}" ] || die "config: $key is required in $1"
     [[ "${!key}" = /* ]] || die "config: $key must be an absolute path"
@@ -1604,7 +1610,8 @@ is_updatable() ( # <directory> [commit]; true for a clone on the default branch 
   [ -z "$(git -C "$1" status --porcelain --untracked-files=no 2>&1 8>&-)" ] &&
     [ "$(git -C "$1" rev-parse --abbrev-ref origin/HEAD 2> /dev/null 8>&-)" = \
       "origin/$(git -C "$1" symbolic-ref -q --short HEAD 8>&-)" ] || exit 1
-  [ -z "${2:-}" ] || git -C "$1" merge -q --ff-only "$2" 8>&-
+  # Without the last option, git overwrites an ignored file that the new commit tracks.
+  [ -z "${2:-}" ] || git -C "$1" merge -q --ff-only --no-overwrite-ignore "$2" 8>&-
 )
 add_version() { # <commit>; copies the engine at this commit from CLONE, if there is no complete copy yet
   local dir="$DISPATCH_HOME/engine-versions/$1"
@@ -1619,9 +1626,9 @@ add_version() { # <commit>; copies the engine at this commit from CLONE, if ther
 start_version() { # <commit> <command> [seconds]; replaces this process with the copy of that commit, or runs it with a limit
   # Runs in a subshell if it has a limit, because the loop must not keep the exported variables.
   set -- "${3:-}" "$BASH" "$DISPATCH_HOME/engine-versions/$1/dispatch.sh" "$MACHINE_FILE" "$2"
-  # Not as arguments, because ps shows those. The machine file can have other webhook values by now.
-  DISPATCH_WEBHOOK_URL="$GIVEN_WEBHOOK_URL" DISPATCH_WEBHOOK_SECRET="$GIVEN_WEBHOOK_SECRET"
-  export LINEAR_API_KEY DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET
+  # Not as arguments, because ps shows those. The text goes along because a person can edit the machine file at any time,
+  # and a loop that moves to another DISPATCH_HOME would lose its pid file and its sessions.
+  export LINEAR_API_KEY DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET DISPATCH_MACHINE_TEXT="$MACHINE_TEXT"
   if [ -n "$1" ]; then with_limit "$@"; else exec "${@:2}"; fi
 }
 leave_clone() { # <run|once>; starts again from a copy, so that this process and its sessions use the files of one commit
@@ -1661,19 +1668,20 @@ update_step() { # <command...>; sets output to what it prints. A child that outl
 update_engine() { # restarts the loop with the newest commit of the engine, if that passes its check; only between two passes
   local new output="" why=""
   [ -n "$CLONE" ] || return 0
-  if ! update_step with_limit 60 git -C "$CLONE" fetch -q origin; then
-    [ -n "$FETCH_FAILED$stop" ] || log "could not look for an update of the engine: $output"
+  if ! update_step with_limit 60 git -C "$CLONE" fetch -q origin ||
+    ! new="$(git -C "$CLONE" rev-parse -q --verify 'refs/remotes/origin/HEAD^{commit}' 2> /dev/null)"; then
+    [ -n "$FETCH_FAILED$stop" ] ||
+      log "could not look for an update of the engine: ${output:-origin/HEAD of $CLONE is missing}"
     FETCH_FAILED=1
     return
   fi
   FETCH_FAILED=""
-  new="$(git -C "$CLONE" rev-parse -q --verify 'refs/remotes/origin/HEAD^{commit}')" || return 0
   [ "$new" != "$COMMIT" ] || return 0
   # The project can fix its config, and claude can answer again. But a check takes seconds, so not in every pass.
   if [ "$new" = "$REFUSED" ] && [ "$((SECONDS - REFUSED_AT))" -lt 3600 ]; then return 0; fi
-  if ! is_updatable "$CLONE" || ! git -C "$CLONE" merge-base --is-ancestor "$COMMIT" "$new"; then
+  if ! update_step is_updatable "$CLONE" || ! git -C "$CLONE" merge-base --is-ancestor "$COMMIT" "$new"; then
     why="$CLONE has changes or another branch, is locked, or cannot be fast-forwarded"
-  elif ! add_version "$new"; then
+  elif ! update_step add_version "$new"; then
     why="could not copy it"
   elif ! update_step start_version "$new" check 900; then
     why="its check failed: $output"

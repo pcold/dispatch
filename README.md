@@ -50,15 +50,17 @@ Each loop of `run` updates itself after a pull request of the engine is merged. 
 branch of the clone that it was started from. If there is a new commit, the loop does the following:
 
 1. It copies the commit to `engine-versions/<commit>` in `DISPATCH_HOME`.
-2. It runs the `check` command of that copy with its own machine file. This fails if a script has a syntax error, if the
-   new version refuses the config, or if a tool or the skill of [`MODE`](#mode) is missing. It does not run the
-   [tests](#tests), because the CI does so before the merge. A check that takes more than 15 minutes fails.
+2. It runs the `check` command of that copy. This fails if a script has a syntax error, if the new version refuses the
+   config, or if a tool or the skill of [`MODE`](#mode) is missing. It does not run the [tests](#tests), because the CI
+   does so before the merge. A check that takes more than 15 minutes fails.
 3. It fast-forwards the clone, and replaces itself with the copy. The pid stays the same.
 
 This never comes in the middle of a pass, so the loop is not launching a session or collecting a result then. It does
 not wait for running sessions. These go on with the scripts of the version that started them, and the new version
 collects their results. Unlike a restart by a person, an update does not [retry `stuck` tickets](#resume-and-retry) or
-give tickets their resumes again. The new version uses the config of the project that the check has read.
+give tickets their resumes again. The new version uses the config of the project that the check has read. It keeps the
+values of the [machine file](#machine-file) from the last start by a person, so a change to that file applies only after
+you stop the loop and start it again.
 
 If the check or the fast-forward fails, the loop stays at its version, and `dispatch.log` says why. It tries the same
 commit again after an hour, and a newer one after the next pass.

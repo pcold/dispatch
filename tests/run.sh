@@ -425,6 +425,57 @@ test_config_that_changes_after_the_check_does_not_stop_the_loop() {
   eq "$(git -C "$T/repo" rev-parse origin/main)" "$(head_of "$T/repo2")"
   queue 1; eventually started 1
 }
+test_update_keeps_the_machine_settings_of_the_start() {
+  local loop loops
+  engine_clone
+  start_loop "$T/engine"; eventually logged "start of version 1, pid $loop"
+  # A person prepares a move to another directory, which needs a restart.
+  sed "s|$T/d\"|$T/d2\"|" "$T/machine.sh" > "$T/machine.new"; cp -f "$T/machine.sh" "$T/machine.old"
+  cat "$T/machine.new" > "$T/machine.sh"
+  engine_version 2 ''
+  eventually logged "start of version 2, pid $loop"
+  # The next update does not need the file either.
+  echo NO_SUCH_KEY=1 > "$T/machine.sh"
+  engine_version 3 ''
+  eventually logged "start of version 3, pid $loop"
+  [ ! -e "$T/d2" ] || fail "moved to the other directory"
+  cat "$T/machine.old" > "$T/machine.sh"
+  has <(dispatch status) "loop: $loop"
+  queue 1; eventually started 1
+}
+test_hangup_does_not_end_a_step_under_nohup() {
+  local loop loops
+  engine_clone
+  trap '' HUP # as nohup does
+  start_loop "$T/engine"; eventually logged "start of version 1, pid $loop"
+  # Each fetch of the engine sends the signal to the process that watches its time limit.
+  printf '#!/bin/sh\nkill -HUP $(ps -o ppid= -p $(ps -o pgid= -p "$$"))\ntouch "%s"\nexec git-upload-pack "$@"\n' \
+    "$T/hung-up" > "$T/upload-pack"
+  chmod +x "$T/upload-pack"
+  git -C "$T/engine" config remote.origin.uploadpack "$T/upload-pack"
+  engine_version 2 ''
+  eventually logged "start of version 2, pid $loop"
+  eventually [ -e "$T/hung-up" ]
+  ! logged "could not look" || fail "the signal ended the fetch"
+}
+test_clone_without_a_default_branch_is_logged_once() {
+  local loop loops
+  engine_clone
+  start_loop "$T/engine"; eventually logged "start of version 1, pid $loop"
+  # As after a new name of the default branch, if git removes the old one.
+  git -C "$T/engine" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/gone
+  eventually logged "could not look for an update of the engine: origin/HEAD of $T/engine is missing"
+  sleep 2.5
+  eq "$(grep -c "could not look" "$T/d/dispatch.log")" 1
+}
+test_update_does_not_overwrite_an_ignored_file() {
+  local loop loops old
+  engine_clone; old="$(head_of "$T/engine")"
+  echo notes >> "$T/engine/.git/info/exclude"; echo mine > "$T/engine/notes"
+  echo theirs > "$T/engine-work/notes"; engine_version 2 ''
+  start_loop "$T/engine"; eventually logged "stays at $old and does not update to $(head_of "$T/engine-work"): could not fast-forward"
+  eq "$(cat "$T/engine/notes") $(head_of "$T/engine")" "mine $old"
+}
 test_engine_that_cannot_be_copied_does_not_start() {
   engine_clone; publish_config
   mkdir "$T/bin"; printf '#!/bin/sh\nexit 1\n' > "$T/bin/tar"; chmod +x "$T/bin/tar"
@@ -497,23 +548,31 @@ test_stopped_loop_does_not_start_the_check_of_an_update() {
   local loop loops case old
   engine_clone; old="$(head_of "$T/engine")"
   engine_version 2 's/^preflight() {/preflight() { touch "$STUB\/checked";/'
-  # The signal comes during a launch, and then during the fetch of the engine.
+  # The signal comes during a launch, then during the fetch of the engine, and then while the loop looks at the clone.
   printf '#!/bin/sh\nkill "$(cat "%s/d/dispatch.pid")"\n' "$T" > "$T/repo/.git/hooks/post-checkout"
   printf '#!/bin/sh\nkill "$(cat "%s/d/dispatch.pid")"\nexec git-upload-pack "$@"\n' "$T" > "$T/upload-pack"
   chmod +x "$T/repo/.git/hooks/post-checkout" "$T/upload-pack"
+  # git status also runs this at the start, when there is no loop yet, and git fetch can run it too.
+  printf '#!/bin/sh\nexec 2> /dev/null\nps -o command= -p "$PPID" | grep -q " status " && kill "$(cat "%s/d/dispatch.pid")"\nprintf "token\\0/\\0"\n' "$T" > "$T/fsmonitor"
+  chmod +x "$T/fsmonitor"
   queue 1
-  for case in pass fetch; do
-    [ "$case" = pass ] || git -C "$T/engine" config remote.origin.uploadpack "$T/upload-pack"
+  for case in pass fetch look; do
+    [ "$case" != fetch ] || git -C "$T/engine" config remote.origin.uploadpack "$T/upload-pack"
+    if [ "$case" = look ]; then
+      git -C "$T/engine" config --unset remote.origin.uploadpack
+      git -C "$T/engine" config core.fsmonitor "$T/fsmonitor"
+    fi
     start_loop "$T/engine"; wait "$loop" || fail "$case: the loop failed"
     trap - EXIT; loops=""
     eventually started 1
     has "$T/d/dispatch.log" "run: stop, pid $loop"
     [ ! -e "$STUB/checked" ] || fail "$case: started the check"
+    eq "$case: $(ls "$T/d/engine-versions")" "$case: $old" # no copy of the new one
     eq "$case: $(head_of "$T/engine")" "$case: $old"
     ! logged "could not look" || fail "$case: logged a failed fetch"
   done
   # Without a signal, the same version replaces the loop.
-  git -C "$T/engine" config --unset remote.origin.uploadpack
+  git -C "$T/engine" config --unset core.fsmonitor
   start_loop "$T/engine"; eventually logged "start of version 2, pid $loop"
   [ -e "$STUB/checked" ] || fail "did not run the check"
 }
