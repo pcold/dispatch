@@ -6,7 +6,7 @@ import io.kotest.matchers.paths.shouldNotExist
 import io.kotest.matchers.shouldBe
 
 private const val USAGE =
-    "dispatch: usage: dispatch.sh <machine file> install|run|once|status|cleanup|hold|release <ticket>\n"
+    "dispatch: usage: dispatch.sh <machine file> install|run|once|status|rules|cleanup|hold|release <ticket>\n"
 
 class CliSpec : FunSpec({
     test("a missing command prints the usage and exits 1") {
@@ -36,7 +36,7 @@ class CliSpec : FunSpec({
         }
     }
 
-    listOf("run", "once", "status", "cleanup", "hold", "release").forEach { command ->
+    listOf("run", "once", "status", "rules", "cleanup", "hold", "release").forEach { command ->
         test("$command is not ported yet") {
             sandbox {
                 git.fetchedConfig = git.publishedConfig

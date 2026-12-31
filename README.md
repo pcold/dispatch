@@ -23,6 +23,7 @@ The engine contains no project settings. Each project keeps its [config](#config
 ./dispatch.sh /path/to/machine.sh run       # loop until stopped
 ./dispatch.sh /path/to/machine.sh once      # one pass, then exit
 ./dispatch.sh /path/to/machine.sh status    # loop, queue and ticket states
+./dispatch.sh /path/to/machine.sh rules     # print the tickets for rules that are due, without filing them
 ./dispatch.sh /path/to/machine.sh cleanup ABC-12
 ./dispatch.sh /path/to/machine.sh hold ABC-12      # do not start or resume it
 ./dispatch.sh /path/to/machine.sh release ABC-12   # end the hold
@@ -419,26 +420,48 @@ If no worker had answered, it first replies that a NIT does not hold back the pu
 nothing, and the next pass tries again. If anyone except the review or a worker wrote the last comment in the thread,
 the engine leaves it alone, and it must be resolved as any other thread.
 
-**Log.** `findings.jsonl` in `DISPATCH_HOME` has one line for each finding that the engine has seen in a pull request that a
-session reported as ready, also if it is resolved. The fields are `ticket`, `pr`, `severity`, `category`, `at` and `url`.
-`category` is the tag of the review, such as `naming`, and is empty for a finding without one.
+**Log.** `findings.jsonl` in `DISPATCH_HOME`, or in `RULES_DIR` if that is set, has one line for each finding that the
+engine has seen in a pull request that a session reported as ready, also if it is resolved. The fields are `ticket`,
+`repo`, `pr`, `severity`, `category`, `at` and `url`. `category` is the tag of the review, such as `naming` or
+`parsing-edge-case`, and is empty for a finding without one.
 
 ### Rules against recurring findings
 
-If findings of one category recur, the engine files a ticket to make the build fail on that class of problem, with a
-lint, a formatter, a test or a harness rule. This needs a [Linear API key](#linear-api-key) that can create issues.
+If findings of one category recur, the engine files a ticket to eliminate that class of problem, with a lint rule, a
+type or a test that makes the build fail. This needs a [Linear API key](#linear-api-key) that can create issues.
 
-- The engine counts the pull requests in `findings.jsonl` that have a finding of the category. It files the ticket once
-  `RULE_AFTER_NITS` of them have a `NIT`, or `RULE_AFTER_DEFECTS` of them have a finding with another label. Several
-  findings in one pull request count once.
-- Findings without a category, or with the category `other`, do not count, because they are not one class of problem. The
-  shared review tags only NITs at the moment, so `RULE_AFTER_DEFECTS` has no effect until it also tags the others.
+- In each pass, the engine counts the findings in `findings.jsonl` by category. It files the ticket once a category has
+  `RULE_AFTER_DEFECTS` findings with a label other than `NIT`, also if they are in one pull request. If a later review
+  reports the same problem in a new comment, that is another finding. For NITs, it counts the pull requests that have
+  one, up to `RULE_AFTER_NITS`.
+- Findings without a category, or with the category `other`, do not count, because they are not one class of problem.
+  The shared review gives no category to a `NEEDS JUSTIFICATION`.
 - The ticket is a Linear issue of `LINEAR_TEAM` with the priority Urgent, and links the latest 20 findings and their pull
-  requests. The engine writes it to `tickets/` and puts it on the first line of the queue.
+  requests. Its `Owner:` line has `PULL_OWNER`, or `BRANCH_PREFIX` if that is unset, and its `Size:` line is always
+  `~150 lines`. The assignee is the active user with the display name `RULE_ASSIGNEE`. If Linear has no such user,
+  `dispatch.log` says so and the issue has no assignee. The engine writes the ticket to `tickets/` and puts it on the
+  first line of the queue.
 - A category has one ticket at a time. While its issue is open, new findings do not count. The same applies for good if
   the issue is Canceled, a duplicate or deleted. Once it is Done, the count starts again with the next finding.
 - If Linear refuses a request or does not answer, `dispatch.log` says so, with the reason if Linear gives one, and the
   engine tries again after an hour. It does not file a second issue if only the answer was lost.
+
+**Dry run.** The command `rules` prints the tickets for which there are enough findings now, and files and changes
+nothing. It does not ask Linear, so it needs no key. It prints nothing for a category that has a ticket, also if that is
+Done and no pass has seen this yet.
+
+**Several projects.** Projects on one machine count their findings together if their configs have the same `RULES_DIR`.
+It then has the `findings.jsonl` and the records of the tickets for all of them. The first project that sees enough
+findings files the ticket in its own team and queue.
+
+- The ticket links the findings of all these projects, so everyone who can read it sees the names of their repositories.
+  It tells the session not to name the others in a commit or in the pull request.
+- Only the project that filed a ticket asks Linear about it. If its dispatcher does not run, the category gets no new
+  ticket. To start again without it, delete the record `<category>` in `RULES_DIR`. All findings of the category then
+  count again.
+- After you set `RULES_DIR`, only new findings count, and the records in `DISPATCH_HOME` do not apply any more. A
+  category that has an open ticket can then get a second one for new findings.
+- All dispatchers must run as the same user, and `RULES_DIR` must be on a local disk that the system does not clean.
 
 ### Fix rounds
 
@@ -698,8 +721,8 @@ the session say which one it was: `base`, `labels`, `comments`, `ready`, `approv
 The config of a project is `.dispatch/config.sh` on the default branch of its repository. The engine reads it from
 `origin`, not from the files that are checked out in `REPO_DIR`. A change therefore needs a pull request in the project,
 and applies after the loop is stopped and started again. If `origin` does not answer at the start, the engine says so and
-uses the config of its last fetch. `status`, `cleanup`, `hold` and `release` use the config that the last `run` or `once`
-started with.
+uses the config of its last fetch. `status`, `rules`, `cleanup`, `hold` and `release` use the config that the last `run`
+or `once` started with.
 
 Only use a project whose default branch you trust, because its sessions run the code of the project and some keys name
 commands. Never put a secret into the config. Settings do not come from the environment, except for the
@@ -751,8 +774,10 @@ Paths must be absolute.
 | `REVIEW_CHECKS` | unset | Names of the review checks that must succeed, separated by `\n`. See [Ready check](#ready-check). |
 | `FINDING_LABELS` | `DEFECT`, `NEEDS JUSTIFICATION` | Labels of the AI review findings that block, separated by `\n`. Add `NIT` to require zero findings. See [Review findings](#review-findings). |
 | `DEFER_NITS` | unset | `1` lets a session defer a NIT to a follow-up ticket. See [Review findings](#review-findings). |
-| `RULE_AFTER_DEFECTS` | `2` | Number of pull requests with a finding of the same category, not counting NITs, after which the engine files a ticket for a rule. `0` turns this off. See [Rules against recurring findings](#rules-against-recurring-findings). |
-| `RULE_AFTER_NITS` | `3` | The same for NITs. |
+| `RULE_AFTER_DEFECTS` | `3` | Number of findings of the same category, not counting NITs, after which the engine files a ticket for a rule. `0` turns this off. See [Rules against recurring findings](#rules-against-recurring-findings). |
+| `RULE_AFTER_NITS` | `3` | The same for NITs, but as the number of pull requests that have one. |
+| `RULE_ASSIGNEE` | unset | Display name in Linear of the user to whom the engine assigns such a ticket. |
+| `RULES_DIR` | unset | Directory in which several projects on the machine [count their findings together](#rules-against-recurring-findings). |
 | `PULL_LABEL` | unset | Label of the Linear issues to queue. Unset turns this off. See [Pull ready issues from Linear](#pull-ready-issues-from-linear). |
 | `PULL_STATE` | `Todo` | Name of the state that these issues must be in. |
 | `PULL_OWNER` | unset | Name that the `Owner:` line of these issues must have. |
@@ -861,7 +886,7 @@ resumes a session, so it does not try a failed move again then. Without the key,
 - `findings.jsonl` is the [log of the review findings](#review-findings), and `local-reviews.jsonl` that of the
   [local reviews](#local-review) of tickets after their `cleanup`.
 - `rules/<category>` is the record of the [ticket for a rule](#rules-against-recurring-findings). Keep these files,
-  because they prevent a second ticket.
+  because they prevent a second ticket. With `RULES_DIR`, they and `findings.jsonl` are in that directory.
 - `events/` has the webhook events, `.json` until they are sent and `.sent` after that. Keep the `.sent` files,
   because they prevent a second delivery.
 - `push-guard/ABC-12/` has the git hooks and the git config for the ticket's sessions, which each launch restores. It also

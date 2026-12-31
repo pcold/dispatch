@@ -2,6 +2,7 @@ package dev.pmcb.dispatch
 
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.paths.shouldNotExist
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldEndWith
@@ -44,6 +45,27 @@ class InstallSpec : FunSpec({
             installElsewhere()
 
             root.resolve("slots").isDirectory() shouldBe true
+        }
+    }
+
+    test("install creates the shared folder of the rules instead of its own") {
+        sandbox {
+            config("RULES_DIR='$root/shared rules'")
+
+            dispatch("install") shouldBe Run(0, "")
+
+            root.resolve("shared rules").isDirectory() shouldBe true
+            home.resolve("rules").shouldNotExist()
+        }
+    }
+
+    test("an empty RULES_DIR is the folder in the home") {
+        sandbox {
+            config("RULES_DIR=")
+
+            dispatch("install") shouldBe Run(0, "")
+
+            home.resolve("rules").isDirectory() shouldBe true
         }
     }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dispatch.sh <machine file> install|run|once|status|cleanup|hold|release <ticket>
+# dispatch.sh <machine file> install|run|once|status|rules|cleanup|hold|release <ticket>
 # Runs queued tickets as headless Claude sessions, one git worktree each. See README.md.
 # Must work under macOS bash 3.2 and with BSD tools.
 set -u
@@ -15,8 +15,9 @@ log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$DISPATCH_HOM
 # both lists, so a machine file cannot override what a project sets.
 PROJECT_KEYS="LINEAR_TEAM GH_REPO PROMPT_FILE GATES LOCAL_REVIEW BASE_BRANCH BRANCH_PREFIX MAX_JOBS MODEL MODE
   PERMISSION_MODE BUILD_LOCK LOOP_SLEEP STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT MAX_TURNS MAX_RESUMES NOTIFY_CMD
-  REVIEW_CHECKS FINDINGS_GATE FINDING_LABELS DEFER_NITS RULE_AFTER_DEFECTS RULE_AFTER_NITS SLOT_DIR MACHINE_MAX_JOBS
-  REVIEW_CAP CI_CAP REVIEW_CONTRACT HIGH_RISK_PATHS AUTO_COMPACT_WINDOW PULL_LABEL PULL_STATE PULL_OWNER TICKET_TEMPLATE"
+  REVIEW_CHECKS FINDINGS_GATE FINDING_LABELS DEFER_NITS RULE_AFTER_DEFECTS RULE_AFTER_NITS RULE_ASSIGNEE RULES_DIR
+  SLOT_DIR MACHINE_MAX_JOBS REVIEW_CAP CI_CAP REVIEW_CONTRACT HIGH_RISK_PATHS AUTO_COMPACT_WINDOW PULL_LABEL PULL_STATE
+  PULL_OWNER TICKET_TEMPLATE"
 MACHINE_KEYS="REPO_DIR DISPATCH_HOME WORKTREE_ROOT DISPATCH_WEBHOOK_URL DISPATCH_WEBHOOK_SECRET"
 
 # Both files are data. The engine never runs them, so all that a line can do is set one key of its file.
@@ -110,7 +111,7 @@ NEEDS JUSTIFICATION}"
   # The default of the shared review in pcold/actions. Without a colon, because an empty value means that no diff is high-risk.
   : "${HIGH_RISK_PATHS=**/migration/** **/migrations/** **/auth/** **/authentication/** **/authorization/** **/crypto/** \
 **/security/** **/*.tf .github/actions/** .github/workflows/**}"
-  : "${RULE_AFTER_DEFECTS:=2}" "${RULE_AFTER_NITS:=3}"
+  : "${RULE_AFTER_DEFECTS:=3}" "${RULE_AFTER_NITS:=3}" "${RULE_ASSIGNEE:=}" "${RULES_DIR:=}"
   : "${PULL_LABEL:=}" "${PULL_STATE:=Todo}" "${PULL_OWNER:=}" "${TICKET_TEMPLATE:=@@TITLE@@
 
 @@DESCRIPTION@@}"
@@ -119,7 +120,7 @@ NEEDS JUSTIFICATION}"
   [[ "$AUTO_COMPACT_WINDOW" =~ ^([1-9][0-9]{5}|1000000)$ ]] ||
     die "config: AUTO_COMPACT_WINDOW must be a number of tokens from 100000 to 1000000"
   [[ "$MODE" =~ ^(/[^[:space:]]+)?$ ]] || die "config: MODE must be one slash command without arguments, or empty"
-  for key in PROMPT_FILE BUILD_LOCK NOTIFY_CMD FINDINGS_GATE SLOT_DIR; do
+  for key in PROMPT_FILE BUILD_LOCK NOTIFY_CMD FINDINGS_GATE SLOT_DIR RULES_DIR; do
     case "${!key}" in /* | '') ;; *) die "config: $key must be an absolute path" ;; esac
   done
   for key in MAX_JOBS LOOP_SLEEP STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT REVIEW_CAP CI_CAP ${MAX_TURNS:+MAX_TURNS} \
@@ -144,7 +145,8 @@ NEEDS JUSTIFICATION}"
   STATE="$DISPATCH_HOME/state"
   LOGS="$DISPATCH_HOME/logs"
   EVENTS="$DISPATCH_HOME/events"
-  RULES="$DISPATCH_HOME/rules"
+  RULES="${RULES_DIR:-$DISPATCH_HOME/rules}"
+  FINDINGS="${RULES_DIR:-$DISPATCH_HOME}/findings.jsonl"
   PIDFILE="$DISPATCH_HOME/dispatch.pid"
 }
 
@@ -520,6 +522,14 @@ unfinished_blocker() { # <ticket> [blocker that its session named]; prints nothi
   done < <([ -z "${2:-}" ] || echo "$2"; blockers "$1")
   [ -z "$open" ] || echo "blocked-by:$open"
 }
+try_lock() { # <descriptor>; locks its file, or fails if another process has the lock
+  # shellcheck disable=SC2016
+  perl -MErrno=EWOULDBLOCK -MFcntl=:flock -e '
+    open(my $file, ">>&=", $ARGV[0]) or die "lock: $!\n";
+    exit 0 if flock($file, LOCK_EX | LOCK_NB);
+    die "lock: cannot lock: $!\n" if $! != EWOULDBLOCK;
+    exit 1' "$1" 2>> "$DISPATCH_HOME/dispatch.log"
+}
 claim_slot() { # <ticket>; locks a free slot in SLOT_DIR as descriptor 9; fails if there is none
   # The job inherits the descriptor, so the kernel frees the slot when the job ends, also after a crash.
   local n=1 session leftover=" "
@@ -527,12 +537,7 @@ claim_slot() { # <ticket>; locks a free slot in SLOT_DIR as descriptor 9; fails 
   while [ "$n" -le "$MACHINE_MAX_JOBS" ]; do
     SLOT="$SLOT_DIR/slot.$n"
     n=$((n + 1))
-    # shellcheck disable=SC2016
-    if { exec 9>> "$SLOT"; } 2>> "$DISPATCH_HOME/dispatch.log" && perl -MErrno=EWOULDBLOCK -MFcntl=:flock -e '
-      open(my $slot, ">>&=", 9) or die "slot: $!\n";
-      exit 0 if flock($slot, LOCK_EX | LOCK_NB);
-      die "slot: cannot lock: $!\n" if $! != EWOULDBLOCK;
-      exit 1' 2>> "$DISPATCH_HOME/dispatch.log"; then
+    if { exec 9>> "$SLOT"; } 2>> "$DISPATCH_HOME/dispatch.log" && try_lock 9; then
       # The session can outlive job.sh. Until it is stopped, it still uses the slot. If it has a job.sh, that is a resume,
       # which holds a slot of its own. After a resume, more than one file can name the session, but it uses only one slot.
       session="$(cat "$SLOT")"
@@ -780,7 +785,7 @@ pr_info() { # <pr>; one query, so that the head, its checks, the threads and the
 #   findings  the findings that block and are not addressed, as "DEFECT at a.sh:5", and that verdict
 #   round     every finding that is not addressed, also a NIT that does not block, and that verdict, as lines of a prompt
 #   nits      the other unresolved threads of NITs that do not block, with "answered" if a worker wrote the last comment
-#   log       every finding, as a line of findings.jsonl without the ticket and the pull request
+#   log       every finding, as a line of findings.jsonl without the ticket, the repository and the pull request
 #   unread    true if there are more comments than the query returns
 #   lost      true if the review counts findings that block, but none of its comments is one
 findings_gate() {
@@ -791,7 +796,7 @@ findings_gate() {
     # The format is that of the shared review in pcold/actions. The place is only in a comment outside the diff.
     def by_review: .author.login == "github-actions";
     def finding: select(by_review) | .url as $url | .body |
-      capture("^(`(?<at>.+?:[0-9]+)` )?\\*\\*(?<severity>.+?)\\*\\* (\\[(?<category>[a-z]+)\\] )?") |
+      capture("^(`(?<at>.+?:[0-9]+)` )?\\*\\*(?<severity>.+?)\\*\\* (\\[(?<category>[a-z]+(-[a-z]+)*)\\] )?") |
       .severity as $severity | .blocks = any($labels[]; . == $severity) | select(.blocks or $severity == "NIT") | .url = $url;
     def by_worker: .viewerDidAuthor and (.body | startswith("🤖 dispatch:"));
     # Words do not settle a DEFECT, whoever closed it. That takes a fix, or a test that shows that the finding is wrong.
@@ -830,12 +835,13 @@ findings_gate() {
     }'
 }
 log_findings() { # <ticket> <pr> <pr info>; adds each finding once to findings.jsonl, so that recurring ones can be counted
-  local file="$DISPATCH_HOME/findings.jsonl" url line
+  local url line
   while IFS=$'\t' read -r url line; do
     [ -n "$url" ] || continue
-    grep -qsF "\"url\":\"$url\"" "$file" || printf '%s\n' "$line" >> "$file"
-  done <<< "$(printf '%s' "$3" | jq -r --arg ticket "$1" --argjson pr "$2" \
-    '.log[] | "\(.url)\t\({ticket: $ticket, pr: $pr} + . | tojson)"')"
+    # The second file has the findings from before RULES_DIR was set, which may have led to a ticket already.
+    grep -qsF "\"url\":\"$url\"" "$FINDINGS" "$DISPATCH_HOME/findings.jsonl" || printf '%s\n' "$line" >> "$FINDINGS"
+  done <<< "$(printf '%s' "$3" | jq -r --arg ticket "$1" --arg repo "$GH_REPO" --argjson pr "$2" \
+    '.log[] | "\(.url)\t\({ticket: $ticket, repo: $repo, pr: $pr} + . | tojson)"')"
 }
 close_nits() { # <ticket> <pr> <pr info>; a NIT that no session closed must not keep the pull request from being merged
   local thread answered
@@ -1220,45 +1226,58 @@ check_prs() {
 }
 
 # ---------- rules against recurring findings ----------
-rule_ticket() { # <category>; reads its findings, prints a ticket if enough pull requests have one, or nothing
-  jq -rs --arg category "$1" --arg repo "$GH_REPO" --argjson defects "$RULE_AFTER_DEFECTS" --argjson nits "$RULE_AFTER_NITS" '
-    def recur($limit): $limit > 0 and (map(.pr) | unique | length >= $limit);
-    if (map(select(.severity == "NIT")) | recur($nits)) or (map(select(.severity != "NIT")) | recur($defects)) then
-      "Make the build fail on recurring review findings: \($category)", "",
-      "The AI review keeps finding problems of the category \"\($category)\" in different pull requests. Add a lint,",
-      "formatter, test or harness rule that makes the build fail on this class of problem, so that it cannot come back.",
+rule_ticket() { # <category>; reads its findings, prints a ticket if there are enough, or nothing
+  jq -rs --arg category "$1" --arg repo "$GH_REPO" --arg owner "${PULL_OWNER:-$BRANCH_PREFIX}" \
+    --argjson defects "$RULE_AFTER_DEFECTS" --argjson nits "$RULE_AFTER_NITS" '
+    def recur($limit): $limit > 0 and length >= $limit;
+    map(.repo = (.repo // $repo)) | # an older engine did not log it
+    if (map(select(.severity == "NIT") | [.repo, .pr]) | unique | recur($nits)) or (map(select(.severity != "NIT")) | recur($defects)) then
+      "Eliminate a class of review findings: \($category)", "",
+      "Owner: \($owner)", "Size: ~150 lines", "",
+      "The AI review keeps finding problems of the category \"\($category)\". Add a lint rule, a type or a test that makes the",
+      "build fail on this class of problem, so that it cannot come back.",
+      (if any(.[]; .repo != $repo) then
+        "Some findings are from other repositories. Do not name these in a commit or in the pull request." else empty end),
       "", "The latest findings:", "",
-      (.[-20:][] | "- \(.severity) in [PR #\(.pr)](https://github.com/\($repo)/pull/\(.pr)): \(.url)")
+      (.[-20:][] | "- \(.severity) in [PR #\(.pr)](https://github.com/\(.repo)/pull/\(.pr)): \(.url)")
     else empty end'
 }
 save_rule() { # <category> <lines> <issue> <ticket> <tried>; see file_rule
-  printf '%s\n' "$2 $3 $4 $5" > "$RULES/$1.tmp" && mv -f "$RULES/$1.tmp" "$RULES/$1"
+  printf '%s\n' "$2 $3 $4 $5 $GH_REPO" > "$RULES/$1.tmp" && mv -f "$RULES/$1.tmp" "$RULES/$1"
 }
 file_rule() { # <category>; files a ticket if its findings recur, unless an earlier one is open or was declined
   # The record of a category has the number of lines of findings.jsonl that do not count any more, the id of the Linear
-  # issue, its ticket, and the time of a request that has not succeeded. "-" stands for none.
-  local lines=0 issue=- ticket=- tried=0 total now new text="" team="" found="" type="" answer="" why
-  local file="$DISPATCH_HOME/findings.jsonl"
-  [ ! -s "$RULES/$1" ] || read -r lines issue ticket tried < "$RULES/$1"
-  total="$(wc -l < "$file" | tr -d ' ')" now="$(date +%s)"
+  # issue, its ticket, the time of a request that has not succeeded, and the repository of the project that wrote it. "-"
+  # stands for none.
+  local lines=0 issue=- ticket=- tried=0 repo="" total now new text="" team="" assignee="" found="" type="" answer="" why
+  [ ! -s "$RULES/$1" ] || read -r lines issue ticket tried repo < "$RULES/$1"
+  # Only the project that files an issue goes on with it, because the others may not see it in Linear.
+  [ "$issue" = - ] || [ "${repo:-$GH_REPO}" = "$GH_REPO" ] || return 0
+  total="$(wc -l < "$FINDINGS" | tr -d ' ')" now="$(date +%s)"
   [ "$lines" -le "$total" ] || lines=0 # somebody has shortened the file
-  new="$(tail -n "+$((lines + 1))" "$file" | jq -cR --arg category "$1" 'fromjson? | select(.category == $category)')"
+  # Another project can add a line at any time, so read only those in the total.
+  new="$(head -n "$total" "$FINDINGS" | tail -n "+$((lines + 1))" | jq -cR --arg category "$1" 'fromjson? | select(.category == $category)')"
   [ -n "$new" ] || return 0
   if [ "$ticket" = - ]; then
     text="$(printf '%s' "$new" | rule_ticket "$1")"
     [ -n "$text" ] || return 0
+  fi
+  if [ -n "$DRY_RUN" ]; then
+    [ -z "$text" ] || printf '%s\n\n' "$text"
+    return 0
   fi
   [ "$((now - tried))" -ge 3600 ] || return 0
   # The engine chooses the id and saves it first, so that a crash or a lost answer cannot lead to a second issue.
   [ "$issue" != - ] || issue="$(new_uuid)"
   save_rule "$1" "$lines" "$issue" "$ticket" "$now" || return 0
   # shellcheck disable=SC2016
-  answer="$(linear "$(jq -cn --arg id "$issue" --arg team "$LINEAR_TEAM" '{
-    variables: {id: $id, team: $team}, query: "query($id: ID!, $team: String!) {
+  answer="$(linear "$(jq -cn --arg id "$issue" --arg team "$LINEAR_TEAM" --arg assignee "$RULE_ASSIGNEE" '{
+    variables: {id: $id, team: $team, assignee: $assignee}, query: "query($id: ID!, $team: String!, $assignee: String!) {
+      users(filter: {displayName: {eq: $assignee}}) { nodes { id } }
       teams(filter: {key: {eq: $team}}) { nodes { id } }
       issues(filter: {id: {eq: $id}}, includeArchived: true) { nodes { identifier state { type } } } }"}')")"
-  read -r team found type <<< "$(printf '%s' "$answer" |
-    jq -r '.data | [.teams.nodes[0].id // empty, (.issues.nodes[0] // empty | .identifier, .state.type)] | join(" ")' 2>/dev/null)"
+  read -r team assignee found type <<< "$(printf '%s' "$answer" |
+    jq -r '.data | [.teams.nodes[0].id // empty, .users.nodes[0].id // "-", (.issues.nodes[0] // empty | .identifier, .state.type)] | join(" ")' 2>/dev/null)"
   if [ -z "$team" ]; then
     why="$(linear_error "$answer")"
     log "rules: could not ask Linear about the category $1 and the team $LINEAR_TEAM${why:+: $why}; next try in an hour"
@@ -1274,9 +1293,12 @@ file_rule() { # <category>; files a ticket if its findings recur, unless an earl
     *) save_rule "$1" "$total" "$issue" "$ticket" 0; return 0 ;;
   esac
   if [ -z "$found" ]; then
+    [ -z "$RULE_ASSIGNEE" ] || [ "$assignee" != - ] ||
+      log "rules: Linear has no user \"$RULE_ASSIGNEE\", so the ticket for the category $1 has no assignee"
     # shellcheck disable=SC2016
-    answer="$(linear "$(jq -cn --arg id "$issue" --arg team "$team" --arg text "$text" '{
-      variables: {input: ($text | split("\n") | {id: $id, teamId: $team, priority: 1, title: .[0], description: (.[2:] | join("\n"))})},
+    answer="$(linear "$(jq -cn --arg id "$issue" --arg team "$team" --arg assignee "${assignee#-}" --arg text "$text" '{
+      variables: {input: ($text | split("\n") | {id: $id, teamId: $team, priority: 1, title: .[0], description: (.[2:] | join("\n"))} +
+        if $assignee == "" then {} else {assigneeId: $assignee} end)},
       query: "mutation($input: IssueCreateInput!) { issueCreate(input: $input) { issue { identifier } } }"}')")"
     found="$(printf '%s' "$answer" | jq -r '.data.issueCreate.issue.identifier // empty' 2>/dev/null)"
   fi
@@ -1289,14 +1311,17 @@ file_rule() { # <category>; files a ticket if its findings recur, unless an earl
   save_rule "$1" "$total" "$issue" "$found" 0
   log "$found: filed and queued first, because review findings of the category $1 recur"
 }
-file_rules() {
-  local category
-  [ -n "$LINEAR_API_KEY" ] || return 0
+file_rules() ( # in a subshell, whose end releases the lock
+  if [ -z "$DRY_RUN" ]; then
+    [ -n "$LINEAR_API_KEY" ] || exit 0
+    # Another dispatcher with the same RULES_DIR can be at it. The next pass tries again.
+    { exec 8>> "$RULES/.lock"; } 2>> "$DISPATCH_HOME/dispatch.log" && try_lock 8 || exit 0
+  fi
   # "other" is not one class of problem, so no rule could enforce it.
-  for category in $(jq -rR 'fromjson? | .category' "$DISPATCH_HOME/findings.jsonl" 2>/dev/null | sort -u); do
+  for category in $(jq -rR 'fromjson? | .category' "$FINDINGS" 2>/dev/null | sort -u); do
     [ "$category" = other ] || file_rule "$category"
   done
-}
+)
 
 # ---------- ready issues in Linear ----------
 ready_issues() { # prints each issue that is ready as a line of JSON, the most urgent and then the oldest first; fails without all pages
@@ -1985,9 +2010,10 @@ set_hold() { # <hold|release> <ticket>
   log "$t: $1"
 }
 
-usage="usage: dispatch.sh <machine file> install|run|once|status|cleanup|hold|release <ticket>"
+usage="usage: dispatch.sh <machine file> install|run|once|status|rules|cleanup|hold|release <ticket>"
 [ "$#" -ge 2 ] || die "$usage"
 load_config "$1" "$2"
+DRY_RUN=""
 case "$2" in
   install)
     create_folders
@@ -1995,6 +2021,7 @@ case "$2" in
     ;;
   run | once) run "$2" ;;
   status) status ;;
+  rules) DRY_RUN=1; file_rules ;;
   cleanup) cleanup "${3:-}" ;;
   hold | release) set_hold "$2" "${3:-}" ;;
   *) die "$usage" ;;

@@ -1030,7 +1030,7 @@ test_install_creates_only_the_folders_and_the_queue() {
 }
 test_unknown_command_prints_usage() {
   dispatch bogus > "$T/out" 2>&1; eq "$?" 1
-  eq "$(cat "$T/out")" "dispatch: usage: dispatch.sh <machine file> install|run|once|status|cleanup|hold|release <ticket>"
+  eq "$(cat "$T/out")" "dispatch: usage: dispatch.sh <machine file> install|run|once|status|rules|cleanup|hold|release <ticket>"
 }
 test_build_lock() {
   local lock="$ROOT/build-lock.sh" i
@@ -4174,10 +4174,10 @@ test_every_finding_is_logged_once() {
     dispatch once
   done
   checked "$FINDINGS | .state = \"MERGED\" | .comments = [outside | .url += \"3\"]" merged "PR #7 is merged" ""
-  eq "$(cat "$T/d/findings.jsonl")" '{"ticket":"ABC-1","pr":7,"severity":"DEFECT","category":"","at":"a.sh:5","url":"https://r/0"}
-{"ticket":"ABC-1","pr":7,"severity":"NIT","category":"naming","at":"a.sh:5","url":"https://r/1"}
-{"ticket":"ABC-1","pr":7,"severity":"NIT","category":"docs","at":"b c.sh:9","url":"https://github.com/o/r/pull/7#issuecomment-12"}
-{"ticket":"ABC-1","pr":7,"severity":"NIT","category":"docs","at":"b c.sh:9","url":"https://github.com/o/r/pull/7#issuecomment-123"}'
+  eq "$(cat "$T/d/findings.jsonl")" '{"ticket":"ABC-1","repo":"example-owner/example-repo","pr":7,"severity":"DEFECT","category":"","at":"a.sh:5","url":"https://r/0"}
+{"ticket":"ABC-1","repo":"example-owner/example-repo","pr":7,"severity":"NIT","category":"naming","at":"a.sh:5","url":"https://r/1"}
+{"ticket":"ABC-1","repo":"example-owner/example-repo","pr":7,"severity":"NIT","category":"docs","at":"b c.sh:9","url":"https://github.com/o/r/pull/7#issuecomment-12"}
+{"ticket":"ABC-1","repo":"example-owner/example-repo","pr":7,"severity":"NIT","category":"docs","at":"b c.sh:9","url":"https://github.com/o/r/pull/7#issuecomment-123"}'
 }
 test_other_threads_and_comments_are_not_findings() {
   reported
@@ -4536,9 +4536,8 @@ test_recurring_findings_become_one_ticket() {
   pr "$FINDINGS | .threads = [review(\"**DEFECT** [naming] It is wrong.\") | thread(.; .)]"
   filed naming; filed naming
   eq "$(jq -c '[.teamId, .priority]' "$STUB/created") $(cat "$T/d/queue.txt")" '["team-uuid",1] ABC-101'
-  eq "$(head -n 1 "$ticket")" "Make the build fail on recurring review findings: naming"
-  has "$ticket" "lint,
-formatter, test or harness rule"
+  eq "$(head -n 1 "$ticket")" "Eliminate a class of review findings: naming"
+  has "$ticket" "Add a lint rule, a type or a test"
   eq "$(grep '^- ' "$ticket")" "- DEFECT in [PR #5](https://github.com/example-owner/example-repo/pull/5): https://r/old0
 - DEFECT in [PR #5](https://github.com/example-owner/example-repo/pull/5): https://r/old1
 - DEFECT in [PR #7](https://github.com/example-owner/example-repo/pull/7): https://r/0"
@@ -4551,10 +4550,10 @@ test_linear_gets_every_request_with_its_variables() {
   linear_on
   board '{n: 2}'; config PULL_LABEL=ready
   blocked_ticket; echo completed > "$STUB/linear/ABC-12"; echo unstarted > "$STUB/linear/ABC-1"
-  found DEFECT naming 5 6
+  found DEFECT naming 5 6 7
   filed naming; eventually started 1
   eq "$(cat "$STUB/requests"/linear.* | jq -c '.variables | if .input then .input |= (.title |= length > 0 | .description |= length > 0) else . end' | LC_ALL=C sort)" \
-    "$(sed 's/ .*//' "$STUB/issues" | jq -cR '{id: "ABC-1", state: "progress-uuid"}, {id: "ABC-1"}, {id: ., team: "ABC"},
+    "$(sed 's/ .*//' "$STUB/issues" | jq -cR '{id: "ABC-1", state: "progress-uuid"}, {id: "ABC-1"}, {id: ., team: "ABC", assignee: ""},
       {input: {id: ., teamId: "team-uuid", priority: 1, title: true, description: true}}, null,
       {team: "ABC", state: "Todo", label: "ready", after: null}, {id: "ABC-2"}' | LC_ALL=C sort)"
   # A new request must be added here, so that a parser reads it.
@@ -4739,6 +4738,183 @@ test_pulled_issue_only_moves_forward() {
   pulls
   eq "$(cat "$STUB/moved") $(wc -l < "$STUB/order" | tr -d ' ')" "ABC-1 progress-uuid 3"
 }
+test_three_defects_of_a_category_file_one_ticket() {
+  linear_on
+  # Two in one pull request count twice. A line that is broken or has no category does not count.
+  found DEFECT parsing-edge-case 5 5; found DEFECT "" 6
+  printf '{"severity":"DEFECT","category":"parsing-\n' >> "$T/d/findings.jsonl"
+  filed
+  found DEFECT parsing-edge-case 6; filed parsing-edge-case
+  filed parsing-edge-case
+  eq "$(cat "$T/d/tickets/ABC-101.md")" 'Eliminate a class of review findings: parsing-edge-case
+
+Owner: dispatch
+Size: ~150 lines
+
+The AI review keeps finding problems of the category "parsing-edge-case". Add a lint rule, a type or a test that makes the
+build fail on this class of problem, so that it cannot come back.
+
+The latest findings:
+
+- DEFECT in [PR #5](https://github.com/example-owner/example-repo/pull/5): https://r/old0
+- DEFECT in [PR #5](https://github.com/example-owner/example-repo/pull/5): https://r/old1
+- DEFECT in [PR #6](https://github.com/example-owner/example-repo/pull/6): https://r/old4'
+}
+test_empty_threshold_is_the_default() {
+  linear_on
+  config RULE_AFTER_DEFECTS=
+  found DEFECT naming 1 2; filed
+  found DEFECT naming 3; filed naming
+}
+test_category_of_a_finding_can_have_hyphens() {
+  reported
+  pr "$FINDINGS | .threads = [\"[parsing-edge-case] It\", \"[naming] It\", \"[docs-] It\", \"[-docs] It\", \"[a--b] It\", \"[Docs] It\", \"[] It\",
+    \"[docs]It\", \"It [docs] It\" | review(\"**DEFECT** \(.) is wrong.\") | thread(.; .)]"
+  dispatch once
+  eq "$(jq -r '"<\(.category)>"' "$T/d/findings.jsonl" | tr '\n' ' ')" "<parsing-edge-case> <naming> <> <> <> <> <> <> <> "
+}
+test_owner_of_a_rule_ticket_is_the_one_that_is_pulled() {
+  linear_on
+  config "PULL_OWNER='Agent One'" BRANCH_PREFIX=me
+  found DEFECT naming 1 2 3; filed naming
+  eq "$(sed -n 3p "$T/d/tickets/ABC-101.md")" "Owner: Agent One"
+  config PULL_OWNER=
+  found DEFECT docs 1 2 3; filed naming docs
+  eq "$(sed -n 3p "$T/d/tickets/ABC-102.md")" "Owner: me"
+}
+test_rule_ticket_has_the_assignee_of_the_config() {
+  linear_on
+  echo "Agent One" > "$STUB/users"
+  found DEFECT naming 1 2 3; filed naming
+  config "RULE_ASSIGNEE='Agent One'"; found DEFECT docs 1 2 3; filed naming docs
+  # Somebody has renamed or removed the user.
+  config "RULE_ASSIGNEE='Agent \"Two\"'"; found DEFECT tests 1 2 3; filed naming docs tests
+  config RULE_ASSIGNEE=; found DEFECT style 1 2 3; filed naming docs tests style
+  eq "$(jq -c .assigneeId "$STUB/created" | tr '\n' ' ')" 'null "user-uuid" null null '
+  eq "$(grep -c "Linear has no user" "$T/d/dispatch.log")" 1
+  has "$T/d/dispatch.log" 'rules: Linear has no user "Agent "Two"", so the ticket for the category tests has no assignee'
+}
+other_project() { # both projects share RULES_DIR, and "dispatch2" is the second one
+  local n
+  config "RULES_DIR='$T/rules dir'"; publish_config
+  sed -e "s|$T/d\"|$T/d2\"|" -e "s|$T/wt|$T/wt2|" -e "s|$T/repo|$T/repo2|" "$T/machine.sh" > "$T/machine2.sh"
+  git clone -q --bare "$T/origin.git" "$T/origin2.git"; git clone -q "$T/origin2.git" "$T/repo2"
+  sed 's|example-owner/example-repo|other-owner/other-repo|' "$T/config.sh" > "$T/config2.sh"
+  cp -f "$T/config2.sh" "$T/repo2/.dispatch/config.sh"
+  git -C "$T/repo2" commit -qam config; git -C "$T/repo2" push -q origin main
+  mkdir -p "$T/d2/tickets" "$T/d2/state"
+  for n in 101 102 103; do : > "$T/d2/state/ABC-$n.held"; done
+}
+shared() { # <repo> <severity> <category> <pr...>; like found, for the log that the projects share
+  found "${@:2}"
+  mkdir -p "$T/rules dir"
+  jq -c --arg repo "$1" '.repo = $repo | .url = "https://r/\($repo)/\(.pr)"' "$T/d/findings.jsonl" >> "$T/rules dir/findings.jsonl"
+  rm "$T/d/findings.jsonl"
+}
+test_projects_with_the_same_rules_dir_count_together() {
+  linear_on; other_project
+  shared example-owner/example-repo DEFECT naming 1
+  shared other-owner/other-repo DEFECT naming 1
+  filed
+  shared other-owner/other-repo DEFECT naming 2
+  dispatch2 once; filed naming
+  eq "$(cat "$T/d2/queue.txt") $(cat "$T/d/queue.txt" 2>/dev/null)" "ABC-101 "
+  eq "$(sed -n '7,$p' "$T/d2/tickets/ABC-101.md")" "build fail on this class of problem, so that it cannot come back.
+Some findings are from other repositories. Do not name these in a commit or in the pull request.
+
+The latest findings:
+
+- DEFECT in [PR #1](https://github.com/example-owner/example-repo/pull/1): https://r/example-owner/example-repo/1
+- DEFECT in [PR #1](https://github.com/other-owner/other-repo/pull/1): https://r/other-owner/other-repo/1
+- DEFECT in [PR #2](https://github.com/other-owner/other-repo/pull/2): https://r/other-owner/other-repo/2"
+  # Only the project that filed it asks about it, but after that each one can file the next.
+  echo completed > "$STUB/linear/ABC-101"
+  shared example-owner/example-repo DEFECT naming 3 4 5
+  filed naming
+  dispatch2 once; filed naming naming
+  eq "$(cat "$T/d/queue.txt")" "ABC-102"
+}
+test_same_number_in_two_repositories_is_two_pull_requests() {
+  linear_on; other_project
+  shared example-owner/example-repo NIT naming 1 2 2; filed
+  shared other-owner/other-repo NIT naming 1; filed naming
+}
+test_two_projects_at_the_same_time_file_one_ticket() {
+  local first
+  linear_on; other_project
+  shared example-owner/example-repo DEFECT naming 1 2 3
+  dispatch once & first="$!"
+  dispatch2 once; wait "$first"
+  filed naming; dispatch2 once; filed naming
+  eq "$(cat "$T/d/queue.txt" "$T/d2/queue.txt" 2>/dev/null)" "ABC-101"
+}
+test_locked_rules_wait_for_the_next_pass() {
+  local first
+  linear_on
+  found DEFECT naming 1 2 3
+  mkdir -p "$T/d/rules"
+  perl -MFcntl=:flock -e 'open(my $lock, ">>", $ARGV[0]) or die; flock($lock, LOCK_EX) or die; open(my $ready, ">", $ARGV[1]); sleep 60' \
+    "$T/d/rules/.lock" "$T/locked" & first="$!"
+  eventually test -e "$T/locked"
+  filed
+  kill "$first"; wait "$first" 2>/dev/null
+  filed naming
+}
+test_lost_answer_stays_with_the_project_that_asked() {
+  linear_on; other_project
+  shared example-owner/example-repo DEFECT naming 1 2 3
+  touch "$STUB/answer-lost"; filed naming; rm "${STUB:?}/answer-lost"
+  sed 's/ [0-9]* \([^ ]*\)$/ 0 \1/' "$T/rules dir/naming" > "$T/record"; cp -f "$T/record" "$T/rules dir/naming"
+  dispatch2 once
+  eq "$(cat "$T/d2/queue.txt" 2>/dev/null)" ""
+  filed naming
+  eq "$(cat "$T/d/queue.txt")" ABC-101
+}
+test_record_of_an_older_engine_still_counts() {
+  linear_on
+  found DEFECT naming 1 2 3
+  mkdir -p "$T/d/rules"; echo "0 old-uuid ABC-101 0" > "$T/d/rules/naming"
+  echo "old-uuid ABC-101" > "$STUB/issues"
+  filed
+  eq "$(cat "$T/d/rules/naming")" "3 old-uuid ABC-101 0 example-owner/example-repo"
+}
+test_rules_dir_is_optional_and_must_be_absolute() {
+  config RULES_DIR=; dispatch install
+  [ -d "$T/d/rules" ] || fail "did not create the folder of the rules"
+  config RULES_DIR=rules
+  ! dispatch install 2> "$T/err" || fail "accepted a relative RULES_DIR"
+  has "$T/err" "RULES_DIR must be an absolute path"
+  config "RULES_DIR='$T/rules dir'"; dispatch install
+  [ -d "$T/rules dir" ] || fail "did not create RULES_DIR"
+}
+test_findings_from_before_the_rules_dir_do_not_count_again() {
+  linear_on; reported
+  pr "$FINDINGS | .threads = [review(\"**DEFECT** [naming] It is wrong.\") | thread(.; .) | .isResolved = true]"
+  dispatch once
+  eq "$(jq -r .url "$T/d/findings.jsonl")" "https://r/0"
+  config "RULES_DIR='$T/rules dir'"
+  dispatch once
+  eq "$(cat "$T/rules dir/findings.jsonl" 2>/dev/null)" ""
+  pr "$FINDINGS | .threads = [review(\"**DEFECT** [naming] It is wrong.\") | thread(.; .) | .isResolved = true | ., .]"
+  dispatch once; dispatch once
+  eq "$(jq -r '"\(.repo) \(.url)"' "$T/rules dir/findings.jsonl")" "example-owner/example-repo https://r/1"
+}
+test_dry_run_prints_the_tickets_and_changes_nothing() {
+  eq "$(dispatch rules 2>&1)" ""
+  [ ! -e "$T/d/rules" ] || fail "the dry run created a folder"
+  found DEFECT naming 1 2; found DEFECT other 1 2 3
+  eq "$(dispatch rules 2>&1)" ""
+  found DEFECT naming 3; found DEFECT docs 1 2 3
+  dispatch rules > "$T/out"
+  eq "$(grep '^Eliminate' "$T/out")" "Eliminate a class of review findings: docs
+Eliminate a class of review findings: naming"
+  (export LINEAR_API_KEY=lin_secret; dispatch rules) | cmp - "$T/out" || fail "the key changes the dry run"
+  [ ! -e "$T/d/rules" ] && [ ! -e "$T/d/queue.txt" ] && [ ! -e "$STUB/curl-args" ] || fail "the dry run changed something"
+  eq "$(ls "$T/d/tickets")" ""
+  linear_on; filed docs naming
+  eq "$(cat "$T/out")" "$(cat "$T/d/tickets/ABC-101.md"; echo; cat "$T/d/tickets/ABC-102.md")"
+  eq "$(dispatch rules)" ""
+}
 test_rule_ticket_links_the_latest_findings() {
   linear_on
   # shellcheck disable=SC2046 # one word for each pull request
@@ -4754,14 +4930,14 @@ test_each_severity_has_its_own_threshold() {
   filed
   found NIT docs 2; filed
   found NIT docs 4; filed docs
-  found "NEEDS JUSTIFICATION" tests 1 2; filed docs tests
+  found "NEEDS JUSTIFICATION" tests 1 2 3; filed docs tests
 }
 test_thresholds_are_a_setting_of_the_project() {
   linear_on
-  config RULE_AFTER_DEFECTS=3 RULE_AFTER_NITS=1
-  found DEFECT naming 1 2; filed
+  config RULE_AFTER_DEFECTS=2 RULE_AFTER_NITS=1
+  found DEFECT naming 1; filed
   found NIT style 1; filed style
-  found DEFECT naming 3; filed style naming
+  found DEFECT naming 2; filed style naming
   config RULE_AFTER_DEFECTS=0 RULE_AFTER_NITS=0
   found DEFECT docs 1 2 3; found NIT docs 1 2 3
   filed style naming
@@ -4778,34 +4954,34 @@ test_findings_without_a_class_file_nothing() {
 test_rule_ticket_is_not_filed_again_while_open_or_declined() {
   local type
   linear_on
-  found DEFECT naming 1 2; filed naming
+  found DEFECT naming 1 2 3; filed naming
   for type in started canceled duplicate deleted; do
     echo "$type" > "$STUB/linear/ABC-101"
-    found DEFECT naming 3 4; filed naming
+    found DEFECT naming 4 5 6; filed naming
   done
   # It is another category that recurs.
-  found DEFECT docs 3 4; filed naming docs
+  found DEFECT docs 4 5 6; filed naming docs
 }
 test_rule_ticket_is_filed_again_if_findings_recur_after_it_is_done() {
   linear_on
-  found DEFECT naming 1 2; filed naming
-  found DEFECT naming 3; filed naming
+  found DEFECT naming 1 2 3; filed naming
+  found DEFECT naming 4; filed naming
   echo completed > "$STUB/linear/ABC-101"
   # Only what the engine finds from now on counts.
-  found DEFECT naming 4; filed naming; filed naming
-  found DEFECT naming 5; filed naming naming
+  found DEFECT naming 5 6; filed naming; filed naming
+  found DEFECT naming 7; filed naming naming
   eq "$(tr '\n' ' ' < "$T/d/queue.txt")" "ABC-102 ABC-101 "
   # Somebody has deleted the log, so nothing in the new one has been counted.
   rm "$T/d/findings.jsonl"; echo completed > "$STUB/linear/ABC-102"
-  found DEFECT naming 6; filed naming naming
-  found DEFECT naming 7; filed naming naming naming
+  found DEFECT naming 8 9; filed naming naming
+  found DEFECT naming 10; filed naming naming naming
 }
 test_rule_ticket_starts_before_the_rest_of_the_queue() {
   linear_on
   rm "$T/d/state/ABC-101.held"
   printf '# next\n' > "$T/d/queue.txt"
   queue 1 2
-  found DEFECT naming 1 2
+  found DEFECT naming 1 2 3
   dispatch once; eventually started 1
   eq "$(cat "$STUB/order") $(tr '\n' ' ' < "$T/d/queue.txt")" "ABC-101 # next 1 2 "
   eventually test -s "$STUB/calls/ABC-101/stdin"
@@ -4814,9 +4990,9 @@ test_rule_ticket_starts_before_the_rest_of_the_queue() {
 }
 test_lost_answer_of_linear_does_not_file_twice() {
   local record="$T/d/rules/naming"
-  an_hour_later() { sed 's/ [0-9]*$/ 0/' "$record" > "$T/record"; cp "$T/record" "$record"; }
+  an_hour_later() { sed 's/ [0-9]* \([^ ]*\)$/ 0 \1/' "$record" > "$T/record"; cp "$T/record" "$record"; }
   linear_on
-  found DEFECT naming 1 2
+  found DEFECT naming 1 2 3
   touch "$STUB/linear-down"; filed
   rm "${STUB:?}/linear-down"; filed # not in every pass
   an_hour_later
@@ -4833,7 +5009,7 @@ test_lost_answer_of_linear_does_not_file_twice() {
   filed naming
   eq "$(cat "$T/d/queue.txt")" ABC-101
   # The engine did not get to know this one before a person declined it.
-  found DEFECT docs 1 2
+  found DEFECT docs 1 2 3
   touch "$STUB/answer-lost"; filed naming docs
   rm "${STUB:?}/answer-lost"; record="$T/d/rules/docs"; an_hour_later
   echo canceled > "$STUB/linear/ABC-102"

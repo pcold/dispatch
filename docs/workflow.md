@@ -151,7 +151,7 @@ flowchart TD
   findings_gate -->|findings that block, first time at this head, becomes a draft| fix_round
   findings_gate -->|still open after the round at this head and the verdict is not BLOCK, stays a draft| in_review
   findings_gate -->|none that blocks, CI green| ready_to_merge
-  findings_gate -->|a category recurs in enough pull requests| rule_ticket
+  findings_gate -->|a category has enough findings, also of other projects| rule_ticket
   rule_ticket -->|first line of the queue| queued
   fix_round -->|resumes the session| waiting
   fix_round -->|one push, new CI run and review| in_review

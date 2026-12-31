@@ -124,7 +124,7 @@ class ConfigSpec : FunSpec({
         }
     }
 
-    listOf("PROMPT_FILE", "SLOT_DIR").forEach { key ->
+    listOf("PROMPT_FILE", "SLOT_DIR", "RULES_DIR").forEach { key ->
         test("$key must be an absolute path") {
             sandbox {
                 config("$key=relative")

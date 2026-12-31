@@ -36,9 +36,13 @@ PROGRESS_TIMEOUT=2400
 #FINDING_LABELS="DEFECT\nNEEDS JUSTIFICATION\nNIT"
 # A session may defer a NIT to a follow-up ticket.
 #DEFER_NITS=1
-# Pull requests with a finding of the same category that lead to a ticket for a rule, 0 for never. Then the same for NITs.
-#RULE_AFTER_DEFECTS=2
+# Findings of the same category that lead to a ticket for a rule, 0 for never. For NITs, the number of pull requests.
+#RULE_AFTER_DEFECTS=3
 #RULE_AFTER_NITS=3
+# Display name in Linear of the assignee of such a ticket.
+#RULE_ASSIGNEE="agent"
+# Counts the findings together with the other projects on this machine that have the same directory.
+#RULES_DIR="$HOME/.dispatch-rules"
 # Queue the Linear issues with this label, in this state and with the line "Owner: agent" in the description. Needs
 # LINEAR_API_KEY in the environment.
 #PULL_LABEL="dispatch-ready"

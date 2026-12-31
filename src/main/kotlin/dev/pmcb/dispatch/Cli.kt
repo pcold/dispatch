@@ -7,8 +7,9 @@ import java.nio.file.InvalidPathException
 import java.time.Clock
 import kotlin.io.path.createDirectories
 
-private const val USAGE = "usage: dispatch.sh <machine file> install|run|once|status|cleanup|hold|release <ticket>"
-private val folders = listOf("tickets", "state", "logs", "events", "rules")
+private const val USAGE =
+    "usage: dispatch.sh <machine file> install|run|once|status|rules|cleanup|hold|release <ticket>"
+private val folders = listOf("tickets", "state", "logs", "events")
 
 private class Refusal(message: String, cause: Throwable? = null) : Exception(message, cause)
 
@@ -40,14 +41,14 @@ class Cli(runner: ProcessRunner, clock: Clock, environment: Map<String, String>,
         val config = loader.load(machineFile, command)
         when (command) {
             "install" -> install(config)
-            "run", "once", "status", "cleanup", "hold", "release" -> refuse("not ported yet: $command")
+            "run", "once", "status", "rules", "cleanup", "hold", "release" -> refuse("not ported yet: $command")
             else -> refuse(USAGE)
         }
     }
 
     private fun install(config: Config) {
         val queue = config.home.resolve("queue.txt")
-        val all = folders.map(config.home::resolve) + listOfNotNull(config.worktrees, config.slots)
+        val all = folders.map(config.home::resolve) + listOfNotNull(config.rules, config.worktrees, config.slots)
         orRefuse("could not create the state directories") { all.forEach { it.createDirectories() } }
         orRefuse("could not create $queue") { queue.toFile().appendText("") }
     }

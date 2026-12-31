@@ -20,11 +20,12 @@ private val projectKeys =
     """
     LINEAR_TEAM GH_REPO PROMPT_FILE GATES LOCAL_REVIEW BASE_BRANCH BRANCH_PREFIX MAX_JOBS MODEL MODE PERMISSION_MODE
     BUILD_LOCK LOOP_SLEEP STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT MAX_TURNS MAX_RESUMES NOTIFY_CMD REVIEW_CHECKS
-    FINDINGS_GATE FINDING_LABELS DEFER_NITS RULE_AFTER_DEFECTS RULE_AFTER_NITS SLOT_DIR MACHINE_MAX_JOBS REVIEW_CAP CI_CAP
-    REVIEW_CONTRACT HIGH_RISK_PATHS AUTO_COMPACT_WINDOW PULL_LABEL PULL_STATE PULL_OWNER TICKET_TEMPLATE
+    FINDINGS_GATE FINDING_LABELS DEFER_NITS RULE_AFTER_DEFECTS RULE_AFTER_NITS RULE_ASSIGNEE RULES_DIR SLOT_DIR
+    MACHINE_MAX_JOBS REVIEW_CAP CI_CAP REVIEW_CONTRACT HIGH_RISK_PATHS AUTO_COMPACT_WINDOW PULL_LABEL PULL_STATE
+    PULL_OWNER TICKET_TEMPLATE
 """.trim().split(Regex("\\s+")).toSet()
 
-internal data class Config(val home: Path, val worktrees: Path, val slots: Path?)
+internal data class Config(val home: Path, val worktrees: Path, val rules: Path, val slots: Path?)
 
 internal class ConfigLoader(
     private val runner: ProcessRunner,
@@ -48,11 +49,12 @@ internal class ConfigLoader(
         required.find { values[it].isNullOrEmpty() }?.let { refuse("config: $it is required") }
         val advice = "Set it to \"\" to turn the local review off"
         if ("LOCAL_REVIEW" !in values) refuse("config: LOCAL_REVIEW is required. $advice")
-        listOf("PROMPT_FILE", "SLOT_DIR").forEach { requireAbsolute(it, values) }
+        listOf("PROMPT_FILE", "SLOT_DIR", "RULES_DIR").forEach { requireAbsolute(it, values) }
         val prompt = values.getValue("PROMPT_FILE")
         if (command != "install" && !Path.of(prompt).isReadable()) refuse("config: cannot read PROMPT_FILE $prompt")
         val slots = values["SLOT_DIR"]?.ifEmpty { null }?.let(Path::of)
-        return Config(home, Path.of(values.getValue("WORKTREE_ROOT")), slots)
+        val rules = values["RULES_DIR"]?.ifEmpty { null }?.let(Path::of) ?: home.resolve("rules")
+        return Config(home, Path.of(values.getValue("WORKTREE_ROOT")), rules, slots)
     }
 
     private fun loadProject(repository: String, home: Path, command: String, machine: Values): Values {

@@ -8,6 +8,7 @@
 # It answers a request for an issue by its UUID from $STUB/issues, which has a line "<UUID> <ticket>" for each one that
 # it created, ABC-101 and up, and their state type from $STUB/linear. $STUB/created has the input of each creation. That
 # is refused with the HTTP status in $STUB/read-only if that exists, and its answer is lost while $STUB/answer-lost exists.
+# $STUB/users has the display name of the only user.
 # The type "deleted" makes an issue unknown again.
 # It records each move of an issue to another state in $STUB/moved, or refuses it like a creation.
 # $STUB/board.json has the issues to list, as {identifier, title, description, priority, createdAt, state, label, blocks},
@@ -78,7 +79,8 @@ case "$2" in
     id="$(printf '%s' "$2" | jq -r .variables.id)"
     ticket="$(sed -n "s/^$id //p" "$STUB/issues")"
     [ "$(cat "$STUB/linear/$ticket" 2>/dev/null)" != deleted ] || ticket=""
-    answer <<< "$(jq -n --arg t "$ticket" --arg type "$(cat "$STUB/linear/$ticket" 2>/dev/null || echo unstarted)" --argjson body "$2" '{data: {
+    answer <<< "$(jq -n --arg t "$ticket" --arg type "$(cat "$STUB/linear/$ticket" 2>/dev/null || echo unstarted)" --arg user "$(cat "$STUB/users" 2>/dev/null)" --argjson body "$2" '{data: {
+      users: {nodes: [if ($body.variables.assignee // "") as $name | $name != "" and $name == $user then {id: "user-uuid"} else empty end]},
       teams: {nodes: [if $body.variables.team == "ABC" then {id: "team-uuid"} else empty end]},
       issues: {nodes: [if $t == "" then empty else {identifier: $t, state: {type: $type}} end]}}}')" ;;
 esac
