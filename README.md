@@ -9,6 +9,7 @@ The engine contains no project settings. Each project keeps its [config](#config
 ## Requirements
 
 - bash 3.2 or later (macOS or Linux), `git` 2.31 or later, `jq`, `perl`, and `gh` logged in to the project's repository.
+  Its token must be able to write commit statuses.
 - The [skill that sessions start in](#mode). The engine does not ship it.
 - For the [local review](#local-review) and the [tests](#tests) only: Node.js 22.18 or later, and `git` 2.32 or later.
 - `claude` logged in with a Claude subscription. The engine removes `ANTHROPIC_API_KEY` and the other
@@ -208,8 +209,8 @@ writes it from `PR_ACTIONS` in `dispatch.sh`. The first row that matches counts.
 pull request and each failed one, with the reason and the SHA. A failed change is tried again in the next pass.
 
 - **Ticket** is the [status](#queue-a-ticket), or a step of the engine: `resume-queued`, `retry-queued`,
-  `session-starting` or `parking`. No session starts while the change to a draft fails. `parking` is the step before the
-  ticket of a session that has ended is parked as `review-cap`. The steps except `session-starting` do not look for a
+  `session-starting` or `parking`. No session starts while the change to a draft fails. `parking` is the step before a
+  ticket that has a branch is parked. The steps except `session-starting` do not look for a
   merge. A later step of the same pass does, or the next pass. The engine looks for the pull request of a `queued` or
   `running` ticket only at these steps, and never for that of a `merged` one.
 - **Pull request** is `unreadable` if the engine could not read the reported one, and `other-branch` if that one is from
@@ -306,7 +307,8 @@ pull request and each failed one, with the reason and the SHA. A failed change i
 - The repository must support draft pull requests.
 - Only the actions `round` and `conflict` start a session. After `park`, a new [input](#parked-tickets) does. For any other
   problem, run `cleanup` and queue the ticket again.
-- The engine never pushes, adds a label or edits the description. It changes between draft and ready, and it answers and
+- The engine never adds a label or edits the description. It pushes only to open the draft of a
+  [parked ticket](#parked-tickets), and sets a commit status there. It changes between draft and ready, and it answers and
   resolves the threads of [NITs that do not block](#review-findings). So do not let your CI or review workflow start on
   `ready_for_review`, `converted_to_draft` or an event for review comments.
 
@@ -522,7 +524,7 @@ the dispatcher, to send events to a routine. The machine file has priority. The 
 | `ready` | The ticket became `ready_to_merge`. Once for each pull request and head. |
 | `merged` | The pull request is merged. |
 | `stuck` | The ticket became `stuck`. `note` has the reason, which can contain text from the session. |
-| `parked` | The ticket became `parked`. `note` has the [reason](#parked-tickets), and for `review-cap`, or `awaiting-human` after a [repeated `blocked-by:`](#parked-tickets), also the details that the engine has. |
+| `parked` | The ticket became `parked`. `note` has the [reason](#parked-tickets), and for `review-cap` and `awaiting-human` also the details that the engine has. |
 
 The body is JSON with the strings `id`, `event`, `ticket`, `pr`, `sha` and `note`, and the number `time`, the Unix
 time of the event. After a failure, events can arrive in another order, so compare `time`. `note` has at most 300
@@ -556,8 +558,8 @@ its pull request is merged or not ready any more, or if you ran `cleanup` for it
 - Both ways give the ticket its full number of resumes again. A start of `run` does so for `running` and
   `waiting` tickets too.
 - When a ticket becomes `stuck`, the engine runs `NOTIFY_CMD stuck <ticket> <reason>`. For a parked ticket it runs
-  `NOTIFY_CMD parked <ticket> <reason>`. `review-cap`, and `awaiting-human` after a
-  [repeated `blocked-by:`](#parked-tickets), can have `: <detail>` after it. The reason can contain text from the session
+  `NOTIFY_CMD parked <ticket> <reason>`. `review-cap` and `awaiting-human` can have
+  `: <detail>` after it. The reason can contain text from the session
   or a review, so treat it as untrusted.
 
 A ticket that is `running`, `waiting`, `parked`, `done`, `in_review`, `ready_to_merge` or `merged` is not launched
@@ -575,7 +577,7 @@ its state file is one of these:
 | `review-cap` | The reviews make no [progress](#progress-of-the-reviews), or the ticket has used all the reviews or pushes that it may have. See [Caps](#caps). |
 | `size-limit` | The change is larger than the project allows. |
 | `nit-hold` | Only minor review findings are left, and the project does not let the session go on. |
-| `awaiting-human` | A person must decide or do something first. |
+| `awaiting-human` | A person must decide or do something first. The session writes the question after it, as `awaiting-human: <question>`. |
 | `blocked-by:ABC-10` | Another ticket must be finished first. The reason names the one that the ticket waits for now. |
 | `blocker-canceled:ABC-10` | A blocker is [canceled](#queue-a-ticket). Only the engine gives this reason, also to a ticket that never started. |
 
@@ -585,14 +587,32 @@ its state file is one of these:
 - `DISPATCH_RESULT: stuck <reason>` also parks the ticket if the text after `stuck` starts with one of these reasons,
   and a space, `,`, `;`, `:` or the end of the line follows, with or without one `.` before it. With any other text, for
   example `size-limit.txt is missing`, the ticket is `stuck`.
-- After `parked`, any other text counts as `awaiting-human`. `result` in the state file keeps what the session reported.
+- After `parked`, any other text counts as `awaiting-human`, with that text as the question. `result` in the state file
+  keeps what the session reported.
 - `blocked-by:` needs the full ID of a ticket of `LINEAR_TEAM`. Without one, it counts as other text.
 - The queue and a restart of `run` refuse a parked ticket. A queue line for it is dropped, and `dispatch.log` says why.
 - Each time a ticket is parked, the engine runs `NOTIFY_CMD` and sends the event `parked` once. Later passes and
   restarts do not repeat it. A parked ticket whose blocker is canceled is parked again with the new reason, and keeps its
   recorded inputs. If GitHub or Linear does not answer later, the reason stays. `status` lists the parked tickets with
-  their reasons, and for `review-cap` also with what stopped them.
+  their reasons, and for `review-cap` and `awaiting-human` also with the details.
 - If its pull request is merged, the ticket becomes `merged`.
+
+The pull request of a parked ticket shows that it is parked, and why:
+
+- Before the engine parks a ticket, it makes the open pull request of its branch a draft, unless
+  [a person decided that it is ready](#ready-check). If that fails, the next pass tries again.
+- If the branch has commits but never had a pull request, the engine pushes it and opens a draft. It pushes without the
+  hooks of the project and without force, and does not count this push in `CI_CAP`. It does not open another one if a
+  person has closed the pull request.
+- The commit status `dispatch/state` at the head is a failure with the reason, such as `size-limit` or
+  `awaiting-human: <question>`. GitHub allows 140 characters. Everybody who can read the pull request can read it. The
+  engine removes what looks like an Anthropic or GitHub token.
+- When the ticket is no longer parked, or after `cleanup`, the status is a success with the text `not parked`. The
+  [ready check](#ready-check) ignores this status.
+- If GitHub refuses the push, the pull request or the status, the ticket is parked anyway, so that it does not keep its
+  slot. The engine tries again when it checks the other inputs of the ticket, and also sets the status at a new head then.
+- A branch without commits cannot have a pull request. Only `status`, `NOTIFY_CMD` and the event show such a ticket.
+- The engine opens no issue for a parked ticket, on GitHub or in Linear.
 
 When it parks a ticket, the engine records these inputs, and later compares them. If one of them is new, whatever the
 reason is, the ticket becomes `waiting` and resumes with its full number of resumes. `dispatch.log` and the prompt of
@@ -600,7 +620,7 @@ the session say which one it was: `base`, `labels`, `comments`, `ready`, `approv
 
 | Input | What is new |
 | --- | --- |
-| Base | The pull request is based on another commit of `BASE_BRANCH`, because that branch was merged into it or it was rebased. A merge into `BASE_BRANCH` alone does not count, unless it contains commits of the pull request. The first pull request of the branch counts too. |
+| Base | The pull request is based on another commit of `BASE_BRANCH`, because that branch was merged into it or it was rebased. A merge into `BASE_BRANCH` alone does not count, unless it contains commits of the pull request. The first pull request of the branch counts too, unless the engine opened it. |
 | Labels | A person added or removed a label of the pull request. |
 | Comments | A person commented on the pull request, submitted a review with comments or requested changes, or answered in a review thread. |
 | Ready | A person marked the pull request ready. It [stays ready](#ready-check) when the ticket resumes. |
@@ -624,8 +644,8 @@ the session say which one it was: `base`, `labels`, `comments`, `ready`, `approv
   finished before that does count.
 - If a session reports the same `blocked-by:` again after the ticket resumed because that blocker is finished, the ticket is
   parked as `awaiting-human`, so that it does not run again and again.
-- If GitHub does not answer, the ticket stays parked. If that happens when it is parked, or if an older engine parked it,
-  the next check that gets an answer records the inputs.
+- If GitHub does not answer, the ticket stays parked. If that happens while the engine parks it, or if an older engine
+  parked it, the next check that gets an answer records the inputs.
 - Without a pull request, only finished blockers or a new pull request is an input. To start the ticket again in any
   other case, commit or discard the uncommitted files in its worktree, run `cleanup` and add the ticket to the queue. It
   continues from its branch if that has unpushed commits or is on `origin`.
@@ -786,8 +806,9 @@ resumes a session, so it does not try a failed move again then. Without the key,
 
 - `state/ABC-12.state` has one `key=value` line each for status, reason, attempt, resumes, pid, log, budget, progress,
   commit, worktree, branch, session, began, exit_code, result, round, conflict, inputs, checked, unparked, marked,
-  why, ci_reviews, blocker and unblocked. `blocker` is the one that the session named, or `none`, and `unblocked` has
-  those that were finished when the ticket resumed.
+  why, ci_reviews, shown, blocker and unblocked. `shown` is the last commit status that the
+  engine set. `blocker` is the one that the session named, or `none`, and `unblocked` has those that were finished when
+  the ticket resumed.
   `state/ABC-12.exit` is an exit code that the loop has not collected yet. `state/ABC-12.held` marks a held ticket.
   `state/ABC-12.round` has the tasks of a fix round or conflict round that has not ended. `state/ABC-12.reviews` has the
   [local reviews](#local-review), and `state/ABC-12.ci-reviews` the [reviews of the CI](#progress-of-the-reviews).

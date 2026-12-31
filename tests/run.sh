@@ -1421,9 +1421,11 @@ test_inputs_that_github_does_not_answer_are_no_change() {
   dispatch once; eventually started 1
   touch "$STUB/gh-down"
   finish 1 0 "DISPATCH_RESULT: parked awaiting-human"; dispatch once
-  eq "$(state 1 status) $(state 1 inputs)" "parked "
+  eq "$(state 1 status) $(state 1 reason)" "running could not park it yet; see dispatch.log"
+  rm "${STUB:?}/gh-down"; dispatch once
   # Like a ticket that an older engine parked. The first answer is what later ones are compared with.
-  rm "${STUB:?}/gh-down"; stays_parked "first answer"
+  sed '/^inputs=/d' "$T/d/state/ABC-1.state" > "$T/state"; mv -f "$T/state" "$T/d/state/ABC-1.state"
+  stays_parked "first answer"
   eq "$(state 1 inputs)" "0 0 0 0 0 0 0 0"
   touch "$STUB/gh-down"; stays_parked "GitHub is down"
   rm "${STUB:?}/gh-down"
@@ -1526,6 +1528,111 @@ test_stalls_are_resumed_until_a_rule_blocks() {
   eq "$(state 1 status) $(state 1 resumes)" "running 2"
   finish 1 0 "DISPATCH_RESULT: parked review-cap"; dispatch once
   eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
+}
+test_park_opens_a_draft_that_says_why() {
+  local head
+  export LINEAR_API_KEY=lin_secret
+  queue 1
+  dispatch once; eventually started 1
+  printf '#!/bin/sh\nexit 1\n' > "$T/repo/.git/hooks/pre-push"; chmod +x "$T/repo/.git/hooks/pre-push"
+  git -C "$T/wt/abc-1" commit -q --allow-empty -m "local work"
+  head="$(git -C "$T/wt/abc-1" rev-parse HEAD)"
+  : > "$STUB/gh-calls"; rm -rf "${STUB:?}/requests"
+  finish 1 0 "DISPATCH_RESULT: parked awaiting-human: Which key, A or ghp_secret1?"; dispatch once
+  eq "$(origin_ref "$(state 1 branch)")" "$head"
+  has "$STUB/opened" "--draft --base main --head $(state 1 branch) --title ABC-1: Fix: the Thing #1 --body 🤖 dispatch:"
+  eq "$(cat "$STUB/states")" "$head failure awaiting-human: Which key, A or [redacted]?"
+  has <(dispatch status) "parked: ABC-1 (awaiting-human: Which key, A or ghp_secret1?) "
+  # The state is only on the pull request: once, and in no issue on GitHub or in Linear.
+  dispatch once; dispatch once
+  eq "$(state 1 status) $(wc -l < "$STUB/opened" | tr -d ' ') $(wc -l < "$STUB/states" | tr -d ' ')" "parked 1 1"
+  ! grep -q "^issue" "$STUB/gh-calls" || fail "used an issue"
+  ! grep -rqE "issueCreate|commentCreate" "$STUB/requests" || fail "wrote to Linear"
+}
+test_every_reason_is_on_the_pull_request() {
+  local n
+  config MAX_JOBS=4
+  queue 1 2 3 4
+  dispatch once; eventually started 4
+  echo "[{\"number\":7,\"state\":\"OPEN\",\"isDraft\":true,\"headRefOid\":\"$SHA\"}]" > "$STUB/prs.json"
+  finish 1 0 "DISPATCH_RESULT: parked review-cap"
+  finish 2 0 "DISPATCH_RESULT: parked size-limit"
+  finish 3 0 "DISPATCH_RESULT: parked blocked-by:ABC-9"
+  finish 4 0 "DISPATCH_RESULT: parked: $(printf 'é%.0s' {1..200})"
+  dispatch once
+  eq "$(LC_ALL=C sort "$STUB/states")" "$SHA failure awaiting-human: $(printf 'é%.0s' {1..124})
+$SHA failure blocked-by:ABC-9
+$SHA failure review-cap
+$SHA failure size-limit"
+  [ ! -e "$STUB/opened" ] || fail "opened a second pull request"
+}
+test_park_that_github_did_not_show_is_shown_later() {
+  queue 1; dispatch once; eventually started 1
+  finish 1 0 "DISPATCH_RESULT: parked size-limit"; dispatch once
+  eq "$(state 1 status) $(state 1 inputs)" "parked 0 0 0 0 0 0 0 0"
+  [ ! -e "$STUB/opened" ] || fail "opened a pull request without commits"
+  # As an older engine leaves a ticket whose branch has commits, but no pull request.
+  git -C "$T/wt/abc-1" commit -q --allow-empty -m "local work"
+  touch "$STUB/create-down"; stays_parked "no pull request"
+  has "$T/d/dispatch.log" "ABC-1: could not open a pull request for $(state 1 branch)"
+  rm "${STUB:?}/create-down"; touch "$STUB/state-down"
+  # Its own pull request has a base, which none had before, and is no input.
+  echo "$BASE2" > "$STUB/base"; stays_parked "opened by the engine"
+  # Recorded in the same pass, so that an answer of a person before the next one counts.
+  eq "$(state 1 inputs | cut -d " " -f 1)" "$BASE2"
+  [ ! -e "$STUB/states" ] || fail "set a status while GitHub was down"
+  rm "${STUB:?}/state-down"; stays_parked "status"
+  eq "$(cat "$STUB/states")" "$(git -C "$T/wt/abc-1" rev-parse HEAD) failure size-limit"
+  # The status follows the head.
+  open_pr; stays_parked "push"
+  eq "$(tail -n 1 "$STUB/states")" "$SHA failure size-limit"
+}
+test_first_pull_request_that_a_person_opens_unparks() {
+  queue 1; dispatch once; eventually started 1
+  finish 1 0 "DISPATCH_RESULT: parked size-limit"; dispatch once
+  open_pr; echo "$BASE1" > "$STUB/base"
+  echo "[{\"headRefOid\": \"$SHA\", \"labels\": {\"nodes\": []}, \"comments\": {\"nodes\": []}, \"reviews\": {\"nodes\": []}, \"marks\": {\"nodes\": []}, \"threads\": {\"nodes\": []}}]" > "$STUB/inputs.json"
+  unparks size-limit base
+  [ ! -e "$STUB/opened" ] || fail "opened a second pull request"
+}
+test_closed_pull_request_of_a_parked_ticket_stays_the_only_one() {
+  queue 1
+  dispatch once; eventually started 1
+  git -C "$T/wt/abc-1" commit -q --allow-empty -m "local work"
+  echo "[{\"number\":7,\"state\":\"CLOSED\",\"isDraft\":true,\"headRefOid\":\"$SHA\"}]" > "$STUB/prs.json"
+  finish 1 0 "DISPATCH_RESULT: parked nit-hold"; dispatch once
+  eq "$(state 1 status) $(cat "$STUB/states")" "parked $SHA failure nit-hold"
+  [ ! -e "$STUB/opened" ] || fail "opened a second pull request"
+}
+test_every_reason_makes_a_draft_first() {
+  queue 1
+  dispatch once; eventually started 1
+  open_pr; touch "$STUB/flip-down"
+  finish 1 0 "DISPATCH_RESULT: parked size-limit"; dispatch once
+  eq "$(state 1 status) $(state 1 reason)" "running could not park it yet; see dispatch.log"
+  rm "${STUB:?}/flip-down"; dispatch once
+  eq "$(state 1 status) $(cat "$STUB/flips")" "parked 7 draft=true"
+}
+test_status_ends_when_the_ticket_is_no_longer_parked() {
+  parked_with_inputs awaiting-human
+  open_pr; stays_parked "status"
+  touch "$STUB/state-down"
+  inputs '.[0].comments.nodes += [owner(2; "x")]'; unparks awaiting-human comments
+  eq "$(cat "$STUB/states")" "$SHA failure awaiting-human"
+  rm "${STUB:?}/state-down"; dispatch once; dispatch once
+  eq "$(cat "$STUB/states")" "$SHA failure awaiting-human
+$SHA success not parked"
+  # The same reason at the same head is shown again.
+  finish 1 0 "DISPATCH_RESULT: parked awaiting-human"; dispatch once
+  eq "$(tail -n 1 "$STUB/states")" "$SHA failure awaiting-human"
+  dispatch cleanup 1 > /dev/null
+  eq "$(tail -n 1 "$STUB/states")" "$SHA success not parked"
+}
+test_ready_check_ignores_the_status_of_the_engine() {
+  local own='{context: "dispatch/state", state: "FAILURE", createdAt: "2026-01-02T00:00:00Z"}'
+  reported
+  checked ".checks = [$own]" in_review "no check has run at the head" ""
+  checked ".checks += [$own]" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
 }
 test_cleanup_ends_the_parked_status() {
   queue 1
@@ -2319,10 +2426,10 @@ test_unparked_ticket_gets_its_reviews_again() {
   reviewed_session
   finds DEFECT; push_refused "fewer than 1"
   work second; push_refused "the DEFECT count did not drop, from 1 to 1"
+  echo "$BASE1" > "$STUB/base"
   finish 1; dispatch once
   eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
-  echo "$BASE1" > "$STUB/base"
-  echo "[{\"headRefOid\": \"$SHA\", \"labels\": {\"nodes\": []}, \"comments\": {\"nodes\": []}, \"reviews\": {\"nodes\": []}, \"marks\": {\"nodes\": []}, \"threads\": {\"nodes\": []}}]" > "$STUB/inputs.json"
+  inputs '.[0].labels.nodes = [labeled("User"; 1)]'
   dispatch once; eventually started 2
   has <(dispatch status) "reviews=0 defects= "
   has "$STUB/calls/ABC-1/stdin" "parked: review-cap: a push was refused because the DEFECT count did not drop"
