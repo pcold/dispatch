@@ -874,20 +874,27 @@ resumes a session, so it does not try a failed move again then. Without the key,
 ## Tests
 
 ```bash
-shellcheck ./*.sh example/*.sh .dispatch/*.sh tests/*.sh tests/stubs/*
-bash tests/run.sh
-./gradlew check
-bash tests/kotlin-suite.sh
+bash tests/gate.sh
 ```
+
+This runs `./gradlew check` and `bash tests/kotlin-suite.sh`, and stops at the first failure. If a bash file changed, it
+then runs shellcheck and the bash suite, `bash tests/run.sh`. The bash files are `*.sh` in any folder and everything in
+`tests/stubs` and `example`, and `*.graphql` in `tests`. A file counts if it differs from the merge base with
+`origin/main`, in a commit or only in the worktree. If git cannot compare them, the bash suite runs.
+
+The bash suite also checks files that do not start it, such as this README, `docs/workflow.md` and `local-review.mjs`.
+Run `bash tests/run.sh` yourself after you change one of these.
 
 After a change to `PR_ACTIONS` in `dispatch.sh`, run `./update-docs.sh`. The tests fail if the README differs from it.
 
-The tests replace `claude`, `gh`, `curl` and the clock with stubs. At the end, a real GraphQL parser reads every
+The bash tests replace `claude`, `gh`, `curl` and the clock with stubs. At the end, a real GraphQL parser reads every
 request that the stubs got, and checks those to Linear against [tests/linear.graphql](tests/linear.graphql). The first
 run installs the parser from npm into `tests/node_modules`.
 
-CI runs the tests in two parallel jobs, under the runner's bash and under bash 3.2. The check `test` passes only if both
-do, and the [Kotlin port](#kotlin-port) passes too. Each result has its time, and each job lists its 10 slowest tests.
+CI runs the bash suite in two parallel jobs, under the runner's bash and under bash 3.2. Both ask `tests/gate.sh` first,
+and succeed without the suite if no bash file changed. After a push to `main`, they compare with the commit before the
+push. The check `test` passes only if both jobs do, and the [Kotlin port](#kotlin-port), which CI always tests, passes
+too. Each result has its time, and each job lists its 10 slowest tests.
 
 A test starts a loop only with `start_loop`, which stops the loop and all its descendants when the test ends, fails or is
 interrupted. The run fails if a process with the temporary directory of the run in its command line is still alive after
@@ -923,7 +930,7 @@ The engine also runs the tickets of its own repository, with [.dispatch/config.s
 ./dispatch.sh /path/to/machine.sh run
 ```
 
-The gate needs `shellcheck`, the [local review](#local-review) needs Node.js, and the engine installs the skill of the
+The gate needs `shellcheck` and the JDKs of the [Kotlin port](#kotlin-port), the [local review](#local-review) needs Node.js, and the engine installs the skill of the
 default [mode](#mode) if it is missing. To update the engine, stop the loop, pull and start it again.
 
 There is no list of tickets in the repository. A ticket that changes the same files as an earlier one, which is most
