@@ -3,6 +3,7 @@ package dev.pmcb.dispatch
 import dev.pmcb.dispatch.process.Command
 import dev.pmcb.dispatch.process.Outcome
 import dev.pmcb.dispatch.process.ProcessRunner
+import dev.pmcb.dispatch.process.secrets
 import java.io.IOException
 import java.io.PrintStream
 import java.nio.file.Path
@@ -15,15 +16,7 @@ import kotlin.io.path.readText
 import kotlin.time.Duration
 
 private const val PROJECT_FILE = ".dispatch/config.sh"
-private val machinePaths = listOf("REPO_DIR", "DISPATCH_HOME", "WORKTREE_ROOT")
-private val machineKeys = machinePaths.toSet() + setOf("DISPATCH_WEBHOOK_URL", "DISPATCH_WEBHOOK_SECRET")
-private val projectKeys =
-    """
-    LINEAR_TEAM GH_REPO PROMPT_FILE GATES LOCAL_REVIEW BASE_BRANCH BRANCH_PREFIX MAX_JOBS MODEL MODE PERMISSION_MODE
-    BUILD_LOCK LOOP_SLEEP STALL_TIMEOUT JOB_BUDGET PROGRESS_TIMEOUT MAX_TURNS MAX_RESUMES NOTIFY_CMD REVIEW_CHECKS
-    FINDINGS_GATE FINDING_LABELS DEFER_NITS RULE_AFTER_DEFECTS RULE_AFTER_NITS SLOT_DIR MACHINE_MAX_JOBS REVIEW_CAP CI_CAP
-    REVIEW_CONTRACT HIGH_RISK_PATHS AUTO_COMPACT_WINDOW PULL_LABEL PULL_STATE PULL_OWNER TICKET_TEMPLATE
-""".trim().split(Regex("\\s+")).toSet()
+private val machinePaths = listOf(Key.REPO_DIR, Key.DISPATCH_HOME, Key.WORKTREE_ROOT)
 
 internal data class Config(
     val repository: Path,
@@ -80,19 +73,22 @@ internal value class Secret(val value: String) {
 internal class ConfigLoader(
     private val runner: ProcessRunner,
     private val clock: Clock,
-    private val inherited: Values,
+    environment: Map<String, String>,
     private val errors: PrintStream,
 ) {
+    private val inherited =
+        Key.entries.filter { it.name in secrets + "HOME" }.associateWith { environment[it.name].orEmpty() }
+
     fun load(machineFile: String, command: String): Config {
         val isReadableFile = isPathThat(machineFile) { it.isRegularFile() && it.isReadable() }
         if (!isReadableFile) refuse("cannot read the machine file: $machineFile")
-        val machine = loadKeys(machineFile, Path.of(machineFile).readText(), machineKeys, inherited)
+        val machine = loadKeys(machineFile, Path.of(machineFile).readText(), Source.MACHINE_FILE, inherited)
         machinePaths.forEach { key ->
             if (machine[key].isNullOrEmpty()) refuse("config: $key is required in $machineFile")
             if (!isAbsoluteOrEmpty(machine.getValue(key))) refuse("config: $key $ABSOLUTE")
         }
-        val repository = machine.getValue("REPO_DIR")
-        val home = Path.of(machine.getValue("DISPATCH_HOME"))
+        val repository = machine.getValue(Key.REPO_DIR)
+        val home = Path.of(machine.getValue(Key.DISPATCH_HOME))
         if (!git(repository, "rev-parse", "--git-dir").succeeded) refuse("config: REPO_DIR is not a git repository")
         return configOf(loadProject(repository, home, command, machine), command)
     }
@@ -102,7 +98,7 @@ internal class ConfigLoader(
         val committed = git(repository, "cat-file", "blob", "refs/remotes/origin/HEAD:$PROJECT_FILE")
         val missing = "config: no $PROJECT_FILE on the default branch of origin in $repository"
         if (!committed.succeeded) refuse("$missing. If it is there now, run install")
-        return loadKeys(PROJECT_FILE, committed.output, projectKeys, machine)
+        return loadKeys(PROJECT_FILE, committed.output, Source.PROJECT_FILE, machine)
     }
 
     private fun update(repository: String, home: Path, command: String) {

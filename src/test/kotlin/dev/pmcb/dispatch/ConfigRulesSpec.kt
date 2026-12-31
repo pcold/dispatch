@@ -272,6 +272,16 @@ class ConfigRulesSpec : FunSpec({
         }
     }
 
+    test("a Unicode space is a space in MODE and in the webhook URL") {
+        refuses("config: MODE must be one slash command without arguments, or empty", "MODE='/a\u3000b'")
+        refuses(
+            "DISPATCH_WEBHOOK_URL must be an https URL",
+            "DISPATCH_WEBHOOK_SECRET=x",
+            "DISPATCH_WEBHOOK_URL='https://a/\u3000x'",
+            command = "once",
+        )
+    }
+
     test("LINEAR_TEAM must be an uppercase key") {
         listOf("abc", "Abc", "1A", "A-B", "' ABC'").forEach {
             refuses("config: LINEAR_TEAM must be an uppercase team key", "LINEAR_TEAM=$it")

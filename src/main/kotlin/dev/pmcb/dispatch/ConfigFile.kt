@@ -1,19 +1,17 @@
 package dev.pmcb.dispatch
 
-internal typealias Values = Map<String, String>
-
 private val ignoredLine = Regex("\\s*(#.*)?", RegexOption.DOT_MATCHES_ALL)
 private val bareValue = Regex("[A-Za-z0-9_./:@%+,-]*")
 private val quotedPart = Regex("""\\[n\\$"`]|\$\w+|[^\\$"`]+|.""")
-private val variables = setOf("HOME", "REPO_DIR", "DISPATCH_HOME")
+private val variables = listOf(Key.HOME, Key.REPO_DIR, Key.DISPATCH_HOME)
 
-internal fun loadKeys(file: String, text: String, keys: Set<String>, known: Values): Values =
+internal fun loadKeys(file: String, text: String, source: Source, known: Values): Values =
     text.split('\n').foldIndexed(known) { index, values, line ->
-        val key = line.substringBefore('=', missingDelimiterValue = "")
+        val name = line.substringBefore('=', missingDelimiterValue = "")
         val place = "config: $file line ${index + 1}"
         if (ignoredLine.matches(line)) return@foldIndexed values
-        if (key.isEmpty() || key.any { it !in 'A'..'Z' && it != '_' }) refuse("$place is not KEY=value")
-        if (key !in keys) refuse("$place cannot set $key")
+        if (name.isEmpty() || name.any { it !in 'A'..'Z' && it != '_' }) refuse("$place is not KEY=value")
+        val key = Key.entries.find { it.name == name && it.source == source } ?: refuse("$place cannot set $name")
         val value = parseValue(line.substringAfter('='), values)
         values + (key to (value ?: refuse("$place: cannot read the value of $key. See \"File format\" in the README")))
     }
@@ -36,6 +34,6 @@ private fun parsePart(part: String, values: Values): String? =
     when {
         part == "\\n" -> "\n"
         part.length > 1 && part.startsWith('\\') -> part.drop(1)
-        part.startsWith('$') -> values[part.drop(1)].takeIf { part.drop(1) in variables }?.ifEmpty { null }
+        part.startsWith('$') -> variables.find { it.name == part.drop(1) }?.let(values::get)?.ifEmpty { null }
         else -> part.takeUnless { it in setOf("\\", "\"", "`") }
     }

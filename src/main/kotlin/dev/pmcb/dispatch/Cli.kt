@@ -1,7 +1,6 @@
 package dev.pmcb.dispatch
 
 import dev.pmcb.dispatch.process.ProcessRunner
-import dev.pmcb.dispatch.process.secrets
 import java.io.IOException
 import java.io.PrintStream
 import java.nio.file.InvalidPathException
@@ -18,7 +17,7 @@ internal val commands = setOf("install", "run", "once", "status", "cleanup", "ho
 internal fun refuse(message: String): Nothing = throw Refusal(message)
 
 class Cli(runner: ProcessRunner, clock: Clock, environment: Map<String, String>, private val errors: PrintStream) {
-    private val loader = ConfigLoader(runner, clock, environment.filterKeys { it in secrets + "HOME" }, errors)
+    private val loader = ConfigLoader(runner, clock, environment, errors)
 
     @Suppress("CaughtExceptionLogging") // -- this prints the message for the user, as die does in dispatch.sh
     fun run(arguments: List<String>): Int {
