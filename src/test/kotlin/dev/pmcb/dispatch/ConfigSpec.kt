@@ -189,6 +189,14 @@ class ConfigSpec : FunSpec({
         }
     }
 
+    test("install prints the warnings of a fetch that succeeds") {
+        sandbox {
+            git.fetchWarning = "warning: a new host key\n"
+
+            dispatch("install") shouldBe Run(0, "warning: a new host key\n")
+        }
+    }
+
     test("install goes on after a failed fetch if it cannot write the log") {
         sandbox {
             git.fetchedConfig = git.publishedConfig

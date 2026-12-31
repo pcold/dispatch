@@ -6,6 +6,7 @@ import java.io.IOException
 class FakeGit(private val repository: String) {
     var publishedConfig = ""
     var fetchedConfig: String? = null
+    var fetchWarning = ""
     var fetchError: String? = null
     var headError: String? = null
     var startError: IOException? = null
@@ -32,6 +33,6 @@ class FakeGit(private val repository: String) {
     private fun fetch(): Outcome {
         fetchError?.let { return Outcome(128, errors = it) }
         fetchedConfig = publishedConfig.ifEmpty { null }
-        return Outcome(0)
+        return Outcome(0, errors = fetchWarning)
     }
 }

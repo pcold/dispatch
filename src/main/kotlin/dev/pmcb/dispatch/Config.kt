@@ -1,6 +1,7 @@
 package dev.pmcb.dispatch
 
 import dev.pmcb.dispatch.process.Command
+import dev.pmcb.dispatch.process.Outcome
 import dev.pmcb.dispatch.process.ProcessRunner
 import java.io.IOException
 import java.io.PrintStream
@@ -63,10 +64,9 @@ internal class ConfigLoader(
     }
 
     private fun update(repository: String, home: Path, command: String) {
-        val fetched = git(repository, "fetch", "-q", "origin")
-        val updated = if (fetched.succeeded) git(repository, "remote", "set-head", "origin", "--auto") else fetched
-        errors.print(updated.errors)
-        if (updated.succeeded) return
+        val show = { outcome: Outcome -> errors.print(outcome.errors) }
+        val fetched = git(repository, "fetch", "-q", "origin").also(show).succeeded
+        if (fetched && git(repository, "remote", "set-head", "origin", "--auto").also(show).succeeded) return
         val message = "could not update $repository, so this uses $PROJECT_FILE as of its last fetch"
         errors.println("dispatch: $message")
         if (home.isDirectory()) log(home, "$command: $message")
