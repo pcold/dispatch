@@ -1,1 +1,2 @@
 test_install_creates_only_the_folders_and_the_queue	dev.pmcb.dispatch.InstallSpec#install creates only the folders and the queue,dev.pmcb.dispatch.InstallSpec#install creates the slot folder,dev.pmcb.dispatch.InstallSpec#a second install keeps the queue,dev.pmcb.dispatch.InstallSpec#a command after install refuses a config without its prompt
+test_unknown_command_prints_usage	dev.pmcb.dispatch.CliSpec#an unknown command prints the usage and exits 1,dev.pmcb.dispatch.CliSpec#an unknown command creates nothing

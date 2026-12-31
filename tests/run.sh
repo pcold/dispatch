@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
 # Runs every test_* function in its own directory, using the bash that runs this file for the engine.
-# Usage: <bash> tests/run.sh [name filter]
+# Usage: [DISPATCH_IMPL=bash|kotlin] <bash> tests/run.sh [name filter]
 # shellcheck disable=SC2016,SC2030,SC2031,SC2317,SC2329
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SHA=0123456789abcdef0123456789abcdef01234567
+# The path below ROOT of the engine to test. The launcher of the Kotlin engine is a shell script too.
+case "${DISPATCH_IMPL-bash}" in
+  bash) ENGINE=dispatch.sh ;;
+  kotlin) ENGINE=build/install/dispatch/bin/dispatch ;;
+  *) echo "tests/run.sh: DISPATCH_IMPL must be bash or kotlin, not '$DISPATCH_IMPL'" >&2; exit 1 ;;
+esac
 GRACE=10 # half seconds that the processes of the last test have to end
 
 fail() { echo "    $*" >&2; exit 1; }
@@ -68,10 +74,10 @@ publish_config() { # commits config.sh to main of the origin as .dispatch/config
     cat "$T/config.sh"
   } | git -C "$T/origin.git" fast-import --quiet --date-format=now && cp -f "$T/config.sh" "$T/published.sh"
 }
-dispatch() { publish_config; "$BASH" "$ROOT/dispatch.sh" "$T/machine.sh" "$@"; }
+dispatch() { publish_config; "$BASH" "$ROOT/$ENGINE" "$T/machine.sh" "$@"; }
 start_loop() { # the only way for a test to start a loop, because the trap stops it however the test ends
   publish_config
-  "$BASH" "$ROOT/dispatch.sh" "$T/machine.sh" run & loop="$!"
+  "$BASH" "$ROOT/$ENGINE" "$T/machine.sh" run & loop="$!"
   # shellcheck disable=SC2064
   trap "'$ROOT/kill-tree.sh' $loop" EXIT
 }
@@ -429,7 +435,7 @@ test_max_jobs() {
   finish 1; dispatch once; eventually started 3
   eq "$(state 1 status) $(state 2 status) $(state 3 status)" "done running running"
 }
-dispatch2() { "$BASH" "$ROOT/dispatch.sh" "$T/machine2.sh" "$@"; }
+dispatch2() { "$BASH" "$ROOT/$ENGINE" "$T/machine2.sh" "$@"; }
 two_instances() { # <slots> <number...>; "dispatch" and "dispatch2" share the slots, and the second one gets these tickets
   local n
   config MAX_JOBS=3 "SLOT_DIR='$T/slots'" "MACHINE_MAX_JOBS=$1"
@@ -662,7 +668,7 @@ test_missing_mode_stops_the_engine() {
   printf '%s\n' usage poteto-mode-2 my-poteto-mode poteto-mode:other > "$STUB/commands"
   for command in run once; do
     # With a time limit, because a loop that starts would never end.
-    ! perl -e 'alarm 10; exec @ARGV' "$BASH" "$ROOT/dispatch.sh" "$T/machine.sh" "$command" 2> "$T/err" ||
+    ! perl -e 'alarm 10; exec @ARGV' "$BASH" "$ROOT/$ENGINE" "$T/machine.sh" "$command" 2> "$T/err" ||
       fail "$command started without the skill"
     has "$T/err" "claude has no skill for MODE /poteto-mode in $T/repo"
   done
@@ -1022,6 +1028,10 @@ test_install_creates_only_the_folders_and_the_queue() {
   ! dispatch status 2> "$T/err" || fail "accepted a config without its prompt"
   has "$T/err" "cannot read PROMPT_FILE"
 }
+test_unknown_command_prints_usage() {
+  dispatch bogus > "$T/out" 2>&1; eq "$?" 1
+  eq "$(cat "$T/out")" "dispatch: usage: dispatch.sh <machine file> install|run|once|status|cleanup|hold|release <ticket>"
+}
 test_build_lock() {
   local lock="$ROOT/build-lock.sh" i
   export BUILD_LOCK="$T/build.lock" T
@@ -1175,7 +1185,7 @@ second_dispatcher() { # starts its own ABC-1 and prints the pid of that job
   sed -e "s|$T/d\"|$T/d2\"|" -e "s|$T/wt|$T/wt2|" "$T/machine.sh" > "$T/machine2.sh"
   cp "$T/config.sh" "$T/first.sh"; config BRANCH_PREFIX=other; publish_config
   mkdir "$T/d2"; cp -R "$T/d/tickets" "$T/d2/tickets"; echo 1 > "$T/d2/queue.txt"
-  "$BASH" "$ROOT/dispatch.sh" "$T/machine2.sh" once
+  dispatch2 once
   mv -f "$T/first.sh" "$T/config.sh"
   sed -n 's/^pid=//p' "$T/d2/state/ABC-1.state"
 }
@@ -4917,6 +4927,36 @@ test_summary_lists_the_slowest_tests() {
   has "$T/summary" "### Slowest tests, bash $BASH_VERSION"
   eq "$(sed -n 's/^| \(test_[a-z0-9_]*\) |.*/\1/p' "$T/summary" | head -n 2 | tr '\n' ' ')" "test_copy_9 test_copy_7 "
   eq "$(grep -c '^| test_' "$T/summary")" 10
+}
+test_kotlin_suite_runs_the_listed_tests_on_kotlin() {
+  export COPY="$T/copy"
+  mkdir -p "$COPY/tests" "$COPY/build/install/dispatch/bin"
+  cp "$ROOT/tests/kotlin-suite.sh" "$COPY/tests/"
+  printf '#!/bin/sh\necho "gradlew $*" >> "$COPY/ran"\n' > "$COPY/gradlew"; chmod +x "$COPY/gradlew"
+  echo 'echo "$@" >> "$COPY/ran"' > "$COPY/build/install/dispatch/bin/dispatch"
+  mv -f "$(suite_with 'test_copy() {
+    local loop ROOT="$COPY"
+    dispatch once; dispatch2 status
+    start_loop; wait "$loop"; trap - EXIT
+  }
+  test_copy_2() { touch "$COPY/not-listed"; }
+  test_copy_3() { fail "on purpose"; }')" "$COPY/tests/run.sh"
+  kotlin_suite() { # <line of the list...>
+    rm -f "${COPY:?}/ran"
+    printf '%s\n' "$@" > "$COPY/tests/kotlin-suite.txt"
+    TMPDIR="$T" "$BASH" "$COPY/tests/kotlin-suite.sh" > "$T/out" 2>&1
+  }
+  kotlin_suite "# a comment" "" test_copy || fail "a valid list failed: $(cat "$T/out")"
+  eq "$(sed 's|/[^ ]*/||' "$COPY/ran" | tr '\n' ',')" "gradlew -q -p copy installDist,machine.sh once,machine2.sh status,machine.sh run,"
+  ! kotlin_suite test_copy_3 test_copy || fail "a failed test passed"
+  has "$T/out" "kotlin-suite: test_copy_3 failed or is not a test"
+  has "$T/out" "ok   test_copy ("
+  ! kotlin_suite test_cop test_copy || fail "a name that is not a test passed"
+  has "$T/out" "kotlin-suite: test_cop failed or is not a test"
+  ! kotlin_suite test_copy test_copy || fail "a duplicate passed"
+  has "$T/out" "kotlin-suite: listed twice: test_copy"
+  ! kotlin_suite "# nothing" || fail "an empty list passed"
+  [ ! -e "$COPY/not-listed" ] || fail "ran a test that is not listed"
 }
 
 echo "bash $BASH_VERSION"

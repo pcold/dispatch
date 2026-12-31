@@ -874,9 +874,10 @@ resumes a session, so it does not try a failed move again then. Without the key,
 ## Tests
 
 ```bash
-shellcheck ./*.sh example/*.sh .dispatch/*.sh tests/run.sh tests/stubs/*
+shellcheck ./*.sh example/*.sh .dispatch/*.sh tests/*.sh tests/stubs/*
 bash tests/run.sh
 ./gradlew check
+bash tests/kotlin-suite.sh
 ```
 
 After a change to `PR_ACTIONS` in `dispatch.sh`, run `./update-docs.sh`. The tests fail if the README differs from it.
@@ -904,8 +905,13 @@ checks below. It needs `origin/main`, JDK 25, and JDK 21 for [its plugins](https
 
 [tests/kotlin-test-map.tsv](tests/kotlin-test-map.tsv) has a line for each ported bash test: its name, a tab, and the
 Kotlin tests that replace it, as `<spec class>#<test name>` with commas between them. `check` fails if one of these did
-not run and pass, or if a bash test in `tests/kotlin-suite.txt`, once that file exists, is not mapped. Both files only
+not run and pass, or if a bash test in [tests/kotlin-suite.txt](tests/kotlin-suite.txt) is not mapped. Both files only
 grow, so a removed or renamed test also fails. Only a change of the check itself, which a review sees, can allow that.
+
+`tests/kotlin-suite.txt` lists the bash tests that pass on the Kotlin version, one name per line. `tests/kotlin-suite.sh`
+builds that version and runs each of them against it. It fails if one fails, is listed twice or does not exist. To run
+one yourself, use `DISPATCH_IMPL=kotlin bash tests/run.sh <name>` after `./gradlew installDist`. The default is
+`DISPATCH_IMPL=bash`, and any other value fails.
 
 ## Tickets of this repository
 
