@@ -1287,11 +1287,37 @@ test_other_questions_are_for_a_person() {
 Which provider of payments should it use?
 The database is broken in production. Who can restore it?
 Should the threshold for a PR stay at 400 lines?
-The API key for the mail service is missing.
-Is the domain name final?
+Should the token be stored in the base config?
+Which fields are required in main?
 END
   dispatch once
   eq "$(for n in 1 2 3 4 5; do state "$n" status; done | sort | uniq -c | tr -s ' ')" " 5 parked"
+}
+test_questions_name_the_configured_base() {
+  git -C "$T/repo" push -q origin main:develop
+  config BASE_BRANCH=develop MAX_JOBS=2
+  queue 1 2
+  dispatch once; eventually started 2
+  asks "awaiting-human: The branch conflicts with develop. Rebase?"
+  eventually started 3
+  has "$STUB/calls/ABC-1/stdin" "Your branch conflicts with origin/develop."
+  finish 2 0 "DISPATCH_RESULT: parked awaiting-human: The deployment fails on main. Who can fix it?"; dispatch once
+  eq "$(state 2 status) $(state 2 why)" "parked "
+}
+test_question_after_a_refused_push_is_for_a_person() {
+  over_ci_cap
+  asks "awaiting-human: The branch has merge conflicts. Rebase or merge?" parked
+  eq "$(state 1 reason)" awaiting-human
+}
+test_base_is_compared_with_the_branch_of_the_ticket() {
+  queue 1
+  dispatch once; eventually started 1
+  works a.txt 1
+  base_moves fix.txt 1
+  # As a session does to see that the gate fails there too.
+  git -C "$T/wt/abc-1" fetch -q origin; git -C "$T/wt/abc-1" checkout -q origin/main
+  asks base-broken
+  has "$STUB/calls/ABC-1/stdin" "Commit your changes on $(state 1 branch), and then"
 }
 test_decision_of_a_person_lets_the_engine_decide_again() {
   parked_with_inputs awaiting-human

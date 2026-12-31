@@ -367,6 +367,9 @@ change to a draft, or if the engine cannot read the checks or save the findings.
 in a later pass, if the session reported the head. While it cannot read the checks, for example because there are more
 than 100, the ticket waits in `in_review`.
 
+Before that, the engine closes [older pull requests](#decisions-by-rule) of the ticket. If GitHub does not answer that, the
+ticket stays `running` without a session, and counts for `MAX_JOBS`, until a later pass succeeds.
+
 A thread of the review with another label must be resolved, as any other thread. If the summary of the review counts
 findings that block, but the engine recognizes none of them, the action is `wait`.
 
@@ -522,7 +525,7 @@ the dispatcher, to send events to a routine. The machine file has priority. The 
 | `ready` | The ticket became `ready_to_merge`. Once for each pull request and head. |
 | `merged` | The pull request is merged. |
 | `stuck` | The ticket became `stuck`. `note` has the reason, which can contain text from the session. |
-| `parked` | The ticket became `parked`. `note` has the [reason](#parked-tickets), and for `review-cap`, or `awaiting-human` after a [repeated `blocked-by:`](#parked-tickets), also the details that the engine has. |
+| `parked` | The ticket became `parked`. `note` has the [reason](#parked-tickets), and for `review-cap`, or `awaiting-human` after a [repeated `blocked-by:`](#parked-tickets) or a [decision by rule](#decisions-by-rule) that did not help, also the details that the engine has. |
 
 The body is JSON with the strings `id`, `event`, `ticket`, `pr`, `sha` and `note`, and the number `time`, the Unix
 time of the event. After a failure, events can arrive in another order, so compare `time`. `note` has at most 300
@@ -580,9 +583,10 @@ its state file is one of these:
 | `blocked-by:ABC-10` | Another ticket must be finished first. The reason names the one that the ticket waits for now. |
 | `blocker-canceled:ABC-10` | A blocker is [canceled](#queue-a-ticket). Only the engine gives this reason, also to a ticket that never started. |
 
-- Of the reasons that a session can give, the engine checks only `review-cap`, with the [caps](#caps), the
-  [progress](#progress-of-the-reviews) of the reviews and the [verdict](#review-findings) `BLOCK` after a round. It tells
-  the session about the reasons, and your prompt says when they apply.
+- Of the reasons that a session can give, the engine checks only two: `review-cap`, with the [caps](#caps), the
+  [progress](#progress-of-the-reviews) of the reviews and the [verdict](#review-findings) `BLOCK` after a round, and
+  `awaiting-human`, with the [decisions by rule](#decisions-by-rule). It tells the session about the reasons, and your
+  prompt says when they apply.
 - `DISPATCH_RESULT: stuck <reason>` also parks the ticket if the text after `stuck` starts with one of these reasons,
   and a space, `,`, `;`, `:` or the end of the line follows, with or without one `.` before it. With any other text, for
   example `size-limit.txt is missing`, the ticket is `stuck`.

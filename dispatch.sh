@@ -240,11 +240,13 @@ done,in_review,ready_to_merge,waiting,stuck,parked,session-starting branch-none,
 # The questions that the engine decides itself. write_prompt shows them, and settle finds them in a result. Each line has a
 # name, a pattern without spaces for a question in lower case that does not use the name, and the answer.
 rulings() {
-  local start='(^|[^a-z])' end='([^a-z]|$)' base='(main|base|base.branch|origin/[^[:space:]]+)'
+  local start='(^|[^a-z])' end='([^a-z]|$)' base
+  base="$(printf '%s' "$BASE_BRANCH" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C sed 's/[^a-z0-9/_-]/\\&/g')"
+  base="(the.)?((origin/)?$base|base|base.branch)"
   cat << END
-older-pr $start(old|older|existing|second|duplicate|stale|superseded).(open.|draft.)?(pull.request|prs?)$end|(pull.request|prs?)[^a-z].*(old|older|other|another|different).branch An open pull request of this ticket comes from another branch. Your branch replaces it. Do your work and push it, but do not open or close a pull request. The engine opens the draft from your branch and closes the old one.
-base-broken $start$base.(itself.)?(is.)?(broken|red|fails|failing)$end|(fail|fails|failed|failing|broken|red).(on|at|in).(the.)?$base$end The local gate also fails at origin/$BASE_BRANCH. The engine merges origin/$BASE_BRANCH into your branch, and you run the gate again.
-merge-conflict merge.conflict|conflicts?.with.(the.)?$base$end Your branch conflicts with origin/$BASE_BRANCH. Run "git fetch origin" and "git merge origin/$BASE_BRANCH" yourself, and resolve the conflicts. Never rebase, and never force-push.
+older-pr $start(old|older|existing|second|duplicate|stale|superseded).(open.|draft.)?(pull.request|prs?)$end|$start(pull.request|prs?)[^a-z].*(old|older|other|another|different).branch An open pull request of this ticket comes from another branch. Your branch replaces it. Do your work and push it, but do not open or close a pull request. The engine opens the draft from your branch and closes the old one.
+base-broken $start$base.(itself.)?(is.)?(broken|red|fails|failing)$end|$start(fail|fails|failed|failing|broken|red).(on|at|in).$base$end The local gate also fails at origin/$BASE_BRANCH. The engine merges origin/$BASE_BRANCH into your branch, and you run the gate again.
+merge-conflict ${start}merge.conflicts?$end|${start}conflicts?.with.$base$end Your branch conflicts with origin/$BASE_BRANCH. Run "git fetch origin" and "git merge origin/$BASE_BRANCH" yourself, and resolve the conflicts. Never rebase, and never force-push.
 END
 }
 
@@ -1540,7 +1542,7 @@ merge_base() { # <ticket>; 0 merged BASE_BRANCH into its branch, 1 the session m
   wt="$(sget "$1" worktree)"
   [ -e "$wt/.git" ] || return 1
   git -C "$wt" fetch -q origin 2>> "$DISPATCH_HOME/dispatch.log" || { log "$1: git fetch failed"; return 2; }
-  if git -C "$wt" merge-base --is-ancestor "origin/$BASE_BRANCH" HEAD; then
+  if git -C "$wt" merge-base --is-ancestor "origin/$BASE_BRANCH" "refs/heads/$(sget "$1" branch)"; then
     # The engine can have been killed after the merge.
     [[ " $(sget "$1" ruled) " != *" base-broken:$(sget "$1" attempt) "* ]] || return 0
     return 3
@@ -1592,7 +1594,7 @@ settle() { # <ticket> <result>; answers a question by the rulings and queues a r
     merge_base "$1"
     case "$?" in
       0) answer="$answer The merge is done." ;;
-      1) answer="$answer The engine could not do the merge. Commit your changes, and then run \"git merge origin/$BASE_BRANCH\" yourself. Never rebase." ;;
+      1) answer="$answer The engine could not do the merge. Commit your changes on $(sget "$1" branch), and then run \"git merge origin/$BASE_BRANCH\" yourself. Never rebase." ;;
       2) return 2 ;;
       3) detail="the gate fails at origin/$BASE_BRANCH, which has no newer commit to merge"; return 1 ;;
     esac
