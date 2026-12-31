@@ -96,10 +96,10 @@ ticket with other unmerged work before its first start. The footprint comes from
 
 - An optional line in the ticket such as `Touches: src/api, docs/setup.md`. It lists paths or areas, separated by commas.
   A directory covers everything below it. Patterns such as `*.md` do not work, and the case of the letters matters.
-  `Touches: none` is the same as no line. Text in parentheses after a path is ignored.
+  `Touches: none` is the same as no line. Text in parentheses after a path is ignored, and a Markdown link counts as its text.
 - The `Blocked by:` line. The ticket stacks on these tickets.
 - The changed files of each open pull request into `BASE_BRANCH`, whoever opened it. The engine reads the first 100 pull
-  requests and the first 100 files of each, and leaves out forks.
+  requests and the first 100 files of each, and leaves out forks and the old path of a renamed file.
 
 Tickets that overlap or stack on each other are one stream. The engine calls a ticket stacked while it builds on an
 unmerged branch. Streams without an overlap run in parallel, up to `MAX_JOBS`. Without a `Touches:` line, only

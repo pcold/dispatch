@@ -452,8 +452,8 @@ open_blockers() { # <ticket>; prints each blocker that is neither merged nor clo
 touches() ( # <ticket>; prints each path or area of its "Touches:" lines
   export LC_ALL=C
   { cat "$TICKETS/$1.md" 2>/dev/null; echo; } | tr -d '`*\r' |
-    sed -nE 's/^([-+>#[:space:]]|[0-9]+[.)])*[Tt]ouches[[:space:]]*:[[:space:]]*//p' |
-    sed -E 's/[[:space:]]+\([^()]*\)//g' | tr ',' '\n' |
+    sed -nE 's/^([-+>#_[:space:]]|[0-9]+[.)])*[Tt]ouches(__)?[[:space:]]*:(__)?[[:space:]]*//p' |
+    sed -E -e 's/\[([^][]*)\]\([^()]*\)/\1/g' -e ':a' -e 's/[[:space:]]+\([^()]*\)//' -e 'ta' | tr ',' '\n' |
     sed -E -e 's/^[[:space:]]+//' -e 's/^\.\///' -e 's/[[:space:].;\/]+$//' | grep -vxE '(-|[Nn]one|[Nn]othing)?'
 )
 overlap() { # <paths> <paths>; prints the first path that is in both lists, or that is below a path of the other list

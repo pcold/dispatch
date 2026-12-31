@@ -1882,7 +1882,7 @@ test_touches_line_is_compared_with_open_pull_requests() {
   push_pr 7 x/api "Change the API" src/api/a.txt one
   head="$(author rev-parse HEAD)"
   # The changed file is below a path of the first three. The others only look like it.
-  for line in 'Touches: docs, `./src/api/`.' "2) touches: src (all, also the tests)" "- **Touches:** src/api/a.txt" \
+  for line in 'Touches: docs, `./src/api/`.' "2) __touches:__ src (all, (also) the tests)" "- **Touches:** [src/api/a.txt](<http://a.txt>)" \
     "Touches: src/ap, SRC/api, a.txt" "It touches: src"; do
     n=$((n + 1)); ticket "$n" "$line"
     dispatch once; eventually started "$n"
