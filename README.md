@@ -457,12 +457,12 @@ session to put every fix, including those for failed checks, into one push, and 
 push. If answers are enough, the session pushes nothing and reports the same head, and the next pass checks that head
 again.
 
-- Each head gets one round, and another one for each new [comment of a person](#comments-of-a-person). If findings are
-  still open after it, the pull request stays as it is and `status` shows them.
-  If the [verdict](#review-findings) at that head is `BLOCK`, the engine parks the ticket instead, and `dispatch.log`
-  has the findings.
+- Each head gets one round for its findings, and another one for each new [comment of a person](#comments-of-a-person). A
+  round that has only comments leaves the head its round for findings. If findings are still open after that one, the
+  pull request stays as it is and `status` shows them. If the [verdict](#review-findings) at that head is
+  `BLOCK`, the engine parks the ticket instead, and `dispatch.log` has the findings.
 - A ticket gets rounds as long as its reviews make [progress](#progress-of-the-reviews). `round` in the state file has
-  the number of rounds and the head of the last one.
+  the number of rounds and the head of the last one that had findings.
 - A round waits for a slot, a hold and blockers as any other resume, and has its full number of resumes.
 
 ### Comments of a person

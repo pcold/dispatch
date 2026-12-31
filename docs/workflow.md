@@ -52,7 +52,7 @@ A merge of its pull request ends each of these.
 | `parked` | `review-cap: <a push was refused because >the DEFECT count did not drop, from <number> to <number><: findings>` | Nothing. | Always. The last fixes did not lower the number of DEFECTs. Comment how to settle the findings, or split the ticket. |
 | `parked` | `review-cap: <a push was refused because >all <REVIEW_CAP> reviews are used (REVIEW_CAP)<, and the last one found a DEFECT>` | Nothing. | Always. Look at the findings that are left. Then comment to allow more reviews, or raise `REVIEW_CAP` first. |
 | `parked` | `review-cap: the review verdict is BLOCK after a fix round at this head: <detail>` | Nothing. | Always. The round did not settle the findings, and the same head gets no other round. Comment how to settle them, with a push or a new review. |
-| `parked` | `review-cap: no fix round is left because <detail>` | Nothing. | Always. `<detail>` lists the findings that are left and says why, such as `CI_CAP` or one of the three reasons above. Do what the row of that reason says. If the engine could not read its reviews, comment to start a new record. |
+| `parked` | `review-cap: no fix round is left because <detail>` | Nothing. | Always. `<detail>` lists the findings or the places of the comments that are left and says why, such as `CI_CAP` or one of the three reasons above. Do what the row of that reason says. If the engine could not read its reviews, comment to start a new record. |
 | `parked` | `review-cap: PR #<pr> has merge conflicts, and no round is left because <detail>` | Nothing. | Always. Comment to allow another round, or merge the base branch into the branch yourself. |
 | `parked` | `size-limit` | Nothing. | Always. Split the ticket, or comment that the size is fine. |
 | `parked` | `nit-hold` | Nothing. | Always. Comment which NITs to fix and which can stay. |
@@ -114,7 +114,7 @@ flowchart TD
   running -->|DISPATCH_RESULT: ready| done
   running -->|DISPATCH_RESULT: ready, but the review verdict at the head is BLOCK or a person has commented| fix_round
   running -->|the same, and there is a merge conflict| conflict_round
-  running -->|the same at a head that has had its rounds| parked
+  running -->|the review verdict is BLOCK at a head that has had its rounds| parked
   running -->|no result, or the watchdog stopped it, and resumes are left| waiting
   running -->|DISPATCH_RESULT: stuck, or MAX_RESUMES used| stuck
   running -->|DISPATCH_RESULT: parked, or stuck with the name of a rule| parked

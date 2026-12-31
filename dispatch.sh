@@ -880,10 +880,12 @@ merge_task() { # the first item of a conflict round
 END
 }
 start_round() { # <ticket> <round|conflict> <sha> <pr info> <reason>; queues one session for a conflict and all that is open
-  local n name="fix round"
+  local n last at="$3" name="fix round"
   [ "$2" = round ] || name="conflict round"
-  read -r n _ <<< "$(sget "$1" "$2")"
+  read -r n last <<< "$(sget "$1" "$2")"
   n="$((${n:-0} + 1))"
+  # A round for comments only leaves the head its round for findings, which can still arrive.
+  if [ "$2" = round ] && printf '%s' "$4" | jq -e '.findings == []' > /dev/null; then at="${last:--}"; fi
   { [ "$2" = round ] || merge_task; printf '%s' "$4" | jq -r '.round[]'; } > "$STATE/$1.round" ||
     { log "$1: could not save the findings; will retry"; return 1; }
   sset "$1" resumes 0
@@ -892,7 +894,7 @@ start_round() { # <ticket> <round|conflict> <sha> <pr info> <reason>; queues one
   # Not before the status, because a crash in between must not lose a comment.
   sset "$1" heard "$3 $(printf '%s' "$4" | jq -r '[.asked[].url] | join(" ")')"
   # Last, because a head has only one round of each kind, and a crash before this line must not use it up.
-  sset "$1" "$2" "$n $3"
+  sset "$1" "$2" "$n $at"
 }
 reviews() { # <ticket> <command of reviews.sh>
   DISPATCH_REVIEW_CAP="$REVIEW_CAP" "$ENGINE/reviews.sh" "$STATE/$1.reviews" "${@:2}" 2>> "$DISPATCH_HOME/dispatch.log"

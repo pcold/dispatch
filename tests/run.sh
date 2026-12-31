@@ -3662,7 +3662,30 @@ test_new_comment_after_a_round_starts_another_at_the_same_head() {
   # As for a finding, an open one gets a round at the next head.
   sed "s/^result=.*/result=ready 7 $head/" "$T/d/state/ABC-1.state" > "$T/state"; cp "$T/state" "$T/d/state/ABC-1.state"
   checked "$PEOPLE | .headRefOid = \"$head\" | .oid = \"$head\" | .comments = [told(8)]" running "" ""
-  eq "$(state 1 round)" "5 $head"
+  has "$T/d/dispatch.log" "ABC-1: fix round 5: unanswered comments of a person: pull request"
+}
+test_round_for_comments_only_leaves_the_head_its_round_for_findings() {
+  local answered="$PEOPLE | .comments = [told(8), comment(9; engine(\"Done, see https://github.com/o/r/pull/7#issuecomment-8.\"))]"
+  reported
+  checked "$PEOPLE | .checks = [] | .comments = [told(8)]" running "" ""; eventually started 2
+  finish 1; dispatch once
+  checked "$answered | .threads = [found(\"DEFECT\")]" running "" ""; eventually started 3
+  has "$T/d/dispatch.log" "ABC-1: fix round 2: unaddressed review findings: DEFECT at a.sh:5"
+  finish 1; dispatch once
+  # A new comment does not give the finding another round after its own.
+  checked "$answered | .threads = [found(\"DEFECT\"), asked(1)]" running "" ""; eventually started 4
+  finish 1; dispatch once
+  checked "$answered | .threads = [found(\"DEFECT\")]" in_review "$LEFT DEFECT at a.sh:5" ""
+  started 4 || fail "started another round for the same finding"
+}
+test_verdict_after_a_round_for_comments_only_starts_a_round() {
+  local answered="$PEOPLE | $DISPUTED | .comments += [told(8), comment(9; engine(\"Done, see https://github.com/o/r/pull/7#issuecomment-8.\"))]"
+  reported
+  checked "$PEOPLE | .comments = [told(8)]" running "" ""; eventually started 2
+  finish 1; dispatch once
+  checked "$answered" running "" ""; eventually started 3
+  finish 1; dispatch once
+  parked_because "the review verdict is BLOCK after a fix round at this head"
 }
 test_new_comment_of_a_person_starts_the_caps_again() {
   local head="${SHA%7}8" ask="$PEOPLE | .comments = [told(8)]" cap="all 5 reviews are used (REVIEW_CAP), and the last one found a DEFECT"
