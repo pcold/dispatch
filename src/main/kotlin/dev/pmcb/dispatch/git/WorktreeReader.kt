@@ -33,15 +33,16 @@ internal class WorktreeReader(private val runner: ProcessRunner, private val set
         val folder = settings[Setting.WORKTREE_ROOT].resolve(keyOf(ticket.id))
         val registration = worktrees[folder.canonical()]
         val branch = branchOf(ticket, registration, local.keys, origin.keys)
-        val isOwn = registration != null && branch in local && folder.resolve(".git").isRegularFile()
+        val isOwn = registration != null && branch in local && isWorktreeOfRepository(folder)
         val worktree =
             when {
-                !folder.exists(NOFOLLOW_LINKS) -> Worktree.Missing
+                !folder.exists(NOFOLLOW_LINKS) -> Worktree.Missing(registration?.head?.takeUnless(::isOnAnyRef))
                 isOwn -> inspect(folder, registration)
                 else -> Worktree.Foreign
             }
         val localHead = local[branch]
-        val unpushed = localHead?.let { countUnpushed(it, (worktree as? Worktree.Created)?.head ?: it) } ?: 0
+        val worktreeHead = registration?.head ?: localHead
+        val unpushed = worktreeHead?.let { countUnpushed(localHead ?: it, it) } ?: 0
         return TicketCheckout(folder, worktree, branch, localHead, origin[branch], unpushed)
     }
 
@@ -50,6 +51,11 @@ internal class WorktreeReader(private val runner: ProcessRunner, private val set
         val preferred = listOfNotNull(worktree?.branch, ticket.text?.let { branchName(prefix, ticket.id, it) })
         val find = { names: Set<String> -> (preferred.filter(names::contains) + names).find { it.startsWith(start) } }
         return find(local) ?: find(origin)
+    }
+
+    private fun isWorktreeOfRepository(folder: Path): Boolean {
+        fun repositoryOf(git: Git) = git.attempt("rev-parse", "--path-format=absolute", "--git-common-dir").output
+        return folder.resolve(".git").isRegularFile() && repositoryOf(Git(runner, folder)) == repositoryOf(repository)
     }
 
     private fun inspect(folder: Path, registration: Registration): Worktree {
@@ -62,6 +68,9 @@ internal class WorktreeReader(private val runner: ProcessRunner, private val set
 
     private fun countUnpushed(branchHead: String, worktreeHead: String): Int =
         repository.read("rev-list", "--count", branchHead, worktreeHead, "--not", "--remotes").trim().toInt()
+
+    private fun isOnAnyRef(head: String): Boolean =
+        repository.read("rev-list", "--count", head, "--not", "--branches", "--remotes", "--tags").trim() == "0"
 
     private fun registeredWorktrees(): Map<Path, Registration> =
         repository.read("worktree", "list", "--porcelain", "-z").split("\u0000\u0000").drop(1)

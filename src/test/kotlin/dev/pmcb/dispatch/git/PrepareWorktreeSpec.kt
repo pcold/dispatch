@@ -73,6 +73,24 @@ class PrepareWorktreeSpec : FunSpec({
         }
     }
 
+    listOf(true, false).forEach { hasBranch ->
+        test("a commit that only a deleted worktree has makes the ticket stuck, branch of the ticket: $hasBranch") {
+            gitSandbox {
+                prepare()
+                inWorktree("checkout", "-q", "--detach")
+                val head = commit("a", "1")
+                if (!hasBranch) repository.git("branch", "-D", BRANCH)
+                folder.deleteRecursively()
+
+                prepare() shouldBe Stuck(StuckReason.NO_WORKTREE, "only the deleted worktree has commit $head")
+
+                repository.git("worktree", "list", "--porcelain") shouldContain head
+                repository.git("branch", "saved", head)
+                prepare() shouldBe Ready(BRANCH, folder)
+            }
+        }
+    }
+
     test("a local branch without a worktree is continued") {
         gitSandbox {
             prepare()

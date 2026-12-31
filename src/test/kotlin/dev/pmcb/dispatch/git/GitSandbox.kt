@@ -3,6 +3,9 @@ package dev.pmcb.dispatch.git
 import dev.pmcb.dispatch.Setting
 import dev.pmcb.dispatch.Settings
 import dev.pmcb.dispatch.TestRepository
+import dev.pmcb.dispatch.process.Command
+import dev.pmcb.dispatch.process.Outcome
+import dev.pmcb.dispatch.process.ProcessRunner
 import java.nio.file.Path
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.createParentDirectories
@@ -19,6 +22,14 @@ internal class GitSandbox : AutoCloseable {
     val root: Path = createTempDirectory("dispatch-test").toRealPath()
     val origin = TestRepository(root.resolve("origin"))
     val repository = TestRepository(root.resolve("repo"))
+    var beforeCommand: (List<String>) -> Unit = {}
+    private val runner =
+        object : ProcessRunner {
+            override fun run(command: Command): Outcome {
+                beforeCommand(command.words)
+                return repository.runner.run(command)
+            }
+        }
     private val texts = mutableMapOf<Setting<*>, String>()
     val folder: Path get() = Path.of(texts.getValue(Setting.WORKTREE_ROOT)).resolve("abc-1")
 
@@ -36,7 +47,7 @@ internal class GitSandbox : AutoCloseable {
         texts[setting] = text
     }
 
-    private fun reader() = WorktreeReader(repository.runner, Settings(texts))
+    private fun reader() = WorktreeReader(runner, Settings(texts))
 
     fun readAll(vararg tickets: Ticket): Observation = reader().read(tickets.toList())
 
@@ -44,10 +55,10 @@ internal class GitSandbox : AutoCloseable {
         (readAll(ticket) as Observation.Seen).checkouts.getValue(ticket.id)
 
     fun prepare(ticket: Ticket = this.ticket): PrepareResult =
-        WorktreeOperations(repository.runner, Settings(texts)).prepare(ticket)
+        WorktreeOperations(runner, Settings(texts)).prepare(ticket)
 
     fun merge(ticket: Ticket = this.ticket): MergeResult =
-        WorktreeOperations(repository.runner, Settings(texts)).mergeBase(ticket)
+        WorktreeOperations(runner, Settings(texts)).mergeBase(ticket)
 
     fun inWorktree(vararg arguments: String): String = repository.gitIn(folder, *arguments)
 

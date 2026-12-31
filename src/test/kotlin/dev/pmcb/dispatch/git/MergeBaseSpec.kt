@@ -133,6 +133,57 @@ class MergeBaseSpec : FunSpec({
         }
     }
 
+    test("a merge has the base branch that it read even if a fetch moves it meanwhile") {
+        gitSandbox {
+            prepare()
+            val work = commit("a", "1")
+            val main = commitToMain("shared", "new\n")
+            beforeCommand = { words ->
+                if ("commit-tree" in words) {
+                    commitToMain("late", "late")
+                    repository.git("fetch", "-q", "origin")
+                }
+            }
+
+            merge() shouldBe Ready(BRANCH, folder)
+
+            inWorktree("rev-parse", "HEAD^1", "HEAD^2") shouldBe "$work\n$main"
+            beforeCommand = {}
+            merge() shouldBe Ready(BRANCH, folder)
+            folder.resolve("late").readText() shouldBe "late"
+        }
+    }
+
+    listOf(true, false).forEach { hasWork ->
+        test("a merge waits if the branch gets a commit meanwhile, own commits: $hasWork") {
+            gitSandbox {
+                prepare()
+                if (hasWork) commit("a", "1")
+                commitToMain("shared", "new\n")
+                var late = ""
+                beforeCommand = { words -> if ("--ff-only" in words) late = commit("late", "late") }
+
+                merge().shouldBeInstanceOf<TicketWaits>()
+
+                inWorktree("rev-parse", "HEAD") shouldBe late
+            }
+        }
+    }
+
+    test("a merge waits if the branch gets a commit while the merge commit is made") {
+        gitSandbox {
+            prepare()
+            commit("a", "1")
+            commitToMain("shared", "new\n")
+            var late = ""
+            beforeCommand = { words -> if ("commit-tree" in words) late = commit("late", "late") }
+
+            merge().shouldBeInstanceOf<TicketWaits>()
+
+            inWorktree("rev-parse", "HEAD") shouldBe late
+        }
+    }
+
     listOf(listOf("--detach"), listOf("-b", "other")).forEach { options ->
         test("a merge waits if the worktree is not on the branch of the ticket: $options") {
             gitSandbox {

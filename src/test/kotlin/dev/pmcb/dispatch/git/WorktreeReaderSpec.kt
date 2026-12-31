@@ -18,7 +18,7 @@ class WorktreeReaderSpec : FunSpec({
 
     test("a ticket that was never started has no branch and no worktree") {
         gitSandbox {
-            read() shouldBe TicketCheckout(folder, Worktree.Missing, null, null, null, 0)
+            read() shouldBe TicketCheckout(folder, Worktree.Missing(null), null, null, null, 0)
         }
     }
 
@@ -91,7 +91,7 @@ class WorktreeReaderSpec : FunSpec({
             forgetWorktree()
 
             read(Ticket("ABC-1", "New title")) shouldBe
-                TicketCheckout(folder, Worktree.Missing, BRANCH, null, head, 0)
+                TicketCheckout(folder, Worktree.Missing(null), BRANCH, null, head, 0)
         }
     }
 
@@ -101,7 +101,7 @@ class WorktreeReaderSpec : FunSpec({
             val head = commit("a", "1")
             folder.deleteRecursively()
 
-            read() shouldBe TicketCheckout(folder, Worktree.Missing, BRANCH, head, null, 1)
+            read() shouldBe TicketCheckout(folder, Worktree.Missing(null), BRANCH, head, null, 1)
         }
     }
 
@@ -115,6 +115,20 @@ class WorktreeReaderSpec : FunSpec({
 
             checkout.worktree shouldBe Worktree.Created(null, head, emptyList())
             listOf(checkout.branch, checkout.unpushed) shouldBe listOf(BRANCH, 1)
+        }
+    }
+
+    test("a commit that only a deleted worktree has is lost and unpushed") {
+        gitSandbox {
+            prepare()
+            inWorktree("checkout", "-q", "--detach")
+            val head = commit("a", "1")
+            folder.deleteRecursively()
+
+            val checkout = read()
+
+            checkout.worktree shouldBe Worktree.Missing(head)
+            checkout.unpushed shouldBe 1
         }
     }
 
@@ -147,6 +161,12 @@ class WorktreeReaderSpec : FunSpec({
             prepare()
             folder.deleteRecursively()
             repository.git("clone", "-q", "${origin.folder}", "$folder")
+        },
+        "a worktree of another clone after a deleted one" to {
+            prepare()
+            folder.deleteRecursively()
+            repository.git("clone", "-q", "${origin.folder}", "$root/clone")
+            repository.gitIn(root.resolve("clone"), "worktree", "add", "-q", "-b", BRANCH, "$folder")
         },
         "a worktree of a person" to { repository.git("worktree", "add", "-q", "-b", "mine", "$folder") },
     ).forEach { (name, create) ->
@@ -196,7 +216,7 @@ class WorktreeReaderSpec : FunSpec({
 
             read().worktree.shouldBeInstanceOf<Worktree.Created>().branch shouldBe BRANCH
             folder.deleteRecursively()
-            read().worktree shouldBe Worktree.Missing
+            read().worktree shouldBe Worktree.Missing(null)
         }
     }
 

@@ -949,8 +949,8 @@ It reads some configs differently than `dispatch.sh`:
 
 It can also read, create and update the worktrees of tickets, but no command uses this yet. This needs `git` 2.38 or
 later. It keeps no record of a worktree. A worktree of the repository in the folder of the ticket belongs to the engine
-if the ticket has a local branch, and any other folder there makes the ticket stuck. A merge of the base branch stops
-before it overwrites a file that git ignores.
+if the ticket has a local branch, and any other folder there makes the ticket stuck. So does a deleted worktree with
+commits that no branch or tag has. A merge of the base branch stops before it overwrites a file that git ignores.
 
 `./gradlew installDist` writes `build/install/dispatch/bin/dispatch`, which runs Java in a UTF-8 locale.
 `./gradlew check` runs the tests, lint and the checks below. It needs `origin/main`, JDK 25, and JDK 21 for

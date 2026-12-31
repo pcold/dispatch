@@ -22,7 +22,9 @@ internal class WorktreeOperations(private val runner: ProcessRunner, private val
             Worktree.Foreign -> Stuck(StuckReason.OTHER_DIRECTORY, "${checkout.folder}")
             is Worktree.Damaged -> Stuck(StuckReason.NO_WORKTREE, worktree.message)
             is Worktree.Created -> trackOwnBranch(Ready(branch, checkout.folder))
-            Worktree.Missing -> create(checkout, Ready(branch, checkout.folder))
+            is Worktree.Missing ->
+                worktree.lostHead?.let { Stuck(StuckReason.NO_WORKTREE, "only the deleted worktree has commit $it") }
+                    ?: create(checkout, Ready(branch, checkout.folder))
         }
     }
 
@@ -66,15 +68,16 @@ internal class WorktreeOperations(private val runner: ProcessRunner, private val
 
     private fun mergeInto(ready: Ready): MergeResult {
         val git = Git(runner, ready.folder)
-        val theirs = "refs/remotes/$base"
-        val counts = git.read("rev-list", "--left-right", "--count", "HEAD...$theirs").trim()
+        val ours = git.read("rev-parse", "--verify", "HEAD").trim()
+        val theirs = git.read("rev-parse", "--verify", "refs/remotes/$base").trim()
+        val counts = git.read("rev-list", "--left-right", "--count", "$ours...$theirs").trim()
         if (counts.endsWith("\t0")) return ready
         if (counts.startsWith("0\t")) return moveTo(theirs, ready)
-        val merged = git.attempt("merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", "HEAD", theirs)
+        val merged = git.attempt("merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", ours, theirs)
         if (merged.exitCode == 1) return Conflict(merged.output.split('\u0000').filter { it.isNotEmpty() }.drop(1))
         val tree = merged.orThrow("merge-tree").output.trim('\u0000')
         val message = "Merge remote-tracking branch '$base' into ${ready.branch}"
-        val commit = git.read("commit-tree", tree, "-p", "HEAD", "-p", theirs, "-m", message).trim()
+        val commit = git.read("commit-tree", tree, "-p", ours, "-p", theirs, "-m", message).trim()
         return moveTo(commit, ready)
     }
 
