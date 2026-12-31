@@ -1,5 +1,6 @@
 plugins {
     alias(conventions.plugins.kotlin.jvm)
+    alias(conventions.plugins.kotlin.serialization) apply false
     alias(conventions.plugins.detekt)
     alias(conventions.plugins.ktlint)
     application
@@ -13,6 +14,10 @@ plugins {
 group = "dev.pmcb"
 
 application { mainClass = "dev.pmcb.dispatch.MainKt" }
+
+kotlinJvm { serialization() }
+
+dependencies { implementation(conventions.kotlinx.serialization.json) }
 
 kotlinLint { detektConfig.from("detekt.yml") }
 

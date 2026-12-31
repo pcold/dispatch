@@ -1,0 +1,208 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "state": "MERGED",
+        "isDraft": false,
+        "headRefName": "dispatch/abc-1-x",
+        "headRefOid": "0123456789abcdef0123456789abcdef01234567",
+        "isCrossRepository": false,
+        "mergeStateStatus": "UNKNOWN",
+        "mergeable": "UNKNOWN",
+        "body": "Closes ABC-1",
+        "bodyHTML": "<p dir=\"auto\">Closes ABC-1</p>",
+        "labels": {
+          "totalCount": 1,
+          "nodes": [
+            {
+              "name": "re-review"
+            }
+          ]
+        },
+        "timelineItems": {
+          "nodes": [
+            {
+              "__typename": "ReadyForReviewEvent",
+              "createdAt": "2026-01-02T00:30:00Z",
+              "actor": {
+                "login": "github-actions",
+                "__typename": "Bot"
+              }
+            }
+          ]
+        },
+        "reviewThreads": {
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": "Y3Vyc29y"
+          },
+          "nodes": [
+            {
+              "id": "PRRT_1",
+              "isResolved": true,
+              "path": "README.md",
+              "line": 12,
+              "originalLine": 12,
+              "first": {
+                "nodes": [
+                  {
+                    "author": {
+                      "login": "github-actions",
+                      "__typename": "Bot"
+                    },
+                    "authorAssociation": "NONE",
+                    "viewerDidAuthor": false,
+                    "createdAt": "2026-01-02T00:00:00Z",
+                    "url": "https://github.com/example-owner/example-repo/pull/7#discussion_r1",
+                    "minimizedReason": null,
+                    "body": "**NIT** [docs] This is unclear."
+                  }
+                ]
+              },
+              "last": {
+                "nodes": [
+                  {
+                    "state": "SUBMITTED",
+                    "author": {
+                      "login": "github-actions",
+                      "__typename": "Bot"
+                    },
+                    "authorAssociation": "NONE",
+                    "viewerDidAuthor": false,
+                    "createdAt": "2026-01-02T00:00:00Z",
+                    "url": "https://github.com/example-owner/example-repo/pull/7#discussion_r1",
+                    "minimizedReason": null,
+                    "body": "**NIT** [docs] This is unclear."
+                  },
+                  {
+                    "state": "SUBMITTED",
+                    "author": {
+                      "login": "owner",
+                      "__typename": "User"
+                    },
+                    "authorAssociation": "OWNER",
+                    "viewerDidAuthor": true,
+                    "createdAt": "2026-01-02T00:10:00Z",
+                    "url": "https://github.com/example-owner/example-repo/pull/7#discussion_r2",
+                    "minimizedReason": null,
+                    "body": "🤖 dispatch: No change: the section above explains it."
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "comments": {
+          "totalCount": 1,
+          "nodes": [
+            {
+              "author": {
+                "login": "github-actions",
+                "__typename": "Bot"
+              },
+              "authorAssociation": "NONE",
+              "viewerDidAuthor": false,
+              "createdAt": "2026-01-02T00:20:00Z",
+              "url": "https://github.com/example-owner/example-repo/pull/7#issuecomment-1",
+              "minimizedReason": null,
+              "body": "<!-- claude-review -->\n<!-- claude-review-head: 0123456789abcdef0123456789abcdef01234567 -->\n<!-- claude-review-history: 2 0 aaaaaaa1111111111111111111111111111111aa progress -->\n**Verdict: CLEAN** at `0123456`"
+            }
+          ]
+        },
+        "reviews": {
+          "totalCount": 1,
+          "nodes": [
+            {
+              "state": "COMMENTED",
+              "author": {
+                "login": "owner",
+                "__typename": "User"
+              },
+              "authorAssociation": "OWNER",
+              "viewerDidAuthor": true,
+              "createdAt": "2026-01-02T00:10:00Z",
+              "url": "https://github.com/example-owner/example-repo/pull/7#pullrequestreview-1",
+              "minimizedReason": null,
+              "body": ""
+            }
+          ]
+        },
+        "fixes": {
+          "nodes": [
+            {
+              "commit": {
+                "oid": "0123456789abcdef0123456789abcdef01234567",
+                "committedDate": "2026-01-02T00:05:00Z",
+                "parents": {
+                  "totalCount": 1
+                }
+              }
+            }
+          ]
+        },
+        "commits": {
+          "nodes": [
+            {
+              "commit": {
+                "oid": "0123456789abcdef0123456789abcdef01234567",
+                "statusCheckRollup": {
+                  "contexts": {
+                    "totalCount": 4,
+                    "nodes": [
+                      {
+                        "name": "test",
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-01-02T00:06:00Z",
+                        "checkSuite": {
+                          "app": {
+                            "slug": "github-actions"
+                          },
+                          "workflowRun": {
+                            "event": "pull_request",
+                            "workflow": {
+                              "name": "CI"
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "name": "review / Decide",
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-01-02T00:06:00Z",
+                        "checkSuite": {
+                          "app": {
+                            "slug": "github-actions"
+                          },
+                          "workflowRun": {
+                            "event": "pull_request",
+                            "workflow": {
+                              "name": "Claude review"
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "context": "review/verdict",
+                        "state": "SUCCESS",
+                        "createdAt": "2026-01-02T00:20:00Z",
+                        "description": "CLEAN"
+                      },
+                      {
+                        "context": "dispatch/state",
+                        "state": "PENDING",
+                        "createdAt": "2026-01-02T00:20:00Z",
+                        "description": "in review"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

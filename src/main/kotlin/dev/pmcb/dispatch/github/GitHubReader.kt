@@ -1,0 +1,99 @@
+package dev.pmcb.dispatch.github
+
+import dev.pmcb.dispatch.Setting
+import dev.pmcb.dispatch.Settings
+import dev.pmcb.dispatch.process.Command
+import dev.pmcb.dispatch.process.Outcome
+import dev.pmcb.dispatch.process.ProcessRunner
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.DecodeSequenceMode
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeToSequence
+
+private const val LISTED_FIELDS = "number,title,state,headRefName,headRefOid,isDraft,isCrossRepository"
+
+private val gitHubJson =
+    Json {
+        ignoreUnknownKeys = true
+        coerceInputValues = true
+    }
+
+@Serializable
+internal data class ListedPullRequest(
+    val number: Int,
+    val title: String,
+    val state: PullRequestState,
+    @SerialName("headRefName") val branch: String,
+    @SerialName("headRefOid") val head: String,
+    val isDraft: Boolean,
+    @SerialName("isCrossRepository") val isFork: Boolean,
+) {
+    fun isOf(ticket: String): Boolean = title.startsWith("$ticket:") || branch.contains("/$ticket-", ignoreCase = true)
+}
+
+internal class GitHubReader(private val runner: ProcessRunner, private val settings: Settings) {
+    private val answered = mutableMapOf<List<String>, Outcome>()
+
+    fun pullRequest(number: Int): Answer<PullRequest> {
+        val repository = settings[Setting.GH_REPO]
+        val variables =
+            listOf(
+                "-f", "owner=${repository.substringBefore('/')}",
+                "-f", "repo=${repository.substringAfter('/')}",
+                "-F", "pr=$number",
+                "-f", "query=$PULL_REQUEST_QUERY",
+            )
+        return ask(listOf("api", "graphql", "--paginate") + variables, ::pullRequestOf)
+    }
+
+    fun openPullRequests(): Answer<List<ListedPullRequest>> =
+        list("--state", "open", "--limit", "1000") { it }
+
+    fun newestOf(branch: String): Answer<ListedPullRequest?> =
+        list("--head", branch, "--state", "all") { listed -> listed.minByOrNull { it.state } }
+
+    fun isMerged(ticket: String): Answer<Boolean> {
+        val recent = isMerged(ticket, "sort:updated-desc", limit = 200)
+        if (recent == Answer.Known(true)) return recent
+        val branch = "${settings[Setting.BRANCH_PREFIX]}/${ticket.lowercase()}-"
+        val older = isMerged(ticket, "(\"$ticket\" OR head:$branch)", limit = 100)
+        return if (older == Answer.Known(false)) recent else older
+    }
+
+    private fun isMerged(ticket: String, search: String, limit: Int): Answer<Boolean> {
+        val base = settings[Setting.BASE_BRANCH]
+        return list("--state", "merged", "--base", base, "--limit", "$limit", "--search", search) { listed ->
+            listed.any { it.isOf(ticket) }
+        }
+    }
+
+    private fun <T> list(vararg filters: String, read: (List<ListedPullRequest>) -> T): Answer<T> {
+        val words = listOf("pr", "list", "-R", settings[Setting.GH_REPO], *filters, "--json", LISTED_FIELDS)
+        return ask(words) { output ->
+            read(gitHubJson.decodeFromString<List<ListedPullRequest>>(output).filterNot { it.isFork })
+        }
+    }
+
+    @Suppress("CaughtExceptionLogging") // -- the caller logs the reason
+    private fun <T> ask(words: List<String>, read: (String) -> T): Answer<T> {
+        val outcome = answered[words] ?: runner.run(Command(listOf("gh") + words))
+        if (!outcome.succeeded) return Answer.Missing(outcome.errors.trim().ifEmpty { "gh gave no reason" })
+        answered[words] = outcome
+        return try {
+            Answer.Known(read(outcome.output))
+        } catch (unreadable: IllegalArgumentException) {
+            Answer.Missing("gh printed an unreadable answer: ${unreadable.message?.substringBefore('\n')}")
+        }
+    }
+}
+
+@OptIn(ExperimentalSerializationApi::class)
+private fun pullRequestOf(output: String): PullRequest {
+    val pages =
+        gitHubJson.decodeToSequence<Page>(output.byteInputStream(), DecodeSequenceMode.WHITESPACE_SEPARATED)
+            .map { it.data.repository.pullRequest }.toList()
+    val first = requireNotNull(pages.firstOrNull()) { "no page" }
+    return first.copy(threads = Connection(pages.flatMap { it.threads.nodes }))
+}
