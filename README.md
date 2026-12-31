@@ -203,6 +203,7 @@ checks it. The check passes if all of this is true:
 - Each check in `REVIEW_CHECKS` succeeded at the head. Leave it unset if the repository has no AI review.
 - No [finding of the AI review](#review-findings) that blocks is open, and no other review thread is unresolved.
 - If a [local review](#local-review) of the ticket has started, one has found no DEFECT in this head.
+- The description has a complete [edge-case table](#edge-cases).
 - `FINDINGS_GATE`, if it is set, exits with 0.
 - GitHub reports that there is no merge conflict.
 
@@ -273,6 +274,8 @@ pull request and each failed one, with the reason and the SHA. A failed change i
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `threads` | any | `draft` | `unresolved review threads: <detail>` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `unread-comments` | any | `wait` | `more than 100 comments, which the engine cannot read` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `lost-findings` | any | `wait` | `the AI review counts findings, but the engine finds none in its comments` |
+| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `edge-cases` | any | `draft` | `the edge-case table is not complete: <detail>` |
+| `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `edge-cases-unknown` | any | `wait` | `could not read the diff of PR #<pr>; see dispatch.log` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `findings` | any | `draft` | `the findings gate reports open findings` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `findings-unknown` | any | `wait` | `the findings gate gave no answer` |
 | `done`, `in_review`, `ready_to_merge` | `draft`, `ready` | `unknown` | any | `wait` | `could not read the checks of PR #<pr>` |
@@ -324,6 +327,41 @@ it. Name a check that succeeds only if the review is clean at the head, and that
 conflict. Exit code 0 means that all findings are addressed, 1 that some are open, which starts no fix round. Any other
 code, or no end within 60 seconds, means that it could not tell, and the next pass asks again. As in a session, the
 variables for API billing are removed. `logs/ABC-12.findings` has its last output.
+
+### Edge cases
+
+The engine tells each session to list the edge cases of every input that the change parses or matches, and to write a test
+for each one, before it writes the implementation. The table goes into the description of the pull request:
+
+```markdown
+## Edge cases
+
+| Input | Case | Expected behavior | Test |
+| --- | --- | --- | --- |
+| `LIMIT` in the config | empty | the default applies | `test_empty_limit` |
+```
+
+The ready check refuses the pull request in these cases:
+
+- The description has no heading `## Edge cases`. Its case does not matter. The engine reads the description as GitHub
+  shows it, so a heading or a table in an HTML comment or a code block does not count.
+- The section, which ends at the next heading of level 1 or 2, has no table with rows and a column `Test` or `Tests`. For
+  a change that parses and matches no input, or whose cases all have tests already, the line `None: <reason>` replaces
+  the table.
+- A row names no test in backticks in that column. As on GitHub, text directly below the table is a row, so put an empty
+  line between them.
+- A test is not in the diff between `origin/<BASE_BRANCH>` and the head. Its name must be on a line that the diff adds,
+  as a whole word and with the same case. So a test that the change leaves as it is, renames or deletes does not count,
+  also if its file moves. A test that moves within a file or to another one is an added line.
+
+Write the table in Markdown. The engine counts the cells of a row, so it can refuse an HTML table with merged cells
+(`rowspan` or `colspan`). A table inside a cell is part of that cell.
+
+The engine does not check that the table has every case, that the name is that of a test, or that the test covers the case.
+No session starts because of a refusal. A person can correct the description, and the next pass reads it again. If the
+engine cannot read the diff in `REPO_DIR`, the pull request stays as it is. Merge conflicts come first, and the table
+counts again after the conflict round. A ticket whose last session was started by an engine without this check needs no
+table.
 
 ### Review findings
 
@@ -811,9 +849,10 @@ resumes a session, so it does not try a failed move again then. Without the key,
 
 - `state/ABC-12.state` has one `key=value` line each for status, reason, attempt, resumes, pid, log, budget, progress,
   commit, worktree, branch, session, began, exit_code, result, round, conflict, inputs, checked, unparked, marked,
-  why, ci_reviews, shown, blocker and unblocked. `shown` is the last commit status that the
+  why, ci_reviews, shown, blocker, unblocked and edge_cases. `shown` is the last commit status that the
   engine set. `blocker` is the one that the session named, or `none`, and `unblocked` has those that were finished when
-  the ticket resumed.
+  the ticket resumed. `edge_cases` says that the prompt of the last session asked for the
+  [edge-case table](#edge-cases).
   `state/ABC-12.exit` is an exit code that the loop has not collected yet. `state/ABC-12.held` marks a held ticket.
   `state/ABC-12.round` has the tasks of a fix round or conflict round that has not ended. `state/ABC-12.reviews` has the
   [local reviews](#local-review), and `state/ABC-12.ci-reviews` the [reviews of the CI](#progress-of-the-reviews).

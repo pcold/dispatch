@@ -84,7 +84,7 @@ case "$1 $2" in
     case "$*" in *--paginate*'after: $endCursor'*'pageInfo { hasNextPage endCursor }'*) all=true ;; esac
     exec jq --argjson all "$all" '. as $pr |
       ((if .threads == [] then [[]] else [.threads[] | [if type == "object" then . else {isResolved: ., first: {nodes: [{}]}} end]] end) | if $all then . else .[:1] end)[] as $page |
-      {data: {repository: {pullRequest: ($pr | {state, isDraft, headRefName, headRefOid, isCrossRepository, mergeStateStatus, mergeable} + {
+      {data: {repository: {pullRequest: ($pr | {bodyHTML, state, isDraft, headRefName, headRefOid, isCrossRepository, mergeStateStatus, mergeable} + {
         commits: {nodes: [{commit: {oid: $pr.oid, statusCheckRollup: (if $pr.checks == null then null else
           {contexts: {totalCount: ($pr.total // ($pr.checks | length)), nodes: $pr.checks}} end)}}]}}
         + {comments: {totalCount: ($pr.comment_total // ($pr.comments | length)), nodes: ($pr.comments // [])}}

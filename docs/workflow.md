@@ -186,7 +186,7 @@ flowchart TD
   `cleanup` and a merge of its pull request also end the status.
 - **Ready check.** In every pass the engine checks the pull request that the session reported, at the reported head
   SHA. The table in [Ready check](../README.md#ready-check) shows what it then does to the pull request, also before it
-  queues or starts a session.
+  queues or starts a session. The check also needs the [edge-case table](../README.md#edge-cases) in the description.
 - **Draft or ready.** If a person marked the pull request ready, no step makes it a draft until somebody pushes to its
   branch. "Becomes a draft" and "stays a draft" in the diagram do not apply then.
   [Ready check](../README.md#ready-check) has the rules.
