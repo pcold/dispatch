@@ -2289,8 +2289,10 @@ test_flat_count_of_local_reviews_parks() {
   parked_by_the_local_review "the DEFECT count did not drop, from 2 to 2: a.sh:5, a.sh:5"
   [ ! -e "$T/d/push-guard/ABC-1/pushes" ] || fail "counted a push that the review refused, which starts no CI"
   eq "$(jq -r '.findings[0].body' "$T/d/state/ABC-1.reviews" | sort -u)" "DEFECT text"
-  # The log outlives cleanup, and the reviews do not.
+  # The log outlives cleanup, and the reviews do not, also those of the CI and the damaged records.
+  touch "$T/d/state/ABC-1.ci-reviews" "$T/d/state/ABC-1.reviews.damaged" "$T/d/state/ABC-1.ci-reviews.damaged"
   dispatch cleanup 1 > /dev/null
+  eq "$(find "$T/d/state" -name 'ABC-1.*reviews*')" ""
   eq "$(jq -r .ticket "$T/d/local-reviews.jsonl" | paste -s -d , -)" "ABC-1,ABC-1"
   echo 1 >> "$T/d/queue.txt"; dispatch once; eventually started 2
   push_passes

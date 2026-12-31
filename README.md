@@ -174,7 +174,7 @@ instead. The review runs through `claude -p` on the subscription, also if the CI
   meanwhile, the next push of the same commit needs no new review.
 - A review can take as long as `timeout-minutes` of the workflow, by default 25 minutes and at most 28, without any output
   of the session. Keep `STALL_TIMEOUT` above that. It also counts for `PROGRESS_TIMEOUT` and `JOB_BUDGET`, so raise them
-  if a ticket needs several reviews. The engine raises the limit for one command of a session to 30 minutes. The whole push
+  if a ticket needs more fix attempts. The engine raises the limit for one command of a session to 30 minutes. The whole push
   must fit into that, with the project's own `pre-push` hook, or it is stopped and its review is lost.
 - `REPO_DIR` must be a full clone, neither shallow nor partial.
 - `git push --no-verify` skips the review. If the session then reports a head that has not passed, the
