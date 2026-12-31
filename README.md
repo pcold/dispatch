@@ -590,7 +590,8 @@ its state file is one of these:
 - `DISPATCH_RESULT: stuck <reason>` also parks the ticket if the text after `stuck` starts with one of these reasons,
   and a space, `,`, `;`, `:` or the end of the line follows, with or without one `.` before it. With any other text, for
   example `size-limit.txt is missing`, the ticket is `stuck`.
-- After `parked`, any other text counts as the question of `awaiting-human`. `result` in the state file keeps what the session reported.
+- After `parked`, the name of a [decision by rule](#decisions-by-rule) does not park the ticket at first. Any other text
+  counts as the question of `awaiting-human`. `result` in the state file keeps what the session reported.
 - `blocked-by:` needs the full ID of a ticket of `LINEAR_TEAM`. Without one, it counts as other text.
 - The queue and a restart of `run` refuse a parked ticket. A queue line for it is dropped, and `dispatch.log` says why.
 - Each time a ticket is parked, the engine runs `NOTIFY_CMD` and sends the event `parked` once. Later passes and
@@ -646,12 +647,14 @@ person about them. A session that cannot go on without the engine ends with `DIS
 | `base-broken` | The local gate also fails at `origin/BASE_BRANCH`. | Merges `origin/BASE_BRANCH` into the ticket's branch, without the project's hooks and without a push. The session then runs the gate again. |
 | `merge-conflict` | The branch conflicts with `BASE_BRANCH`. | Tells the session to merge `origin/BASE_BRANCH` and to resolve the conflicts, as in a [conflict round](#conflict-rounds). |
 
-- A session asks a person with `DISPATCH_RESULT: parked awaiting-human: <question>`. The engine compares the question
-  with this list by its words. If one matches, or if there is no question, the ticket becomes `waiting` instead of
-  `parked`, and resumes with the answer in its prompt. This uses no resume and does not run `NOTIFY_CMD`.
+- The ticket then becomes `waiting` instead of `parked`, and resumes with the answer in its prompt. This uses no resume
+  and does not run `NOTIFY_CMD`. Text can follow the name, as after the other [reasons](#parked-tickets).
+- A session asks a person with `DISPATCH_RESULT: parked awaiting-human: <question>`. The engine does not interpret the
+  question, so any question parks the ticket. If only a name from this list is there, the engine decides it. If there is
+  no question, the session is resumed once to give one.
 - The engine gives each answer once. If the session asks the same again, the ticket is parked as `awaiting-human`. The
-  engine can answer again after the ticket was `done` or a new input ended a park. This also limits what a wrong match can
-  cost to one session.
+  engine then changes no pull request and merges nothing. It can answer again after the ticket was `done` or a new input
+  ended a park.
 - A ticket has only one pull request. So the engine also closes the older ones when the session reports `ready` and the
   ticket's branch has a pull request of its own. A pull request belongs to the ticket if its title starts with `ABC-12:` or
   its branch contains `/abc-12-`. Those from forks and those for another base are left alone.
@@ -659,7 +662,7 @@ person about them. A session that cannot go on without the engine ends with `DIS
   commit of it, the ticket is parked as `awaiting-human`, because there is no fix to merge yet.
 - If the worktree has uncommitted changes, has a merge or rebase that has not ended, or if the merge has conflicts, the
   engine leaves the branch as it was and tells the session to merge.
-- After a refused push, a question is not compared with the list, because the session could not push again.
+- After a refused push, the engine decides none of these, because the session could not push again.
 - If GitHub or `origin` does not answer, the ticket stays `running` without a session, and the next pass tries again.
 
 ## Config

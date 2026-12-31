@@ -237,16 +237,12 @@ done,in_review,ready_to_merge,stuck,parked branch-open * * leave
 done,in_review,ready_to_merge,waiting,stuck,parked,session-starting branch-none,branch-unknown * * leave
 "
 
-# The questions that the engine decides itself. write_prompt shows them, and settle finds them in a result. Each line has a
-# name, a pattern without spaces for a question in lower case that does not use the name, and the answer.
+# The questions that the engine decides itself: the name that a session reports, and the answer. write_prompt shows them.
 rulings() {
-  local start='(^|[^a-z])' end='([^a-z]|$)' base
-  base="$(printf '%s' "$BASE_BRANCH" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C sed 's|[^a-z0-9/_-]|\\&|g')"
-  base="(the.)?((origin/)?$base|base|base.branch)"
   cat << END
-older-pr $start(old|older|existing|second|duplicate|stale|superseded).(open.|draft.)?(pull.request|prs?)$end|$start(pull.request|prs?)[^a-z](.*[^a-z])?(old|older|other|another|different).branch$end An open pull request of this ticket comes from another branch. Your branch replaces it. Do your work and push it, but do not open or close a pull request. The engine opens the draft from your branch and closes the old one.
-base-broken $start$base.(itself.)?(is.)?(broken|red|fails|failing)$end|$start(fail|fails|failed|failing|broken|red).(on|at|in).$base$end The local gate also fails at origin/$BASE_BRANCH. The engine merges origin/$BASE_BRANCH into your branch, and you run the gate again.
-merge-conflict ${start}merge.conflicts?$end|${start}conflicts?.with.$base$end Your branch conflicts with origin/$BASE_BRANCH. Run "git fetch origin" and "git merge origin/$BASE_BRANCH" yourself, and resolve the conflicts. Never rebase, and never force-push.
+older-pr An open pull request of this ticket comes from another branch. Your branch replaces it. Do your work and push it, but do not open or close a pull request. The engine opens the draft from your branch and closes the old one.
+base-broken The local gate also fails at origin/$BASE_BRANCH. The engine merges origin/$BASE_BRANCH into your branch, and you run the gate again.
+merge-conflict Your branch conflicts with origin/$BASE_BRANCH. Run "git fetch origin" and "git merge origin/$BASE_BRANCH" yourself, and resolve the conflicts. Never rebase, and never force-push.
 END
 }
 
@@ -1476,10 +1472,10 @@ END
     echo
   fi
   cat << 'END'
-The engine decides these questions itself, so never ask a person about them. If you cannot go on without the engine, end
-with "DISPATCH_RESULT: parked <name>". It then does its part and resumes you:
+The engine decides these questions itself, so never ask a person about them, and never use awaiting-human for them. If you
+cannot go on without the engine, end with "DISPATCH_RESULT: parked <name>". It then does its part and resumes you:
 END
-  rulings | while read -r name _ answer; do printf -- '- %s: %s\n' "$name" "$answer"; done
+  rulings | while read -r name answer; do printf -- '- %s: %s\n' "$name" "$answer"; done
   cat << 'END'
 
 This is a headless session: the process exits when your turn ends. End your final message with one line, exactly one of:
@@ -1492,6 +1488,7 @@ Use parked if a rule stops you and another attempt would fail the same way. <rul
 - size-limit: the change is larger than the project allows
 - nit-hold: only minor review findings are left, and the project does not let you go on
 - awaiting-human: <question>: a person must decide or do something first, and the engine does not decide it itself
+- <name>: the name of a question in the list above, which the engine decides
 - blocked-by:<ticket>: another ticket must be finished first
 Use stuck for every other problem.
 END
@@ -1559,51 +1556,62 @@ merge_base() { # <ticket>; 0 merged BASE_BRANCH into its branch, 1 the session m
   git -C "$wt" merge --abort 2>> "$DISPATCH_HOME/dispatch.log"
   return 1
 }
+ruled_before() { # <ticket> <name>; true if an earlier attempt got this answer. If it did not help, a second one would not either.
+  local ruled
+  ruled=" $(sget "$1" ruled) "
+  [[ "$ruled" = *" $2:"* && "$ruled" != *" $2:$(sget "$1" attempt) "* ]]
+}
 settle() { # <ticket> <result>; answers a question by the rulings and queues a resume. 1 if a person must answer it, 2 to try again
-  local text name pattern answer own attempt ruled
+  local text name pattern answer own did
   text="$(printf '%s' "$2" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
-  [[ ! "$text" =~ ^(parked|stuck)([^a-z0-9]+awaiting-human)?[^a-z0-9]*(.*)$ ]] || text="${BASH_REMATCH[3]}"
-  if [ -z "$text" ]; then
-    name=no-question answer='Nobody can answer awaiting-human without a question. Go on, or put the question after "awaiting-human: ".'
+  pattern='^(parked|stuck)([[:space:]:.]+awaiting-human)?[[:space:][:punct:]]*$'
+  if [[ "$text" =~ $pattern ]]; then
+    name=no-question did="the engine asked for the missing question"
+    answer='Nobody can answer awaiting-human without a question. Go on, or put the question after "awaiting-human: ".'
   else
-    while read -r name pattern answer; do
-      pattern="^$name([^a-z-]|\$)|$pattern"
+    # Only the name counts. The words of a question do not show whether a rule answers it.
+    while read -r name answer; do
+      pattern="^parked[[:space:]:.]+(${name}[.]?([[:space:],;:]|\$)|awaiting-human[[:space:]:.]+${name}[.]?\$)"
       [[ ! "$text" =~ $pattern ]] || break
     done <<< "$(rulings)"
     # At the end of the list, read has made it empty.
     [ -n "$name" ] || return 1
+    did="the engine decided $name"
   fi
-  if [ "$name" = older-pr ]; then
-    supersede "$1" open
-    case "$?" in
-      0)
-        if [ -n "$own" ]; then answer="$answer It is done. Yours is #$own. Give it the title and the body that the project wants."
-        else answer="No older pull request of this ticket is open. Open a draft from your branch as usual."; fi
-        ;;
-      1) name=older-pr-unpushed answer="$answer Your branch has no pushed commit yet. End with \"parked older-pr\" after the push." ;;
-      *) return 2 ;;
-    esac
-  fi
-  # Once for each attempt that asks. If the answer did not help, a second one would not either.
-  attempt="$(sget "$1" attempt)" ruled=" $(sget "$1" ruled) "
-  if [[ "$ruled" = *" $name:"* && "$ruled" != *" $name:$attempt "* ]]; then
-    detail="its session asked again after the engine had decided $name"
-    return 1
-  fi
-  if [ "$name" = base-broken ]; then
-    merge_base "$1"
-    case "$?" in
-      0) answer="$answer The merge is done." ;;
-      1) answer="$answer The engine could not do the merge. Commit your changes on $(sget "$1" branch), and then run \"git merge origin/$BASE_BRANCH\" yourself. Never rebase." ;;
-      2) return 2 ;;
-      3) detail="the gate fails at origin/$BASE_BRANCH, which has no newer commit to merge"; return 1 ;;
-    esac
-    ruled=" $(sget "$1" ruled) "
-  fi
-  [[ "$ruled" = *" $name:$attempt "* ]] || sset "$1" ruled "$(sget "$1" ruled) $name:$attempt"
-  draft_before "$1" resume-queued "the engine decided $name"
+  detail="its session asked again after $did"
+  ! ruled_before "$1" "$name" || return 1
+  case "$name" in
+    older-pr)
+      supersede "$1" open
+      case "$?" in
+        0)
+          if [ -n "$own" ]; then answer="$answer It is done. Yours is #$own. Give it the title and the body that the project wants."
+          else answer="No older pull request of this ticket is open. Open a draft from your branch as usual."; fi
+          ;;
+        1)
+          name=older-pr-unpushed did="the engine asked for a push, which it needs to replace the older pull request"
+          answer="$answer Your branch has no pushed commit yet. End with \"parked older-pr\" after the push."
+          detail="its session asked again after $did"
+          ! ruled_before "$1" "$name" || return 1
+          ;;
+        *) return 2 ;;
+      esac
+      ;;
+    base-broken)
+      merge_base "$1"
+      case "$?" in
+        0) answer="$answer The merge is done." ;;
+        1) answer="$answer The engine could not do the merge. Commit your changes on $(sget "$1" branch), and then run \"git merge origin/$BASE_BRANCH\" yourself. Never rebase." ;;
+        2) return 2 ;;
+        3) detail="the gate fails at origin/$BASE_BRANCH, which has no newer commit to merge"; return 1 ;;
+      esac
+      ;;
+  esac
+  [[ " $(sget "$1" ruled) " = *" $name:$(sget "$1" attempt) "* ]] ||
+    sset "$1" ruled "$(sget "$1" ruled) $name:$(sget "$1" attempt)"
+  draft_before "$1" resume-queued "$did"
   sset "$1" unparked "Your last result was \"$2\". The engine decides this by rule: $answer"
-  because "$1" "the engine decided $name"
+  because "$1" "$did"
   set_status "$1" waiting
 }
 finish_job() { # <ticket> [why the engine stopped it]

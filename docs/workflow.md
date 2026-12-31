@@ -41,7 +41,7 @@ flowchart TD
   running -->|the same, and there is a merge conflict| conflict_round
   running -->|the same at a head that has had its rounds| parked
   running -->|no result, or the watchdog stopped it, and resumes are left| waiting
-  running -->|DISPATCH_RESULT: parked, with a question that the engine decides by rule| decision
+  running -->|DISPATCH_RESULT: parked, with the name of a question that the engine decides by rule| decision
   decision -->|resumes the session with the answer| waiting
   decision -->|asked again, or the base has no fix yet| parked
   running -->|DISPATCH_RESULT: stuck, or MAX_RESUMES used| stuck

@@ -1189,20 +1189,27 @@ test_older_pull_request_is_replaced_by_a_draft() {
   queue 1
   dispatch once; eventually started 1
   branch="$(state 1 branch)"
-  asks "awaiting-human: An older PR for this ticket conflicts with main. Close it?"
+  asks "awaiting-human: older-pr"
   has "$STUB/calls/ABC-1/stdin" "Your branch has no pushed commit yet."
   [ ! -e "$STUB/pr-changes" ] || fail "changed a pull request without a pushed commit"
   works a.txt 1; git -C "$T/wt/abc-1" push -q origin "$branch"
-  # GitHub fails between the two steps, so the next pass goes on where this one stopped.
-  touch "$STUB/close-down"
+  # GitHub fails before and then between the two steps, so the next pass goes on where the last one stopped.
+  touch "$STUB/create-down" "$STUB/close-down"
   finish 1 0 "DISPATCH_RESULT: parked older-pr"; dispatch once
-  eq "$(state 1 reason) $(open_prs)" "could not settle its question yet; see dispatch.log 5 6 8 9 10 12 "
+  eq "$(state 1 status) $(state 1 reason) $(open_prs)" "running could not settle its question yet; see dispatch.log 5 6 8 9 10 "
+  rm "${STUB:?}/create-down"; dispatch once
+  eq "$(state 1 status) $(open_prs)" "running 5 6 8 9 10 12 "
   rm "${STUB:?}/close-down"; dispatch once; eventually started 3
   eq "$(open_prs)" "8 9 10 12 "
   eq "$(grep -c '^pr create' "$STUB/pr-changes")" 1
   has "$STUB/pr-changes" "pr create -R example-owner/example-repo --draft --base main --head $branch --title ABC-1: "
   has "$STUB/pr-changes" "pr close 5 -R example-owner/example-repo --comment 🤖 dispatch: Replaced by #12"
   has "$STUB/calls/ABC-1/stdin" "Yours is #12."
+  # Somebody opened the old one again, so a person decides now.
+  jq 'map(if .number == 5 then .state = "OPEN" else . end)' "$STUB/prs.json" > "$T/prs"; mv -f "$T/prs" "$STUB/prs.json"
+  asks older-pr parked
+  eq "$(open_prs)" "5 8 9 10 12 "
+  eq "$(state 1 reason): $(state 1 why)" "awaiting-human: its session asked again after the engine decided older-pr"
 }
 test_question_about_an_older_pull_request_that_is_not_open() {
   queue 1
@@ -1217,7 +1224,10 @@ test_older_pull_request_is_closed_when_the_ticket_is_ready() {
   dispatch once; eventually started 1
   jq --arg b "$(state 1 branch)" '. + [{number: 7, title: "ABC-1: new", headRefName: $b, baseRefName: "main", isDraft: true}]' \
     "$STUB/prs.json" > "$T/prs"; mv -f "$T/prs" "$STUB/prs.json"
+  touch "$STUB/close-down"
   finish 1; dispatch once
+  eq "$(state 1 status) $(state 1 reason) $(open_prs)" "running could not close its older pull request yet; see dispatch.log 5 6 7 8 9 10 "
+  rm "${STUB:?}/close-down"; dispatch once
   eq "$(state 1 status) $(open_prs)" "done 7 8 9 10 "
 }
 test_base_that_fails_the_gate_is_merged() {
@@ -1226,14 +1236,14 @@ test_base_that_fails_the_gate_is_merged() {
   dispatch once; eventually started 1
   works a.txt 1; head="$(git -C "$T/wt/abc-1" rev-parse HEAD)"
   base_moves fix.txt 1
-  asks "awaiting-human: The gate fails on origin/main itself. Should I fix it here?"
+  asks "base-broken: The gate fails on origin/main itself."
   eq "$(git -C "$T/wt/abc-1" log -1 --format=%P)" "$head $(git -C "$T/repo" rev-parse HEAD)"
   has "$STUB/calls/ABC-1/stdin" "you run the gate again. The merge is done."
   eq "$(state 1 resumes)" ""
   # Only once, even if there is something new, and a person then hears of it.
   base_moves fix.txt 2
   asks base-broken parked
-  eq "$(state 1 reason): $(state 1 why)" "awaiting-human: its session asked again after the engine had decided base-broken"
+  eq "$(state 1 reason): $(state 1 why)" "awaiting-human: its session asked again after the engine decided base-broken"
 }
 test_base_without_a_fix_parks() {
   queue 1
@@ -1271,12 +1281,13 @@ test_routine_questions_are_not_for_a_person() {
   dispatch once; eventually started 1
   has "$STUB/calls/ABC-1/stdin" "never ask a person about them"
   for question in older-pr base-broken merge-conflict; do has "$STUB/calls/ABC-1/stdin" "- $question: "; done
-  asks "awaiting-human: The branch has merge conflicts. Rebase or merge?"
+  asks "Merge-Conflict."
   has "$STUB/calls/ABC-1/stdin" 'The engine decides this by rule: Your branch conflicts with origin/main.'
   asks awaiting-human
   has "$STUB/calls/ABC-1/stdin" "Nobody can answer awaiting-human without a question."
   eq "$(cat "$T/notified" 2>/dev/null)" ""
-  asks awaiting-human parked
+  asks awaiting-human: parked
+  eq "$(state 1 why)" "its session asked again after the engine asked for the missing question"
 }
 test_other_questions_are_for_a_person() {
   local n=0 question
@@ -1285,30 +1296,27 @@ test_other_questions_are_for_a_person() {
   dispatch once; eventually started 7
   while read -r question; do n=$((n + 1)); finish "$n" 0 "DISPATCH_RESULT: parked awaiting-human: $question"; done << 'END'
 Which provider of payments should it use?
-The database is broken in production. Who can restore it?
-Should the threshold for a PR stay at 400 lines?
-Should the token be stored in the base config?
-Which fields are required in main?
-Should the PR use a different branching strategy?
-Should the PR keep the placeholder branch?
+Какой цвет?
+色?
+The branch has merge conflicts. Rebase or merge?
+merge-conflict markers are in a fixture. Keep them?
+Is base-broken the right name for the flag?
+older-prs or old-prs?
 END
   dispatch once
   eq "$(for n in 1 2 3 4 5 6 7; do state "$n" status; done | sort | uniq -c | tr -s ' ')" " 7 parked"
 }
-test_questions_name_the_configured_base() {
+test_answers_name_the_configured_base() {
   git -C "$T/repo" push -q origin main:develop
-  config BASE_BRANCH=develop MAX_JOBS=2
-  queue 1 2
-  dispatch once; eventually started 2
-  asks "awaiting-human: The branch conflicts with develop. Rebase?"
-  eventually started 3
+  config BASE_BRANCH=develop
+  queue 1
+  dispatch once; eventually started 1
+  asks merge-conflict
   has "$STUB/calls/ABC-1/stdin" "Your branch conflicts with origin/develop."
-  finish 2 0 "DISPATCH_RESULT: parked awaiting-human: The deployment fails on main. Who can fix it?"; dispatch once
-  eq "$(state 2 status) $(state 2 why)" "parked "
 }
 test_question_after_a_refused_push_is_for_a_person() {
   over_ci_cap
-  asks "awaiting-human: The branch has merge conflicts. Rebase or merge?" parked
+  asks merge-conflict parked
   eq "$(state 1 reason)" awaiting-human
 }
 test_base_is_compared_with_the_branch_of_the_ticket() {
