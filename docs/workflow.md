@@ -111,6 +111,8 @@ flowchart TD
   refusal of a push after a review with a DEFECT counts whatever the result says. The review verdict `BLOCK` at a head
   that has had its rounds also parks the ticket, as `review-cap`. So does a round or a push that the progress of the
   reviews, `REVIEW_CAP` or `CI_CAP` does not allow, unless the session gives another reason after such a push. The engine
+  first makes the open pull request a draft, or opens one if the branch has commits and never had one. It sets the reason
+  as the commit status `dispatch/state` at the head, until the ticket is no longer parked. The engine
   then reports the reason once and records the ticket's inputs: the base of its pull request and the last decisions of a
   person. These are a change of a label, a comment, a mark as ready, an approval and the resolved review threads. It
   compares them later, for one parked ticket in each pass, and the ticket becomes `waiting` when one is new. A ticket that

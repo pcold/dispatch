@@ -30,9 +30,12 @@ judge() { # <jq filter>; its input has the reviews that count, in their order, a
 stop() { # finish_job in dispatch.sh parks a ticket whatever its session reported if the reason has the word DEFECT
   judge '.reviews[-1] as $new | .reviews[-2] as $old | ($new.defects // 0) as $now | ($old.defects // 0) as $prior |
     [$new | defects | select(.posted or .repeated)] as $back |
+    # The engine also pushes a head that the local review refused, for the draft of a parked ticket. The review of the CI then
+    # says again what the local one said, and nobody has had a chance to fix it.
+    ($new.ci and any(.reviews[:-1][]; .ci == null and .head == $new.head and .defects > 0)) as $same |
     if $now > 0 and ($new.again or ($back != [] and any(.reviews[:-1][]; .defects > 0))) then
       "a DEFECT that was already reported is back\($back | places)"
-    elif $now > 0 and $prior > 0 and $now >= $prior then
+    elif $now > 0 and $prior > 0 and $now >= $prior and ($same | not) then
       "the DEFECT count did not drop, from \($prior) to \($now)\([$new | defects] | places)"
     elif .count >= $cap then
       "all \($cap) reviews are used (REVIEW_CAP)" + if $now > 0 then ", and the last one found a DEFECT" else "" end

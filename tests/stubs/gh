@@ -12,7 +12,10 @@
 # exists. $STUB/marked.json has the events that marked a pull request ready, by default none, and $STUB/pushed the time of
 # the last push. $STUB/gh-calls has the command of every call, and
 # $STUB/requests/github.* the document of each GraphQL request. While $STUB/reviews-down exists, only the question for the
-# reviews of the CI fails.
+# reviews of the CI fails. "pr create" records the pull request in $STUB/opened and opens number 7 in $STUB/prs.json and
+# $STUB/inputs.json, if the branch is on origin. It fails while $STUB/create-down exists. $STUB/states has each commit status that the engine set.
+# While $STUB/state-down exists, that fails. While $STUB/create-lost or $STUB/state-lost exists, the change is made, but
+# the command fails, as if the answer got lost.
 # shellcheck disable=SC2016
 echo "$1 $2" >> "$STUB/gh-calls"
 [ ! -f "$STUB/gh-down" ] || exit 1
@@ -29,6 +32,24 @@ case "$1 $2" in
       jq --argjson n "$3" --argjson d "$draft" 'if type == "array" then map(if .number == $n then .isDraft = $d else . end)
         else .isDraft = $d end' "$STUB/$file" > "$STUB/$file.tmp" && mv -f "$STUB/$file.tmp" "$STUB/$file"
     done
+    exit ;;
+  "pr create")
+    [ ! -f "$STUB/create-down" ] || { echo "stub: no pull request" >&2; exit 1; }
+    branch="$(printf '%s\n' "$@" | sed -n '/^--head$/{n;p;}')"
+    head="$(git -C "$STUB/../origin.git" rev-parse -q --verify "refs/heads/$branch")" || exit 1
+    printf '%s\n' "$*" >> "$STUB/opened"
+    jq -n --arg head "$head" --arg text "$*" '[{number: 7, state: "OPEN", isDraft: true, headRefOid: $head,
+      body: ($text | sub(".* --body "; ""))}]' > "$STUB/prs.json"
+    jq -n --arg head "$head" '{nodes: []} as $no | [{headRefOid: $head, isCrossRepository: false, labels: $no, comments: $no,
+      reviews: $no, marks: $no, threads: $no}]' > "$STUB/inputs.json"
+    [ ! -f "$STUB/create-lost" ] || exit 1
+    exit ;;
+  "api repos/"*/statuses/*)
+    [ ! -f "$STUB/state-down" ] || { echo "stub: no status" >&2; exit 1; }
+    case "$*" in *" -f context=dispatch/state "*) ;; *) exit 1 ;; esac
+    for arg in "$@"; do case "$arg" in state=*) state="${arg#*=}" ;; description=*) text="${arg#*=}" ;; esac; done
+    echo "${2##*/} $state $text" >> "$STUB/states"
+    [ ! -f "$STUB/state-lost" ] || exit 1
     exit ;;
   "api graphql")
     mkdir -p "$STUB/requests"
