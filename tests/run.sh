@@ -4958,6 +4958,115 @@ test_kotlin_suite_runs_the_listed_tests_on_kotlin() {
   ! kotlin_suite "# nothing" || fail "an empty list passed"
   [ ! -e "$COPY/not-listed" ] || fail "ran a test that is not listed"
 }
+gate_repo() { # goes to a repository with the gate, whose checks only note in $T/ran that they ran, and fail if $FAILS names them
+  local check
+  cd "$T/repo" && mkdir -p "$T/bin" tests/stubs src && cp "$ROOT/tests/gate.sh" tests/ || exit
+  for check in ./gradlew tests/kotlin-suite.sh tests/run.sh "$T/bin/shellcheck"; do
+    printf '#!/bin/sh\necho "${0##*/}" $1 >> "%s/ran"\n[ "${0##*/}" != "${FAILS:-}" ]\n' "$T" > "$check"
+    chmod +x "$check"
+  done
+  PATH="$T/bin:$PATH"
+  touch dispatch.sh tests/stubs/gh src/Main.kt; echo '*.log.sh' > .gitignore
+  git add -A; git commit -q -m gate; git push -q origin main; git checkout -q -b ticket
+}
+gate_runs() { # <kotlin or all> <case>
+  local want="gradlew check,kotlin-suite.sh,"
+  [ "$1" = kotlin ] || want="${want}shellcheck .dispatch/config.sh,run.sh,"
+  rm -f "${T:?}/ran"
+  "$BASH" tests/gate.sh > "$T/out" 2>&1 || fail "$2: the gate failed: $(cat "$T/out")"
+  eq "$2: $(tr '\n' ',' < "$T/ran")" "$2: $want"
+}
+gate_change() { # <path...>; the branch gets one commit, which adds a line to each file
+  local path
+  git reset -q --hard origin/main
+  for path in "$@"; do mkdir -p "$(dirname "$path")"; echo "# x" >> "$path"; done
+  git add -A; git commit -q -m change
+}
+test_gate_skips_the_bash_suite_without_a_bash_change() {
+  gate_repo
+  gate_runs kotlin "no change"
+  gate_change src/Main.kt build.gradle.kts README.md .github/workflows/ci.yml tests/kotlin-suite.txt
+  gate_runs kotlin "a Kotlin slice"
+  gate_change src/run.sh.kt src/dispatch_sh docs/example/a tests/stubs.md src/tests/stubs/a linear.graphql
+  gate_runs kotlin "similar names"
+}
+test_gate_runs_the_bash_suite_after_a_bash_change() {
+  local path
+  gate_repo
+  for path in dispatch.sh new.sh .dispatch/config.sh src/a/b.sh tests/run.sh tests/stubs/gh tests/stubs/a/b \
+    tests/linear.graphql example/prompt.md example/a/b $'src/\303\274 "a"\nb.sh'; do
+    gate_change "$path"
+    gate_runs all "$path"
+  done
+  gate_change src/Main.kt dispatch.sh
+  gate_runs all "Kotlin and bash"
+}
+test_gate_counts_a_deleted_or_renamed_bash_file() {
+  gate_repo
+  git rm -q tests/stubs/gh; git commit -q -m change
+  gate_runs all "deleted"
+  git reset -q --hard origin/main; git mv dispatch.sh src/dispatch.txt; git commit -q -m change
+  gate_runs all "renamed to a name that does not count"
+  git reset -q --hard origin/main; git mv src/Main.kt example.sh; git commit -q -m change
+  gate_runs all "renamed to a bash file"
+  git reset -q --hard origin/main; chmod +x dispatch.sh; git commit -q -a -m change
+  gate_runs all "only the mode"
+}
+test_gate_counts_changes_without_a_commit() {
+  gate_repo
+  echo "# x" >> dispatch.sh
+  gate_runs all "not staged"
+  git add dispatch.sh
+  gate_runs all "staged"
+  git commit -q -m change; git show origin/main:dispatch.sh > dispatch.sh
+  gate_runs all "committed, then undone without a commit"
+  git reset -q --hard origin/main; touch src/new.sh
+  gate_runs all "untracked"
+  mv src/new.sh src/new.log.sh
+  gate_runs kotlin "ignored"
+}
+test_gate_compares_with_the_merge_base() {
+  gate_repo
+  git checkout -q main; echo "# x" >> dispatch.sh; git commit -q -a -m other; git push -q origin main
+  git checkout -q ticket
+  gate_runs kotlin "a bash change that only main has"
+  git merge -q --no-edit origin/main
+  gate_runs kotlin "main merged into the branch"
+}
+test_gate_runs_the_bash_suite_if_it_cannot_compare() {
+  gate_repo
+  eq "$("$BASH" tests/gate.sh bash-changed origin/main)" false
+  eq "$("$BASH" tests/gate.sh bash-changed)" false
+  eq "$("$BASH" tests/gate.sh bash-changed "" 2> /dev/null)" true
+  eq "$("$BASH" tests/gate.sh bash-changed 0000000000000000000000000000000000000000 2> /dev/null)" true
+  eq "$("$BASH" tests/gate.sh bash-changed "$(git commit-tree -m root "HEAD^{tree}")" 2> /dev/null)" true
+  git update-ref -d refs/remotes/origin/main
+  gate_runs all "no origin/main"
+}
+test_gate_compares_with_the_given_base() {
+  gate_repo
+  gate_change dispatch.sh
+  echo x >> src/Main.kt; git commit -q -a -m kotlin
+  eq "$("$BASH" tests/gate.sh bash-changed HEAD^)" false
+  eq "$("$BASH" tests/gate.sh bash-changed HEAD~2)" true
+}
+test_gate_fails_if_a_check_fails() {
+  local check
+  gate_repo
+  gate_change dispatch.sh
+  for check in gradlew kotlin-suite.sh shellcheck run.sh; do
+    ! FAILS="$check" "$BASH" tests/gate.sh > /dev/null 2>&1 || fail "passed although $check failed"
+  done
+}
+test_gate_refuses_an_unknown_argument() {
+  local argument
+  gate_repo
+  for argument in "" bash_changed --help; do
+    ! "$BASH" tests/gate.sh "$argument" 2> "$T/err" || fail "accepted '$argument'"
+    has "$T/err" "usage: tests/gate.sh"
+  done
+  [ ! -e "$T/ran" ] || fail "ran a check"
+}
 
 echo "bash $BASH_VERSION"
 # npm writes node_modules/.package-lock.json at the end of an installation.

@@ -17,15 +17,22 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0 # the next step compares with the merge base
           persist-credentials: false
+      # Conditions on the steps let the job succeed without the suite. A required check that never starts stays pending.
+      - name: Look for changed bash files
+        id: bash
+        env:
+          BASE: ${{ github.event_name == 'push' && github.event.before || 'origin/main' }}
+        run: echo "changed=$(bash tests/gate.sh bash-changed "$BASE")" | tee -a "$GITHUB_OUTPUT"
       - name: Shellcheck
-        if: matrix.bash == 'runner'
+        if: steps.bash.outputs.changed != 'false' && matrix.bash == 'runner'
         run: git ls-files -z '*.sh' 'tests/stubs/*' | xargs -0 shellcheck
       - name: Tests (runner bash)
-        if: matrix.bash == 'runner'
+        if: steps.bash.outputs.changed != 'false' && matrix.bash == 'runner'
         run: bash tests/run.sh
       - name: Build bash 3.2
-        if: matrix.bash == '3.2'
+        if: steps.bash.outputs.changed != 'false' && matrix.bash == '3.2'
         run: |
           curl -fsSL --retry 5 -o "$RUNNER_TEMP/bash.tar.gz" https://ftp.gnu.org/gnu/bash/bash-3.2.57.tar.gz
           echo "3fa9daf85ebf35068f090ce51283ddeeb3c75eb5bc70b1a4a7cb05868bfe06a4  $RUNNER_TEMP/bash.tar.gz" | sha256sum -c
@@ -33,7 +40,7 @@ jobs:
           cd "$RUNNER_TEMP/bash-3.2.57"
           { ./configure --without-bash-malloc && make; } > build.log 2>&1 || { tail -n 50 build.log; exit 1; }
       - name: Tests (bash 3.2)
-        if: matrix.bash == '3.2'
+        if: steps.bash.outputs.changed != 'false' && matrix.bash == '3.2'
         run: |
           "$RUNNER_TEMP/bash-3.2.57/bash" -c '[[ $BASH_VERSION == 3.2.* ]]'
           "$RUNNER_TEMP/bash-3.2.57/bash" tests/run.sh

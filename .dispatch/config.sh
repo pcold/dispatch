@@ -3,7 +3,7 @@
 LINEAR_TEAM="SCA"
 GH_REPO="pcold/dispatch"
 PROMPT_FILE="$REPO_DIR/.dispatch/prompt.md"
-GATES='git ls-files -z "*.sh" "tests/stubs/*" | xargs -0 shellcheck && bash tests/run.sh'
+GATES="bash tests/gate.sh"
 LOCAL_REVIEW=".github/workflows/claude-review.yml"
 
 BRANCH_PREFIX="disp"
