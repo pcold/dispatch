@@ -1599,9 +1599,11 @@ is_updatable() ( # <directory> [commit]; true for a clone on the default branch 
   # One loop at a time, because a clone looks changed while another loop fast-forwards it.
   exec 8>> "$1/.git/dispatch.lock" &&
     perl -MFcntl=:flock -e 'alarm 60; open(my $lock, ">>&=", 8) or exit 1; flock($lock, LOCK_EX) or exit 1' || exit 2
-  [ -z "$(git -C "$1" status --porcelain --untracked-files=no 2>&1)" ] &&
-    [ "$(git -C "$1" rev-parse --abbrev-ref origin/HEAD 2> /dev/null)" = "origin/$(git -C "$1" symbolic-ref -q --short HEAD)" ] ||
-    exit 1
+  # Each git command closes the lock, because it can leave a process behind that would keep it, such as its fsmonitor.
+  # A redirection of the whole group would not do, because bash 3.2 then passes on a copy of it.
+  [ -z "$(git -C "$1" status --porcelain --untracked-files=no 2>&1 8>&-)" ] &&
+    [ "$(git -C "$1" rev-parse --abbrev-ref origin/HEAD 2> /dev/null 8>&-)" = \
+      "origin/$(git -C "$1" symbolic-ref -q --short HEAD 8>&-)" ] || exit 1
   [ -z "${2:-}" ] || git -C "$1" merge -q --ff-only "$2" 8>&-
 )
 add_version() { # <commit>; copies the engine at this commit from CLONE, if there is no complete copy yet

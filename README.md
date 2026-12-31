@@ -38,10 +38,11 @@ To set up a project on a machine:
    folders that exist.
 5. If `PROMPT_FILE` is not in the repository, write the prompt.
 
-Only one dispatcher runs per `DISPATCH_HOME`. Stop it with `kill <loop pid>`, using the pid from `status`. The loop first
-ends its pass, or the step of an [update](#updates-of-the-engine) that it is in, and starts no other step. The longest
-step is the check of a new version, which can take up to 15 minutes. Sessions keep running, and the next start collects their results. To stop one session for good, run `hold ABC-12` and then
-`pkill -P <ticket pid>`. Use `nohup` to keep the loop running after you log out.
+Only one dispatcher runs per `DISPATCH_HOME`. Stop it with `kill <loop pid>`, using the pid from `status`. The loop
+first ends its pass, or the step of an [update](#updates-of-the-engine) that it is in, and starts no other step. The
+longest step is the check of a new version, which can take up to 15 minutes. Sessions keep running, and the next start
+collects their results. To stop one session for good, run `hold ABC-12` and then `pkill -P <ticket pid>`. Use `nohup` to
+keep the loop running after you log out.
 
 ### Updates of the engine
 

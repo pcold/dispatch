@@ -442,6 +442,18 @@ test_start_waits_while_another_loop_updates_the_clone() {
   "$BASH" "$T/engine/dispatch.sh" "$T/machine.sh" once; eventually started 1
   has <(engine_of 1) "/engine-versions/$(head_of "$T/engine")"
 }
+test_child_of_git_does_not_keep_the_lock_of_the_clone() {
+  engine_clone; publish_config
+  printf '#!/bin/sh\nsleep 30 > /dev/null 2>&1 &\necho "$!" >> "%s/children"\nprintf "token\\0/\\0"\n' "$T" > "$T/fsmonitor"
+  chmod +x "$T/fsmonitor"
+  git -C "$T/engine" config core.fsmonitor "$T/fsmonitor"
+  "$BASH" "$T/engine/dispatch.sh" "$T/machine.sh" once
+  [ -s "$T/children" ] || fail "git status left no process behind"
+  perl -MFcntl=:flock -e 'open(my $lock, ">>", shift) or die; flock($lock, LOCK_EX | LOCK_NB) or exit 1' \
+    "$T/engine/.git/dispatch.lock" || fail "the clone is still locked"
+  # shellcheck disable=SC2046
+  kill $(cat "$T/children")
+}
 test_child_that_outlives_a_step_does_not_stop_the_update() {
   local loop loops dir
   engine_clone
