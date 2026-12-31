@@ -785,7 +785,7 @@ pr_info() { # <pr>; one query, so that the head, its checks, the threads and the
 #   findings  the findings that block and are not addressed, as "DEFECT at a.sh:5", and that verdict
 #   round     every finding that is not addressed, also a NIT that does not block, and that verdict, as lines of a prompt
 #   nits      the other unresolved threads of NITs that do not block, with "answered" if a worker wrote the last comment
-#   log       every finding, as a line of findings.jsonl without the ticket, the repository and the pull request
+#   log       every finding, as a line of findings.jsonl without the ticket, the project and the pull request
 #   unread    true if there are more comments than the query returns
 #   lost      true if the review counts findings that block, but none of its comments is one
 findings_gate() {
@@ -842,8 +842,8 @@ log_findings() { # <ticket> <pr> <pr info>; adds each finding once to findings.j
     case "$url" in *'#'*) id="#${url##*#}" ;; *) id="\"url\":\"$url" ;; esac
     # The second file has the findings from before RULES_DIR was set, which may have led to a ticket already.
     grep -qsF "$id\"" "$FINDINGS" "$DISPATCH_HOME/findings.jsonl" || printf '%s\n' "$line" >> "$FINDINGS"
-  done <<< "$(printf '%s' "$3" | jq -r --arg ticket "$1" --arg repo "$GH_REPO" --argjson pr "$2" \
-    '.log[] | "\(.url)\t\({ticket: $ticket, repo: $repo, pr: $pr} + . | tojson)"')"
+  done <<< "$(printf '%s' "$3" | jq -r --arg ticket "$1" --arg repo "$GH_REPO" --arg home "$DISPATCH_HOME" --argjson pr "$2" \
+    '.log[] | "\(.url)\t\({ticket: $ticket, repo: $repo, home: $home, pr: $pr} + . | tojson)"')"
 }
 close_nits() { # <ticket> <pr> <pr info>; a NIT that no session closed must not keep the pull request from being merged
   local thread answered
@@ -1230,16 +1230,16 @@ check_prs() {
 # ---------- rules against recurring findings ----------
 rule_ticket() { # <category>; reads its findings, prints a ticket if there are enough, or nothing
   jq -rs --arg category "$1" --arg repo "$GH_REPO" --arg owner "${PULL_OWNER:-$BRANCH_PREFIX}" \
-    --arg shared "$RULES_DIR" --argjson defects "$RULE_AFTER_DEFECTS" --argjson nits "$RULE_AFTER_NITS" '
+    --arg home "$DISPATCH_HOME" --arg shared "$RULES_DIR" --argjson defects "$RULE_AFTER_DEFECTS" --argjson nits "$RULE_AFTER_NITS" '
     def recur($limit): $limit > 0 and length >= $limit;
-    # Without RULES_DIR, another name can only be an old one of this repository. An older engine did not log the name.
-    map(if $shared == "" then .repo = $repo else .repo //= $repo end) |
-    if (map(select(.severity == "NIT") | [.ticket, .pr]) | unique | recur($nits)) or (map(select(.severity != "NIT")) | recur($defects)) then
+    # The repository of this project can have had another name. An older engine logged neither the name nor the project.
+    map(if $shared == "" or (.home // $home) == $home then .repo = $repo | .home = $home else . end) |
+    if (map(select(.severity == "NIT") | [.home, .pr]) | unique | recur($nits)) or (map(select(.severity != "NIT")) | recur($defects)) then
       "Eliminate a class of review findings: \($category)", "",
       "Owner: \($owner)", "Size: ~150 lines", "",
       "The AI review keeps finding problems of the category \"\($category)\". Add a lint rule, a type or a test that makes the",
       "build fail on this class of problem, so that it cannot come back.",
-      (if any(.[]; .repo != $repo) then
+      (if any(.[]; .home != $home) then
         "Some findings are from other repositories. Do not name these in a commit or in the pull request." else empty end),
       "", "The latest findings:", "",
       (.[-20:][] | "- \(.severity) in [PR #\(.pr)](https://github.com/\(.repo)/pull/\(.pr)): \(.url)")
@@ -1283,6 +1283,7 @@ file_rule() { # <category>; files a ticket if its findings recur, unless an earl
   read -r team assignee found type <<< "$(printf '%s' "$answer" |
     jq -r '.data | select(.teams.nodes[0].id) |
       [.teams.nodes[0].id, .users.nodes[0].id // "-", (.issues.nodes[0] // empty | .identifier, .state.type)] | join(" ")' 2>/dev/null)"
+  [ -n "$RULE_ASSIGNEE" ] || assignee=- # whatever Linear finds for an empty name
   if [ -z "$team" ]; then
     why="$(linear_error "$answer")"
     log "rules: could not ask Linear about the category $1 and the team $LINEAR_TEAM${why:+: $why}; next try in an hour"

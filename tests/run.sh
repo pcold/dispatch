@@ -4174,10 +4174,10 @@ test_every_finding_is_logged_once() {
     dispatch once
   done
   checked "$FINDINGS | .state = \"MERGED\" | .comments = [outside | .url += \"3\"]" merged "PR #7 is merged" ""
-  eq "$(cat "$T/d/findings.jsonl")" '{"ticket":"ABC-1","repo":"example-owner/example-repo","pr":7,"severity":"DEFECT","category":"","at":"a.sh:5","url":"https://r/0"}
-{"ticket":"ABC-1","repo":"example-owner/example-repo","pr":7,"severity":"NIT","category":"naming","at":"a.sh:5","url":"https://r/1"}
-{"ticket":"ABC-1","repo":"example-owner/example-repo","pr":7,"severity":"NIT","category":"docs","at":"b c.sh:9","url":"https://github.com/o/r/pull/7#issuecomment-12"}
-{"ticket":"ABC-1","repo":"example-owner/example-repo","pr":7,"severity":"NIT","category":"docs","at":"b c.sh:9","url":"https://github.com/o/r/pull/7#issuecomment-123"}'
+  eq "$(sed "s|$T/|/|" "$T/d/findings.jsonl")" '{"ticket":"ABC-1","repo":"example-owner/example-repo","home":"/d","pr":7,"severity":"DEFECT","category":"","at":"a.sh:5","url":"https://r/0"}
+{"ticket":"ABC-1","repo":"example-owner/example-repo","home":"/d","pr":7,"severity":"NIT","category":"naming","at":"a.sh:5","url":"https://r/1"}
+{"ticket":"ABC-1","repo":"example-owner/example-repo","home":"/d","pr":7,"severity":"NIT","category":"docs","at":"b c.sh:9","url":"https://github.com/o/r/pull/7#issuecomment-12"}
+{"ticket":"ABC-1","repo":"example-owner/example-repo","home":"/d","pr":7,"severity":"NIT","category":"docs","at":"b c.sh:9","url":"https://github.com/o/r/pull/7#issuecomment-123"}'
 }
 test_other_threads_and_comments_are_not_findings() {
   reported
@@ -4808,8 +4808,8 @@ other_project() { # both projects share RULES_DIR, and "dispatch2" is the second
 shared() { # <repo> <severity> <category> <pr...>; like found, for the log that the projects share
   found "${@:2}"
   mkdir -p "$T/rules dir"
-  jq -c --arg repo "$1" '.repo = $repo | .url = "https://r/\($repo)/\(.pr)" |
-    if $repo == "other-owner/other-repo" then .ticket = "XYZ-9" else . end' "$T/d/findings.jsonl" >> "$T/rules dir/findings.jsonl"
+  jq -c --arg repo "$1" --arg home "$T/d" '.repo = $repo | .url = "https://r/\($repo)/\(.pr)" |
+    .home = if $repo == "other-owner/other-repo" then "\($home)2" else $home end' "$T/d/findings.jsonl" >> "$T/rules dir/findings.jsonl"
   rm "$T/d/findings.jsonl"
 }
 test_projects_with_the_same_rules_dir_count_together() {
@@ -4904,8 +4904,15 @@ test_rules_go_on_after_the_repository_is_renamed() {
   shared example-owner/new-name DEFECT docs 1 2 3; filed naming naming docs
   config GH_REPO=example-owner/newer-name
   echo completed > "$STUB/linear/ABC-103"
-  shared example-owner/newer-name DEFECT docs 4 5 6
+  shared example-owner/new-name DEFECT docs 4; shared example-owner/newer-name DEFECT docs 5 6
   filed naming naming docs; filed naming naming docs docs
+  jq -r .description "$STUB/created" | tail -n 5 > "$T/out"
+  eq "$(cat "$T/out")" "The latest findings:
+
+- DEFECT in [PR #4](https://github.com/example-owner/newer-name/pull/4): https://r/example-owner/new-name/4
+- DEFECT in [PR #5](https://github.com/example-owner/newer-name/pull/5): https://r/example-owner/newer-name/5
+- DEFECT in [PR #6](https://github.com/example-owner/newer-name/pull/6): https://r/example-owner/newer-name/6"
+  ! grep "other repositories" "$STUB/created" || fail "the ticket takes the old name for another repository"
 }
 test_findings_are_logged_once_after_a_rename() {
   local name
@@ -4961,6 +4968,7 @@ test_findings_from_before_the_rules_dir_do_not_count_again() {
   eq "$(jq -r '"\(.repo) \(.url)"' "$T/rules dir/findings.jsonl")" "example-owner/example-repo https://r/1"
 }
 test_dry_run_prints_the_tickets_and_changes_nothing() {
+  local file
   eq "$(dispatch rules 2>&1)" ""
   [ ! -e "$T/d/rules" ] || fail "the dry run created a folder"
   found DEFECT naming 1 2; found DEFECT other 1 2 3
@@ -4970,7 +4978,7 @@ test_dry_run_prints_the_tickets_and_changes_nothing() {
   eq "$(grep '^Eliminate' "$T/out")" "Eliminate a class of review findings: docs
 Eliminate a class of review findings: naming"
   (export LINEAR_API_KEY=lin_secret; dispatch rules) | cmp - "$T/out" || fail "the key changes the dry run"
-  [ ! -e "$T/d/rules" ] && [ ! -e "$T/d/queue.txt" ] && [ ! -e "$STUB/curl-args" ] || fail "the dry run changed something"
+  for file in "$T/d/rules" "$T/d/queue.txt" "$STUB/curl-args"; do [ ! -e "$file" ] || fail "the dry run created $file"; done
   eq "$(ls "$T/d/tickets")" ""
   linear_on; filed docs naming
   eq "$(cat "$T/out")" "$(cat "$T/d/tickets/ABC-101.md"; echo; cat "$T/d/tickets/ABC-102.md")"

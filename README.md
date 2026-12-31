@@ -422,8 +422,8 @@ the engine leaves it alone, and it must be resolved as any other thread.
 
 **Log.** `findings.jsonl` in `DISPATCH_HOME`, or in `RULES_DIR` if that is set, has one line for each finding that the
 engine has seen in a pull request that a session reported as ready, also if it is resolved. The fields are `ticket`,
-`repo`, `pr`, `severity`, `category`, `at` and `url`. `category` is the tag of the review, such as `naming` or
-`parsing-edge-case`, and is empty for a finding without one.
+`repo`, `home`, `pr`, `severity`, `category`, `at` and `url`. `home` is the `DISPATCH_HOME` of the project. `category`
+is the tag of the review, such as `naming` or `parsing-edge-case`, and is empty for a finding without one.
 
 ### Rules against recurring findings
 
