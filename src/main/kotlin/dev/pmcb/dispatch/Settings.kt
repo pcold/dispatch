@@ -25,5 +25,13 @@ internal class Settings(private val texts: Map<Setting<*>, String>) {
 
     operator fun plus(entry: Pair<Setting<*>, String>): Settings = Settings(texts + entry)
 
+    fun validate(setting: Setting<*>) {
+        get(setting)
+    }
+
+    fun validateAsRequired(setting: Setting<*>) {
+        setting.parse(textOf(setting))
+    }
+
     fun textOf(setting: Setting<*>): String = texts[setting].orEmpty()
 }

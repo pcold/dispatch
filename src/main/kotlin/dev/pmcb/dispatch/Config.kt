@@ -12,56 +12,8 @@ import kotlin.io.path.isDirectory
 import kotlin.io.path.isReadable
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
-import kotlin.time.Duration
 
 private const val PROJECT_FILE = ".dispatch/config.sh"
-
-internal data class Config(
-    val repository: Path,
-    val home: Path,
-    val worktrees: Path,
-    val linearTeam: String,
-    val githubRepository: String,
-    val promptFile: Path,
-    val gates: String,
-    val localReview: String?,
-    val baseBranch: String,
-    val branchPrefix: String,
-    val maxJobs: Long,
-    val slots: SlotLimit?,
-    val model: String,
-    val mode: String?,
-    val permissionMode: String,
-    val buildLock: Path?,
-    val loopSleep: Duration,
-    val stallTimeout: Duration,
-    val progressTimeout: Duration,
-    val jobBudget: Duration,
-    val maxTurns: Long?,
-    val autoCompactWindow: Long,
-    val maxResumes: Long,
-    val reviewCap: Long,
-    val ciCap: Long,
-    val reviewContract: String,
-    val highRiskPaths: List<String>,
-    val reviewChecks: List<String>,
-    val findingLabels: List<String>,
-    val defersNits: Boolean,
-    val ruleAfterDefects: Long,
-    val ruleAfterNits: Long,
-    val pullLabel: String?,
-    val pullState: String,
-    val pullOwner: String?,
-    val ticketTemplate: String,
-    val findingsGate: Path?,
-    val notifyCommand: Path?,
-    val linearApiKey: Secret?,
-    val webhook: Webhook?,
-)
-
-internal data class SlotLimit(val folder: Path, val maxJobs: Long)
-
-internal data class Webhook(val url: Secret, val secret: Secret)
 
 @JvmInline
 internal value class Secret(val value: String) {
@@ -76,18 +28,18 @@ internal class ConfigLoader(
 ) {
     private val inherited = Settings(environmentSettings.associateWith { environment[it.name].orEmpty() })
 
-    fun load(machineFile: String, command: String): Config {
+    fun load(machineFile: String, command: String): Settings {
         val isReadableFile = isPathThat(machineFile) { it.isRegularFile() && it.isReadable() }
         if (!isReadableFile) refuse("cannot read the machine file: $machineFile")
         val machine = loadSettings(machineFile, Path.of(machineFile).readText(), machineSettings, inherited)
         machinePaths.forEach { setting ->
             if (machine.textOf(setting).isEmpty()) refuse("config: ${setting.name} is required in $machineFile")
-            machine[setting]
+            machine.validate(setting)
         }
         val repository = machine.textOf(Setting.REPO_DIR)
         val home = machine[Setting.DISPATCH_HOME]
         if (!git(repository, "rev-parse", "--git-dir").succeeded) refuse("config: REPO_DIR is not a git repository")
-        return configOf(loadProject(repository, home, command, machine), command)
+        return loadProject(repository, home, command, machine).also { check(it, command) }
     }
 
     private fun loadProject(repository: String, home: Path, command: String, machine: Settings): Settings {

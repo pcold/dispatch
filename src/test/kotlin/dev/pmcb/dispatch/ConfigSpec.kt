@@ -238,8 +238,8 @@ class ConfigSpec : FunSpec({
             config("MODEL=first", "MODEL=second")
             git.publishedConfig += "MAX_JOBS=4"
 
-            load().model shouldBe "second"
-            load().maxJobs shouldBe 4
+            load()[Setting.MODEL] shouldBe "second"
+            load()[Setting.MAX_JOBS] shouldBe 4
         }
     }
 
@@ -247,10 +247,10 @@ class ConfigSpec : FunSpec({
         sandbox {
             environment["HOME"] = "/a \$REPO_DIR \"b\" \\n"
             config("GATES='a \"\$HOME\" \$(b) `c` \\n \\\\ # d; e'")
-            load().gates shouldBe "a \"\$HOME\" \$(b) `c` \\n \\\\ # d; e"
+            load()[Setting.GATES] shouldBe "a \"\$HOME\" \$(b) `c` \\n \\\\ # d; e"
 
             config("GATES=\"\$HOME/x \$REPO_DIR. 'q' \\\"r\\\" \\\$HOME \\\\n \\`s\\` # t\\nnext\"")
-            load().gates shouldBe "/a \$REPO_DIR \"b\" \\n/x $root/repo. 'q' \"r\" \$HOME \\n `s` # t\nnext"
+            load()[Setting.GATES] shouldBe "/a \$REPO_DIR \"b\" \\n/x $root/repo. 'q' \"r\" \$HOME \\n `s` # t\nnext"
         }
     }
 
@@ -356,7 +356,7 @@ class ConfigSpec : FunSpec({
     test("only a quoted value has letters outside ASCII") {
         sandbox {
             config("GATES='\u00e9'")
-            load().gates shouldBe "\u00e9"
+            load()[Setting.GATES] shouldBe "\u00e9"
 
             config("GATES=\u00e9")
             dispatch("install").errors shouldContain "line 7: cannot read the value of GATES."
@@ -418,10 +418,10 @@ class ConfigSpec : FunSpec({
         test("$command reads the config that origin has now") {
             sandbox {
                 config("MAX_JOBS=2")
-                load("install").maxJobs shouldBe 2
+                load("install")[Setting.MAX_JOBS] shouldBe 2
                 config("MAX_JOBS=3")
 
-                load(command).maxJobs shouldBe 3
+                load(command)[Setting.MAX_JOBS] shouldBe 3
             }
         }
     }
@@ -446,17 +446,17 @@ class ConfigSpec : FunSpec({
             publish("MAX_JOBS=2")
             origin.git("clone", "-q", "${origin.folder}", "$root/repo")
             root.resolve("repo/.dispatch/config.sh").writeText("MAX_JOBS=7\n")
-            load("once", origin.runner).maxJobs shouldBe 2
+            load("once", origin.runner)[Setting.MAX_JOBS] shouldBe 2
 
             origin.git("branch", "-q", "trunk")
             publish("MAX_JOBS=3")
-            load("once", origin.runner).maxJobs shouldBe 3
+            load("once", origin.runner)[Setting.MAX_JOBS] shouldBe 3
 
             origin.git("checkout", "-q", "trunk")
-            load("once", origin.runner).maxJobs shouldBe 2
+            load("once", origin.runner)[Setting.MAX_JOBS] shouldBe 2
 
             origin.folder.moveTo(root.resolve("away"))
-            load("once", origin.runner).maxJobs shouldBe 2
+            load("once", origin.runner)[Setting.MAX_JOBS] shouldBe 2
         }
     }
 

@@ -39,17 +39,19 @@ class Cli(runner: ProcessRunner, clock: Clock, environment: Map<String, String>,
     private fun execute(arguments: List<String>) {
         if (arguments.size < 2) refuse(USAGE)
         val (machineFile, command) = arguments
-        val config = loader.load(machineFile, command)
+        val settings = loader.load(machineFile, command)
         when (command) {
-            "install" -> install(config)
+            "install" -> install(settings)
             in commands -> refuse("not ported yet: $command")
             else -> refuse(USAGE)
         }
     }
 
-    private fun install(config: Config) {
-        val queue = config.home.resolve("queue.txt")
-        val all = folders.map(config.home::resolve) + listOfNotNull(config.worktrees, config.slots?.folder)
+    private fun install(settings: Settings) {
+        val home = settings[Setting.DISPATCH_HOME]
+        val queue = home.resolve("queue.txt")
+        val outside = listOfNotNull(settings[Setting.WORKTREE_ROOT], settings[Setting.SLOT_DIR])
+        val all = folders.map(home::resolve) + outside
         orRefuse("could not create the state directories") { all.forEach { it.createDirectories() } }
         orRefuse("could not create $queue") { queue.toFile().appendText("") }
     }

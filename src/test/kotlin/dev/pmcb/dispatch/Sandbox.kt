@@ -62,7 +62,7 @@ class Sandbox : AutoCloseable {
         return Run(cli.run(arguments), errors.toString())
     }
 
-    internal fun load(command: String = "install", runner: ProcessRunner = this.runner): Config =
+    internal fun load(command: String = "install", runner: ProcessRunner = this.runner): Settings =
         ConfigLoader(runner, clock, environment, System.err).load("$machineFile", command)
 
     fun treeOf(folder: Path): List<String> =

@@ -58,49 +58,57 @@ private val highRiskPaths =
         ".github/workflows/**",
     )
 
-private fun Sandbox.defaults() =
-    Config(
-        repository = root.resolve("repo"),
-        home = home,
-        worktrees = root.resolve("wt"),
-        linearTeam = "ABC",
-        githubRepository = "example-owner/example-repo",
-        promptFile = root.resolve("prompt.md"),
-        gates = "make a && make \"b|c\" \\\\1",
-        localReview = null,
-        baseBranch = "main",
-        branchPrefix = "dispatch",
-        maxJobs = 1,
-        slots = null,
-        model = "opus",
-        mode = "/poteto-mode",
-        permissionMode = "bypassPermissions",
-        buildLock = null,
-        loopSleep = 30.seconds,
-        stallTimeout = 30.minutes,
-        progressTimeout = 40.minutes,
-        jobBudget = 1.hours,
-        maxTurns = null,
-        autoCompactWindow = 200_000,
-        maxResumes = 2,
-        reviewCap = 5,
-        ciCap = 10,
-        reviewContract = ".github/review-contract.md",
-        highRiskPaths = highRiskPaths,
-        reviewChecks = emptyList(),
-        findingLabels = listOf("DEFECT", "NEEDS JUSTIFICATION"),
-        defersNits = false,
-        ruleAfterDefects = 2,
-        ruleAfterNits = 3,
-        pullLabel = null,
-        pullState = "Todo",
-        pullOwner = null,
-        ticketTemplate = "@@TITLE@@\n\n@@DESCRIPTION@@",
-        findingsGate = null,
-        notifyCommand = null,
-        linearApiKey = null,
-        webhook = null,
+private fun Sandbox.defaults(): Map<Setting<*>, Any?> =
+    mapOf(
+        Setting.REPO_DIR to root.resolve("repo"),
+        Setting.DISPATCH_HOME to home,
+        Setting.WORKTREE_ROOT to root.resolve("wt"),
+        Setting.LINEAR_TEAM to "ABC",
+        Setting.GH_REPO to "example-owner/example-repo",
+        Setting.PROMPT_FILE to root.resolve("prompt.md"),
+        Setting.GATES to "make a && make \"b|c\" \\\\1",
+        Setting.LOCAL_REVIEW to null,
+        Setting.BASE_BRANCH to "main",
+        Setting.BRANCH_PREFIX to "dispatch",
+        Setting.MAX_JOBS to 1L,
+        Setting.SLOT_DIR to null,
+        Setting.MODEL to "opus",
+        Setting.MODE to "/poteto-mode",
+        Setting.PERMISSION_MODE to "bypassPermissions",
+        Setting.BUILD_LOCK to null,
+        Setting.LOOP_SLEEP to 30.seconds,
+        Setting.STALL_TIMEOUT to 30.minutes,
+        Setting.PROGRESS_TIMEOUT to 40.minutes,
+        Setting.JOB_BUDGET to 1.hours,
+        Setting.MAX_TURNS to null,
+        Setting.AUTO_COMPACT_WINDOW to 200_000L,
+        Setting.MAX_RESUMES to 2L,
+        Setting.REVIEW_CAP to 5L,
+        Setting.CI_CAP to 10L,
+        Setting.REVIEW_CONTRACT to ".github/review-contract.md",
+        Setting.HIGH_RISK_PATHS to highRiskPaths,
+        Setting.REVIEW_CHECKS to emptyList<String>(),
+        Setting.FINDING_LABELS to listOf("DEFECT", "NEEDS JUSTIFICATION"),
+        Setting.DEFER_NITS to false,
+        Setting.RULE_AFTER_DEFECTS to 2L,
+        Setting.RULE_AFTER_NITS to 3L,
+        Setting.PULL_LABEL to null,
+        Setting.PULL_STATE to "Todo",
+        Setting.PULL_OWNER to null,
+        Setting.TICKET_TEMPLATE to "@@TITLE@@\n\n@@DESCRIPTION@@",
+        Setting.FINDINGS_GATE to null,
+        Setting.NOTIFY_CMD to null,
+        Setting.LINEAR_API_KEY to null,
+        Setting.DISPATCH_WEBHOOK_URL to null,
+        Setting.DISPATCH_WEBHOOK_SECRET to null,
     )
+
+private fun Sandbox.loads(vararg changes: Pair<Setting<*>, Any?>) {
+    val settings = load()
+    (defaults() + changes).forEach { (setting, value) ->
+        withClue(setting.name) { settings[setting] shouldBe value }
+    }
+}
 
 class ConfigRulesSpec : FunSpec({
     fun refuses(message: String, vararg lines: String, command: String = "install") =
@@ -113,14 +121,19 @@ class ConfigRulesSpec : FunSpec({
         }
 
     test("a key that is not set has its default") {
-        sandbox { load() shouldBe defaults() }
+        sandbox {
+            val all = environmentSettings + machineSettings + projectSettings
+            defaults().keys shouldBe all.toSet() - Setting.HOME - Setting.MACHINE_MAX_JOBS
+
+            loads()
+        }
     }
 
     test("a key that is set to nothing has its default") {
         sandbox {
             emptyMeansDefault.forEach { config("${it.name}=") }
 
-            load() shouldBe defaults()
+            loads()
         }
     }
 
@@ -128,7 +141,7 @@ class ConfigRulesSpec : FunSpec({
         sandbox {
             config("MODE=\"\"", "HIGH_RISK_PATHS=\"\"")
 
-            load() shouldBe defaults().copy(mode = null, highRiskPaths = emptyList())
+            loads(Setting.MODE to null, Setting.HIGH_RISK_PATHS to emptyList<String>())
         }
     }
 
@@ -177,44 +190,44 @@ class ConfigRulesSpec : FunSpec({
                 "NOTIFY_CMD=/notify",
             )
 
-            load() shouldBe
-                defaults().copy(
-                    linearTeam = "X1",
-                    githubRepository = "a/b",
-                    gates = "true",
-                    localReview = ".github/workflows/review.yml",
-                    baseBranch = "trunk",
-                    branchPrefix = "x_1/y.z-2",
-                    maxJobs = 3,
-                    slots = SlotLimit(Path.of("/slots"), 6),
-                    model = "other-model",
-                    mode = "/my-plugin:my-mode",
-                    permissionMode = "plan",
-                    buildLock = Path.of("/lock"),
-                    loopSleep = 1.seconds,
-                    stallTimeout = 2.seconds,
-                    progressTimeout = 3.seconds,
-                    jobBudget = 4.seconds,
-                    maxTurns = 300,
-                    autoCompactWindow = 100_000,
-                    maxResumes = 0,
-                    reviewCap = 6,
-                    ciCap = 7,
-                    reviewContract = "rules.md",
-                    highRiskPaths = listOf("a/**", "b/**", "c/**"),
-                    reviewChecks = listOf("review / a", "review / b"),
-                    findingLabels = listOf("DEFECT", "NIT"),
-                    defersNits = true,
-                    ruleAfterDefects = 0,
-                    ruleAfterNits = 10,
-                    pullLabel = "dispatch ready",
-                    pullState = "Ready",
-                    pullOwner = "agent",
-                    ticketTemplate = "@@DESCRIPTION@@ @@TITLE@@",
-                    findingsGate = gate,
-                    notifyCommand = Path.of("/notify"),
-                    linearApiKey = Secret("private"),
-                )
+            loads(
+                Setting.LINEAR_TEAM to "X1",
+                Setting.GH_REPO to "a/b",
+                Setting.GATES to "true",
+                Setting.LOCAL_REVIEW to ".github/workflows/review.yml",
+                Setting.BASE_BRANCH to "trunk",
+                Setting.BRANCH_PREFIX to "x_1/y.z-2",
+                Setting.MAX_JOBS to 3L,
+                Setting.SLOT_DIR to Path.of("/slots"),
+                Setting.MACHINE_MAX_JOBS to 6L,
+                Setting.MODEL to "other-model",
+                Setting.MODE to "/my-plugin:my-mode",
+                Setting.PERMISSION_MODE to "plan",
+                Setting.BUILD_LOCK to Path.of("/lock"),
+                Setting.LOOP_SLEEP to 1.seconds,
+                Setting.STALL_TIMEOUT to 2.seconds,
+                Setting.PROGRESS_TIMEOUT to 3.seconds,
+                Setting.JOB_BUDGET to 4.seconds,
+                Setting.MAX_TURNS to 300L,
+                Setting.AUTO_COMPACT_WINDOW to 100_000L,
+                Setting.MAX_RESUMES to 0L,
+                Setting.REVIEW_CAP to 6L,
+                Setting.CI_CAP to 7L,
+                Setting.REVIEW_CONTRACT to "rules.md",
+                Setting.HIGH_RISK_PATHS to listOf("a/**", "b/**", "c/**"),
+                Setting.REVIEW_CHECKS to listOf("review / a", "review / b"),
+                Setting.FINDING_LABELS to listOf("DEFECT", "NIT"),
+                Setting.DEFER_NITS to true,
+                Setting.RULE_AFTER_DEFECTS to 0L,
+                Setting.RULE_AFTER_NITS to 10L,
+                Setting.PULL_LABEL to "dispatch ready",
+                Setting.PULL_STATE to "Ready",
+                Setting.PULL_OWNER to "agent",
+                Setting.TICKET_TEMPLATE to "@@DESCRIPTION@@ @@TITLE@@",
+                Setting.FINDINGS_GATE to gate,
+                Setting.NOTIFY_CMD to Path.of("/notify"),
+                Setting.LINEAR_API_KEY to Secret("private"),
+            )
         }
     }
 
@@ -252,7 +265,7 @@ class ConfigRulesSpec : FunSpec({
         sandbox {
             config("MACHINE_MAX_JOBS=many")
 
-            load() shouldBe defaults()
+            loads()
         }
     }
 
@@ -271,7 +284,7 @@ class ConfigRulesSpec : FunSpec({
         sandbox {
             config("MAX_RESUMES=010")
 
-            load().maxResumes shouldBe 10
+            load()[Setting.MAX_RESUMES] shouldBe 10L
         }
     }
 
@@ -285,7 +298,7 @@ class ConfigRulesSpec : FunSpec({
         sandbox {
             config("AUTO_COMPACT_WINDOW=1000000")
 
-            load().autoCompactWindow shouldBe 1_000_000
+            load()[Setting.AUTO_COMPACT_WINDOW] shouldBe 1_000_000
         }
     }
 
@@ -375,7 +388,7 @@ class ConfigRulesSpec : FunSpec({
         sandbox {
             val prompt = "$root//prompt.md"
             config("PROMPT_FILE='$prompt'")
-            load("status").promptFile shouldBe root.resolve("prompt.md")
+            load("status")[Setting.PROMPT_FILE] shouldBe root.resolve("prompt.md")
 
             config("PROMPT_FILE='$prompt/'")
             dispatch("status") shouldBe Run(1, "dispatch: config: cannot read PROMPT_FILE $prompt/\n")
@@ -415,7 +428,7 @@ class ConfigRulesSpec : FunSpec({
                 config("PULL_LABEL=ready")
                 environment["LINEAR_API_KEY"] = "hidden-value"
 
-                load(command).pullLabel shouldBe "ready"
+                load(command)[Setting.PULL_LABEL] shouldBe "ready"
             }
         }
     }
@@ -425,20 +438,21 @@ class ConfigRulesSpec : FunSpec({
             machine("DISPATCH_WEBHOOK_URL=https://hidden-value.example")
             config("PULL_LABEL=ready")
 
-            listOf("install", "status", "cleanup", "hold", "release").forEach { load(it).webhook shouldBe null }
+            listOf("install", "status", "cleanup", "hold", "release").forEach { load(it) }
         }
     }
 
     test("the webhook of the machine file has priority over the environment") {
         sandbox {
+            fun webhook() = load("once").let { it[Setting.DISPATCH_WEBHOOK_URL] to it[Setting.DISPATCH_WEBHOOK_SECRET] }
             environment += mapOf("DISPATCH_WEBHOOK_URL" to "https://a", "DISPATCH_WEBHOOK_SECRET" to "a b")
-            load("once").webhook shouldBe Webhook(Secret("https://a"), Secret("a b"))
+            webhook() shouldBe (Secret("https://a") to Secret("a b"))
 
             machine("DISPATCH_WEBHOOK_URL=https://b")
-            load("once").webhook shouldBe Webhook(Secret("https://b"), Secret("a b"))
+            webhook() shouldBe (Secret("https://b") to Secret("a b"))
 
             machine("DISPATCH_WEBHOOK_URL=", "DISPATCH_WEBHOOK_SECRET=")
-            load("once").webhook shouldBe null
+            webhook() shouldBe (null to null)
         }
     }
 
@@ -446,7 +460,7 @@ class ConfigRulesSpec : FunSpec({
         sandbox {
             environment["LINEAR_API_KEY"] = ""
 
-            load() shouldBe defaults()
+            loads()
         }
     }
 
@@ -455,7 +469,8 @@ class ConfigRulesSpec : FunSpec({
             environment["LINEAR_API_KEY"] = "hidden-value"
             machine("DISPATCH_WEBHOOK_URL=https://hidden-value.example", "DISPATCH_WEBHOOK_SECRET=hidden-value")
 
-            "${load("once")}" shouldNotContain "hidden-value"
+            val settings = load("once")
+            "$settings ${environmentSettings.map { settings[it] }}" shouldNotContain "hidden-value"
         }
     }
 })
