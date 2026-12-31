@@ -1543,7 +1543,7 @@ test_blocked_ticket_waits_for_every_blocker() {
   dispatch once; eventually started 2
   eq "$(sort "$STUB/order" | tr '\n' ' ')" "ABC-1 ABC-3 "
   has <(dispatch status) "queued: 2"
-  has <(dispatch status) "ABC-2 queued attempt= pid= branch= blocked by ABC-1"
+  has <(dispatch status) "ABC-2 queued attempt= pid= branch= reviews=0 defects= blocked by ABC-1"
   merged x/abc-1-y; dispatch once
   eq "$(state 2 reason)" "blocked by ABC-4"
   merged x/abc-41-y "ABC-41: x" "See ABC-4"; dispatch once
@@ -2212,7 +2212,7 @@ finds() { # <severity...>; what the next local reviews find
   jq -n '[$ARGS.positional[] | {path: "a.sh", line: 5, severity: ., body: "\(.) text"}]' --args "$@" > "$STUB/findings.json"
 }
 reviews() { wc -l 2> /dev/null < "$STUB/reviews" | tr -d ' ' | grep . || echo 0; }
-rounds() { jq -r '"\(.round) \(.verdict) \(.defects)"' "$T/d/state/ABC-1.reviews" | paste -s -d , -; }
+local_results() { jq -r '"\(.verdict) \(.defects)"' "$T/d/state/ABC-1.reviews" | paste -s -d , -; }
 THING=dispatch/abc-1-fix-the-thing-1
 push_refused() { # <message>
   local before; before="$(origin_ref "$THING")"
@@ -2230,18 +2230,18 @@ test_local_review_blocks_every_push_with_a_defect() {
   finds DEFECT NIT
   push_refused "- DEFECT at a.sh:5: DEFECT text"
   has "$T/err" "- NIT at a.sh:5: NIT text"
-  has "$T/err" "This is fix attempt 1 of 1."
+  has "$T/err" "The next review must find fewer than 1."
   # The same commit is not reviewed twice.
   finds
   push_refused "the local review found a DEFECT"
   eq "$(reviews)" 1
   work fixed; push_passes
-  # A later push is reviewed too, and gets all its fix attempts again.
+  # A later push is reviewed too. The review before it found nothing, so its DEFECT is no lack of progress.
   finds DEFECT; work later
-  push_refused "This is fix attempt 1 of 1."
+  push_refused "The next review must find fewer than 1."
   finds "NEEDS JUSTIFICATION" NIT; work fixed; push_passes
   has "$T/err" "- NEEDS JUSTIFICATION at a.sh:5"
-  eq "$(rounds)" "1 BLOCK 1,2 CLEAN 0,1 BLOCK 1,2 CLEAN 0"
+  eq "$(local_results)" "BLOCK 1,CLEAN 0,BLOCK 1,CLEAN 0"
   eq "$(reviews)" 4
   # A push that deletes a branch or only sends a tag has nothing to review.
   session_git push -q origin HEAD:refs/tags/x ":$THING" || fail "the push failed"
@@ -2252,43 +2252,76 @@ test_local_review_blocks_every_push_with_a_defect() {
   work more; push_refused "the project refuses"
   eq "$(reviews)" 4
 }
-test_second_local_review_with_a_defect_parks() {
-  local second
+test_converging_local_reviews_go_on_past_two() {
   reviewed_session
-  finds DEFECT DEFECT
-  push_refused "This is fix attempt 1 of 1."
-  work second; push_refused "End with DISPATCH_RESULT: parked review-cap"
-  # Even a clean commit does not get out of it, and no push gets a third review.
-  second="$(git -C "$T/wt/abc-1" rev-parse HEAD)"
-  finds; work third; push_refused "End with DISPATCH_RESULT: parked review-cap"
-  has "$T/err" "local review of $second: BLOCK"
-  grep -qx BASH_MAX_TIMEOUT_MS "$STUB/calls/ABC-1/env" || fail "the session cannot wait for a review"
-  eq "$(rounds) $(reviews)" "1 BLOCK 2,2 BLOCK 2 2"
+  finds DEFECT DEFECT DEFECT; push_refused "The next review must find fewer than 3."
+  ! grep -q "Earlier reviews" "$STUB/review-stdin" || fail "the first review got earlier DEFECTs"
+  finds DEFECT DEFECT NIT; work second; push_refused "The next review must find fewer than 2."
+  finds DEFECT; work third; push_refused "The next review must find fewer than 1."
+  finds; work fourth; push_passes
+  eq "$(local_results) $(reviews)" "BLOCK 3,BLOCK 2,BLOCK 1,CLEAN 0 4"
+  has <(dispatch status) "reviews=4 defects=3,2,1,0"
+  # Each review sees the whole diff and what the ones before it reported.
+  has "$STUB/review-stdin" "- a.sh:5: DEFECT text"
+  ! grep -q "NIT text" "$STUB/review-stdin" || fail "a NIT counts as an earlier DEFECT"
+  [ ! -e "$T/d/push-guard/ABC-1/refused" ] || fail "told the engine to park a ticket that makes progress"
+}
+parked_by_the_local_review() { # <reason>
+  # Even a clean commit does not get out of it.
+  local before; before="$(reviews)"
+  finds; work later; push_refused "End with DISPATCH_RESULT: parked review-cap"
+  eq "$(reviews)" "$before"
   # The engine parks the ticket, whatever the session says.
   finish 1; dispatch once
-  eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
-  has "$T/d/dispatch.log" "ABC-1: parked: review-cap: the local review still finds DEFECTs, see state/ABC-1.reviews: a.sh:5, a.sh:5"
+  eq "$(state 1 status) $(state 1 reason) $(state 1 why)" "parked review-cap a push was refused because $1"
+  has <(dispatch status) "ABC-1 (review-cap: a push was refused because $1)"
   eventually test -f "$T/notified"
-  has "$T/notified" "parked ABC-1 review-cap: the local review still finds DEFECTs"
+  eq "$(cat "$T/notified")" "parked ABC-1 review-cap: a push was refused because $1"
+}
+test_flat_count_of_local_reviews_parks() {
+  reviewed_session
+  finds DEFECT DEFECT; push_refused "The next review must find fewer than 2."
+  work second; push_refused "the DEFECT count did not drop, from 2 to 2: a.sh:5, a.sh:5"
+  has "$T/err" "- DEFECT at a.sh:5: DEFECT text"
+  grep -qx BASH_MAX_TIMEOUT_MS "$STUB/calls/ABC-1/env" || fail "the session cannot wait for a review"
+  parked_by_the_local_review "the DEFECT count did not drop, from 2 to 2: a.sh:5, a.sh:5"
   [ ! -e "$T/d/push-guard/ABC-1/pushes" ] || fail "counted a push that the review refused, which starts no CI"
   eq "$(jq -r '.findings[0].body' "$T/d/state/ABC-1.reviews" | sort -u)" "DEFECT text"
-  # The log outlives cleanup, and the rounds do not.
+  # The log outlives cleanup, and the reviews do not.
   dispatch cleanup 1 > /dev/null
   eq "$(jq -r .ticket "$T/d/local-reviews.jsonl" | paste -s -d , -)" "ABC-1,ABC-1"
   echo 1 >> "$T/d/queue.txt"; dispatch once; eventually started 2
   push_passes
 }
-test_unparked_ticket_gets_its_fix_attempts_again() {
+test_repeated_defect_of_a_local_review_parks() {
   reviewed_session
-  finds DEFECT
-  push_refused "This is fix attempt 1 of 1."
-  work second; push_refused "End with DISPATCH_RESULT: parked review-cap"
+  finds DEFECT DEFECT DEFECT; push_refused "The next review must find fewer than 3."
+  # The count drops, but one of them is back.
+  jq -n '[{path: "b.sh", line: 7, severity: "DEFECT", body: "still wrong", posted: true}]' > "$STUB/findings.json"
+  work second; push_refused "a DEFECT that was already reported is back: b.sh:7"
+  parked_by_the_local_review "a DEFECT that was already reported is back: b.sh:7"
+}
+test_ceiling_of_local_reviews_parks() {
+  reviewed_session
+  finds DEFECT DEFECT DEFECT DEFECT DEFECT DEFECT; push_refused "fewer than 6"
+  finds DEFECT DEFECT DEFECT DEFECT DEFECT; work second; push_refused "fewer than 5"
+  finds DEFECT DEFECT DEFECT DEFECT; work third; push_refused "fewer than 4"
+  finds DEFECT DEFECT DEFECT; work fourth; push_refused "fewer than 3"
+  finds DEFECT DEFECT; work fifth; push_refused "all 5 reviews are used (REVIEW_CAP)"
+  parked_by_the_local_review "all 5 reviews are used (REVIEW_CAP), and the last one found a DEFECT"
+}
+test_unparked_ticket_gets_its_reviews_again() {
+  reviewed_session
+  finds DEFECT; push_refused "fewer than 1"
+  work second; push_refused "the DEFECT count did not drop, from 1 to 1"
   finish 1; dispatch once
   eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
   echo "$BASE1" > "$STUB/base"
   echo "[{\"headRefOid\": \"$SHA\", \"labels\": {\"nodes\": []}, \"comments\": {\"nodes\": []}, \"reviews\": {\"nodes\": []}, \"marks\": {\"nodes\": []}, \"threads\": {\"nodes\": []}}]" > "$STUB/inputs.json"
   dispatch once; eventually started 2
-  work third; push_refused "This is fix attempt 1 of 1."
+  has <(dispatch status) "reviews=0 defects= "
+  has "$STUB/calls/ABC-1/stdin" "parked: review-cap, because a push was refused because the DEFECT count did not drop"
+  work third; push_refused "fewer than 1"
   finds; work fourth; push_passes
   finish 1 0 "DISPATCH_RESULT: ready 7 $(git -C "$T/wt/abc-1" rev-parse HEAD)"; dispatch once
   eq "$(state 1 status) $(state 1 unparked)" "done "
@@ -2298,7 +2331,7 @@ test_local_review_that_does_not_finish_blocks() {
   push_refused "the local review did not finish"
   [ ! -s "$T/d/state/ABC-1.reviews" ] || fail "counted a round"
   finds
-  touch "$STUB/gh-down"; push_refused "the local review did not finish"; rm "$STUB/gh-down"
+  touch "$STUB/gh-down"; push_refused "could not read the reviews of its pull request"; rm "$STUB/gh-down"
   # An input that it cannot read must not be left out.
   local form
   for form in '${{ x }}' "'\${{ x }}'" 'two\n        lines' '\n        below' '|\n        ${{ x }}' '>-\n        folded' '[a]' '|\n          x\n        # y'; do
@@ -2382,7 +2415,7 @@ test_local_review_uses_the_checked_out_review() {
   has "$STUB/review-stdin" "own review: docs/c#.md"
   has "$STUB/review-args" "the project's"
   finds; work fixed; push_passes
-  eq "$(rounds) $(reviews)" "1 BLOCK 1,2 CLEAN 0 2"
+  eq "$(local_results) $(reviews)" "BLOCK 1,CLEAN 0 2"
 }
 review_from() { # <reference>; ABC-1 commits a workflow that uses this review
   REFERENCE="$1" perl -pe 's/uses: .*claude-review.*/uses: $ENV{REFERENCE}/' "$T/repo/review.yml" > "$T/wt/abc-1/review.yml"
@@ -2882,13 +2915,13 @@ test_only_a_final_verdict_at_the_head_refuses_ready() {
 test_refused_ready_over_a_cap_parks_without_a_round() {
   webhook
   queue 1; dispatch once; eventually started 1
-  echo "round=3 $FIX" >> "$T/d/state/ABC-1.state"
+  used_reviews
   # Also if there is a conflict that has had its round.
   echo "conflict=1 $SHA" >> "$T/d/state/ABC-1.state"
   pr "$FINDINGS | $DISPUTED | $CONFLICT | .isDraft = false"
   finish 1; dispatch once
   eq "$(cat "$STUB/flips")" "7 draft=true"
-  parked_once "no fix round is left under REVIEW_CAP=3: DEFECT at a.sh:5, verdict BLOCK at 0123456"
+  parked_once "no fix round is left because all 5 reviews are used (REVIEW_CAP), and the last one found a DEFECT: DEFECT at a.sh:5, verdict BLOCK at 0123456"
   started 1 || fail "started a round over the cap"
 }
 test_verdict_after_the_last_push_parks() {
@@ -2899,7 +2932,7 @@ test_verdict_after_the_last_push_parks() {
   pr "$FINDINGS | .checks[0].status = \"QUEUED\""
   finish 1; dispatch once
   checked "$FINDINGS | .comments = [verdicts(\"BLOCK at 0123456\")]" parked review-cap ""
-  parked_once "no fix round is left under CI_CAP=1: verdict BLOCK at 0123456"
+  parked_once "no fix round is left because of CI_CAP=1: verdict BLOCK at 0123456"
 }
 test_verdict_counts_at_a_head_without_checks() {
   queue 1; dispatch once; eventually started 1; dispatch hold 1
@@ -3021,6 +3054,9 @@ test_conflict_round_waits_for_blockers_and_slots() {
   eq "$(state 1 status)" running
   has "$STUB/calls/ABC-1/stdin" '"git merge origin/main"'
 }
+used_reviews() { # [number]; ABC-1 has used this many reviews, by default all, and each found fewer DEFECTs
+  jq -nc --argjson n "${1:-5}" 'range($n) | {time: ., head: "\(.)", defects: (5 - .), findings: []}' > "$T/d/state/ABC-1.reviews"
+}
 parked_once() { # <reason of the message>; ABC-1 stays parked, with one message and one event
   local loop
   eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
@@ -3031,10 +3067,10 @@ parked_once() { # <reason of the message>; ABC-1 stays parked, with one message 
   eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
 }
 test_review_cap_parks_instead_of_another_round() {
-  local defect="$FINDINGS | .isDraft = false | .threads = [found(\"DEFECT\")]" reason="no fix round is left under REVIEW_CAP=3: DEFECT at a.sh:5"
+  local defect="$FINDINGS | .isDraft = false | .threads = [found(\"DEFECT\")]" reason="no fix round is left because all 5 reviews are used (REVIEW_CAP), and the last one found a DEFECT: DEFECT at a.sh:5"
   webhook
   reported
-  echo "round=3 $FIX" >> "$T/d/state/ABC-1.state" # the default cap
+  used_reviews
   # Not before the pull request is a draft, because the engine leaves that of a parked ticket alone.
   touch "$STUB/flip-down"
   checked "$defect" in_review "$reason" ""
@@ -3049,9 +3085,10 @@ test_review_cap_parks_instead_of_another_round() {
 }
 test_last_round_under_the_cap_runs() {
   reported
-  echo "round=2 $FIX" >> "$T/d/state/ABC-1.state"
+  used_reviews 4
   checked "$FINDINGS | .threads = [found(\"DEFECT\")]" running "" ""
-  eq "$(state 1 round)" "3 $SHA"
+  eq "$(state 1 round)" "1 $SHA"
+  used_reviews
   # At the cap, a NIT needs no round, and a pull request without open findings goes on.
   eventually started 2; finish 1; dispatch once
   checked "$FINDINGS | .threads = [found(\"NIT\")]" in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
@@ -3091,18 +3128,19 @@ test_ci_cap_stops_pushes_and_parks() {
 test_new_input_gives_a_capped_ticket_its_caps_again() {
   config CI_CAP=1
   parked_with_inputs review-cap
-  echo "round=3 $FIX" >> "$T/d/state/ABC-1.state"
+  used_reviews
   echo "$SHA" > "$T/d/push-guard/ABC-1/pushes"
   inputs '.[0].comments.nodes += [owner(2; "Go on.")]'; dispatch once; eventually started 2
-  eq "$(state 1 round)" "0 $FIX"
+  has <(dispatch status) "reviews=0 defects= "
   commit one; session_git push -q origin HEAD || fail "refused a push after a new input"
 }
 test_new_input_keeps_the_caps_of_another_reason() {
   parked_with_inputs awaiting-human
-  echo "round=3 $FIX" >> "$T/d/state/ABC-1.state"
+  used_reviews
   echo "$SHA" > "$T/d/push-guard/ABC-1/pushes"
   inputs '.[0].comments.nodes += [owner(2; "Go on.")]'; dispatch once; eventually started 2
-  eq "$(state 1 round) $(cat "$T/d/push-guard/ABC-1/pushes")" "3 $FIX $SHA"
+  has <(dispatch status) "reviews=5 defects=5,4,3,2,1"
+  eq "$(cat "$T/d/push-guard/ABC-1/pushes")" "$SHA"
 }
 test_reason_of_the_session_counts_after_a_refused_push() {
   webhook
@@ -3139,6 +3177,167 @@ END
   has <(cat "$T/err1" "$T/err2") "the ticket has used its 1 pushes (CI_CAP)"
   [ -e "$T/d/push-guard/ABC-1/refused" ] || fail "did not tell the engine about the refused push"
 }
+parked_because() { # <why>
+  eq "$(state 1 status) $(state 1 reason)" "parked review-cap"
+  case "$(state 1 why)" in "$1"*) ;; *) fail "parked because: $(state 1 why)" ;; esac
+}
+CI_HEADS=(aaaaaaa1111111111111111111111111111111aa ddddddd4444444444444444444444444444444dd eeeeeee5555555555555555555555555555555ee)
+ci_finds() { # <number> <open DEFECTs> <new DEFECTs> [head] [number of the review that found the others]; the CI has reviewed ABC-1
+  local head="${4:-${CI_HEADS[$1 - 1]}}"
+  pr "$FINDINGS | .headRefOid = \"$head\" | .oid = \"$head\" | .isDraft = false |
+    .commits = [{oid: \"$head\", committedDate: \"2026-01-01T00:00:00Z\", parents: {totalCount: 1}}] |
+    .threads = [range($2) | . as \$n | found(\"DEFECT\") | .line = 10 * $1 + \$n] |
+    .comments = [comment(1; review(\"<!-- claude-review -->\\n<!-- claude-review-head: $head $SHA eA== 0 -->\\n<!-- claude-review-history: $1 1 x -->\\n\" +
+      \"<!-- claude-review-history: 99 1 x -->\\n\" +
+      \"**Verdict: \" + (if $2 > 0 then \"BLOCK\" else \"CLEAN\" end) + \"** at \`${head:0:7}\`\\n\\n- DEFECT: $2\\n\"))]"
+  # An earlier comment keeps its URL.
+  jq "(.threads | to_entries) as \$all | .threads = [\$all[] | .key as \$n | .value |
+    .first.nodes[0].url = \"https://r/\(if \$n < $3 then $1 else ${5:-$1 - 1} end)-\(\$n)\"]" "$STUB/pr.json" > "$STUB/pr.tmp" && mv -f "$STUB/pr.tmp" "$STUB/pr.json"
+}
+ci_review() { # <number> <open DEFECTs> <new DEFECTs>; the session of ABC-1 ends after that review
+  ci_finds "$@"
+  finish 1 0 "DISPATCH_RESULT: ready 7 ${CI_HEADS[$1 - 1]}"; dispatch once; dispatch once
+}
+test_converging_reviews_of_the_ci_go_on_past_two() {
+  queue 1; dispatch once; eventually started 1
+  ci_review 1 3 3; eventually started 2
+  ci_review 2 2 2; eventually started 3
+  has <(dispatch status) "reviews=2 defects=3,2 "
+  ci_review 3 1 1; eventually started 4
+  eq "$(state 1 status)" running
+  has <(dispatch status) "reviews=3 defects=3,2,1 "
+}
+test_flat_count_of_the_ci_parks() {
+  queue 1; dispatch once; eventually started 1
+  ci_review 1 2 2; eventually started 2
+  ci_review 2 2 2
+  parked_because "no fix round is left because the DEFECT count did not drop, from 2 to 2: a.sh:20, a.sh:21"
+  started 2 || fail "started a round without progress"
+}
+test_repeated_defect_of_the_ci_parks() {
+  queue 1; dispatch once; eventually started 1
+  ci_review 1 3 3; eventually started 2
+  # Two are left, and only one of them is new.
+  ci_review 2 2 1
+  parked_because "no fix round is left because a DEFECT that was already reported is back"
+}
+test_second_review_of_a_head_that_still_has_a_defect_parks() {
+  queue 1; dispatch once; eventually started 1
+  ci_review 1 3 3; eventually started 2
+  # The session only answered and asked for a new review, which still finds one.
+  ci_finds 2 1 1 "${CI_HEADS[0]}"
+  commit fixed; refused_by_reviews "a DEFECT that was already reported is back"
+  finish 1; dispatch once
+  parked_because "a push was refused because a DEFECT that was already reported is back"
+}
+test_new_input_gives_a_ticket_its_reviews_of_the_ci_again() {
+  parked_with_inputs review-cap
+  jq -nc 'range(5) | {pr: 7, ci: (. + 1), time: ., head: "\(.)", defects: (5 - .), findings: []}' > "$T/d/state/ABC-1.ci-reviews"
+  has <(dispatch status) "reviews=5 defects=5,4,3,2,1 "
+  inputs '.[0].comments.nodes += [owner(2; "Go on.")]'; dispatch once; eventually started 2
+  has <(dispatch status) "reviews=0 defects= "
+  ci_finds 6 2 2 "${CI_HEADS[0]}"
+  commit fixed; session_git push -q origin HEAD || fail "refused a push after a new input"
+  has <(dispatch status) "reviews=1 defects=2 "
+}
+test_review_that_the_ci_finished_after_the_park_does_not_count_after_a_new_input() {
+  parked_with_inputs review-cap
+  jq -nc '{pr: 7, ci: 1, time: 1, head: "a", defects: 2, findings: []}' > "$T/d/state/ABC-1.ci-reviews"
+  ci_finds 2 1 1
+  inputs '.[0].comments.nodes += [owner(2; "Go on.")]'
+  touch "$STUB/reviews-down"; dispatch once
+  eq "$(state 1 status)" parked
+  has <(dispatch status) "reviews=1 defects=2 "
+  rm "${STUB:?}/reviews-down"; dispatch once; eventually started 2
+  has <(dispatch status) "reviews=0 defects= "
+  # The first new one has as many DEFECTs as that review, which is no lack of progress.
+  ci_finds 3 1 1; commit fixed; session_git push -q origin HEAD || fail "compared with a review before the new input"
+  has <(dispatch status) "reviews=1 defects=1 "
+}
+test_damaged_record_of_the_reviews_starts_again_after_a_new_input() {
+  parked_with_inputs review-cap
+  ci_finds 5 2 2 "${CI_HEADS[0]}"
+  echo "no JSON" > "$T/d/state/ABC-1.ci-reviews"
+  echo "no JSON" > "$T/d/state/ABC-1.reviews"
+  commit one; ! session_git push -q origin HEAD 2> "$T/err" || fail "the push was not refused"
+  has "$T/err" "dispatch: refused to push, because the record of the reviews is damaged"
+  inputs '.[0].comments.nodes += [owner(2; "Go on.")]'; dispatch once; eventually started 2
+  eq "$(cat "$T/d/state/ABC-1.reviews.damaged" "$T/d/state/ABC-1.ci-reviews.damaged")" $'no JSON\nno JSON'
+  has <(dispatch status) "reviews=0 defects= "
+  session_git push -q origin HEAD || fail "refused a push after a new input"
+}
+test_defect_of_the_ci_that_is_back_after_a_clean_review_parks() {
+  queue 1; dispatch once; eventually started 1
+  ci_finds 1 1 1; commit one; session_git push -q origin HEAD || fail "refused the first fix"
+  ci_finds 2 0 0; commit two; session_git push -q origin HEAD || fail "refused a push after a clean review"
+  ci_finds 3 1 0 "" 1; commit three; refused_by_reviews "a DEFECT that was already reported is back"
+}
+test_review_of_the_ci_counts_before_the_local_ones_of_newer_heads() {
+  queue 1; dispatch once; eventually started 1
+  jq -nc --arg head "${CI_HEADS[0]}" '{time: 10, head: $head, defects: 0, findings: []}, {time: 20, head: "b", defects: 1, findings: []}' \
+    > "$T/d/state/ABC-1.reviews"
+  ci_finds 1 2 2; commit one; session_git push -q origin HEAD || fail "the count dropped from 2 to 1"
+  has <(dispatch status) "reviews=3 defects=0,2,1 "
+}
+test_reviews_of_a_replaced_pull_request_count_from_one_again() {
+  queue 1; dispatch once; eventually started 1
+  jq -nc 'range(3) | {pr: 7, ci: (. + 1), time: ., head: "\(.)", defects: (9 - .), findings: []}' > "$T/d/state/ABC-1.ci-reviews"
+  ci_finds 1 2 2; jq '.number = 8' "$STUB/pr.json" > "$STUB/pr.tmp" && mv -f "$STUB/pr.tmp" "$STUB/pr.json"
+  commit one; session_git push -q origin HEAD || fail "the count dropped from 7 to 2"
+  has <(dispatch status) "reviews=4 defects=9,8,7,2 "
+  ci_finds 2 2 2; jq '.number = 8' "$STUB/pr.json" > "$STUB/pr.tmp" && mv -f "$STUB/pr.tmp" "$STUB/pr.json"
+  commit two; refused_by_reviews "the DEFECT count did not drop, from 2 to 2"
+  has <(dispatch status) "reviews=5 defects=9,8,7,2,2 "
+}
+test_review_of_the_ci_without_a_number_is_the_first() {
+  queue 1; dispatch once; eventually started 1
+  ci_finds 1 2 2
+  jq '.comments[0].body |= gsub("<!-- claude-review-history[^\n]*\n"; "")' "$STUB/pr.json" > "$STUB/pr.tmp" && mv -f "$STUB/pr.tmp" "$STUB/pr.json"
+  # GitHub answers for the reviews only after the session has ended.
+  touch "$STUB/reviews-down"; finish 1 0 "DISPATCH_RESULT: ready 7 ${CI_HEADS[0]}"; dispatch once
+  eq "$(state 1 status)" "done"
+  rm "${STUB:?}/reviews-down"; dispatch once; eventually started 2
+  has <(dispatch status) "reviews=1 defects=2 "
+}
+test_no_round_starts_before_the_reviews_are_read() {
+  queue 1; dispatch once; eventually started 1
+  ci_review 1 2 2; eventually started 2
+  touch "$STUB/reviews-down"
+  ci_review 2 2 2
+  eq "$(state 1 status) $(state 1 reason)" "in_review could not read the reviews of PR #7"
+  started 2 || fail "started a round without the last review"
+  rm "${STUB:?}/reviews-down"; dispatch once
+  parked_because "no fix round is left because the DEFECT count did not drop, from 2 to 2"
+}
+test_unreadable_record_of_the_reviews_parks_instead_of_a_round() {
+  reported
+  echo "no JSON" > "$T/d/state/ABC-1.reviews"
+  checked "$FINDINGS | .threads = [found(\"DEFECT\")]" parked review-cap ""
+  parked_because "no fix round is left because the engine could not read its reviews, see dispatch.log"
+  started 1 || fail "started a round"
+}
+test_local_reviews_and_those_of_the_ci_have_one_ceiling() {
+  queue 1; dispatch once; eventually started 1
+  jq -nc 'range(4) | {time: ., head: "\(.)", defects: (9 - .), findings: []}' > "$T/d/state/ABC-1.reviews"
+  ci_review 1 1 1
+  parked_because "no fix round is left because all 5 reviews are used (REVIEW_CAP), and the last one found a DEFECT"
+  has <(dispatch status) "reviews=5 defects=9,8,7,6,1 "
+}
+test_push_after_reviews_of_the_ci_without_progress_is_refused() {
+  queue 1; dispatch once; eventually started 1
+  commit one; session_git push -q origin HEAD || fail "refused the first push"
+  # Two pushes at once can both record a review.
+  jq -nc '{pr: 7, ci: 1, time: 1, head: "a", defects: 2, findings: []} | ., .' > "$T/d/state/ABC-1.ci-reviews"
+  commit again; session_git push -q origin HEAD || fail "counted a review twice"
+  jq -nc '{pr: 7, ci: 1, time: 1, head: "a", defects: 1, findings: []}, {pr: 7, ci: 2, time: 2, head: "b", defects: 1, findings: []}' > "$T/d/state/ABC-1.ci-reviews"
+  commit two; refused_by_reviews "the DEFECT count did not drop, from 1 to 1"
+  finish 1 0 ""; dispatch once
+  parked_because "a push was refused because the DEFECT count did not drop, from 1 to 1"
+}
+refused_by_reviews() { # <why>
+  ! session_git push -q origin HEAD 2> "$T/err" || fail "the push was not refused"
+  has "$T/err" "dispatch: refused to push, because $1"
+}
 test_ci_cap_alone_parks_instead_of_a_round() {
   webhook
   over_ci_cap
@@ -3146,7 +3345,7 @@ test_ci_cap_alone_parks_instead_of_a_round() {
   checked '.isDraft = false | .checks[0].status = "QUEUED"' in_review "checks are still running" ""
   checked "$FINDINGS | .isDraft = false | .threads = [found(\"DEFECT\")]" parked review-cap "7 draft=true"
   eq "$(state 1 round)" ""
-  parked_once "no fix round is left under CI_CAP=1: DEFECT at a.sh:5"
+  parked_once "no fix round is left because of CI_CAP=1: DEFECT at a.sh:5"
 }
 test_ci_cap_parks_instead_of_a_conflict_round() {
   webhook
@@ -3155,24 +3354,33 @@ test_ci_cap_parks_instead_of_a_conflict_round() {
   checked . in_review "PR #7 is marked ready, not confirmed yet" "7 draft=false"
   echo "$SHA" > "$T/d/push-guard/ABC-1/pushes"
   checked "$CONFLICT | .isDraft = false" parked review-cap "7 draft=true"
-  parked_once "PR #7 has merge conflicts, and no round is left under CI_CAP=1"
+  parked_once "PR #7 has merge conflicts, and no round is left because of CI_CAP=1"
 }
 test_conflict_round_is_no_way_around_the_review_cap() {
   local other="${SHA%7}8"
   webhook
   reported
-  echo "round=3 $FIX" >> "$T/d/state/ABC-1.state"
+  used_reviews
   checked "$FINDINGS | $CONFLICT | .threads = [found(\"DEFECT\")] | .headRefOid = \"$other\"" in_review \
     "the head is $other, not the reported $SHA" ""
   # GitHub may start no checks while there is a conflict, and the findings count all the same.
   checked "$FINDINGS | $CONFLICT | .isDraft = false | .checks = [] | .threads = [found(\"DEFECT\")]" parked review-cap "7 draft=true"
-  parked_once "PR #7 has merge conflicts, and no round is left under REVIEW_CAP=3"
+  parked_once "PR #7 has merge conflicts, and no round is left because all 5 reviews are used (REVIEW_CAP), and the last one found a DEFECT"
 }
 test_conflict_without_a_blocking_finding_needs_no_fix_round() {
   reported
-  echo "round=3 $FIX" >> "$T/d/state/ABC-1.state"
+  used_reviews 4
   checked "$FINDINGS | $CONFLICT | .threads = [found(\"NIT\")]" running "" ""
   has "$T/d/dispatch.log" "ABC-1: conflict round 1: PR #7 has merge conflicts"
+  eventually started 2; commit merged; session_git push -q origin HEAD || fail "refused the push of the round"
+}
+test_conflict_round_whose_push_would_be_refused_does_not_start() {
+  webhook
+  reported
+  used_reviews
+  checked "$FINDINGS | $CONFLICT | .threads = [found(\"NIT\")]" parked review-cap ""
+  parked_once "PR #7 has merge conflicts, and no round is left because all 5 reviews are used (REVIEW_CAP), and the last one found a DEFECT"
+  ! session_git push -q origin HEAD 2> "$T/err" || fail "the push was not refused"
 }
 test_project_hook_that_refuses_uses_no_push() {
   config CI_CAP=1
@@ -3317,14 +3525,14 @@ test_two_self_reviews_at_once_are_not_both_the_first() {
   eq "$(self_reviews)" 1
   has "$T/d/dispatch.log" "ABC-1: refused a self-review (review): the first one before this push found nothing that blocks"
 }
-test_no_push_gets_more_than_two_reviews_with_the_local_review() {
+test_self_reviews_are_refused_with_the_local_review() {
   local refusal why="every push runs the local review already"
   reviewed_session
   has "$STUB/calls/ABC-1/stdin" "Do not review the diff in any other way"
   ! grep -qF self-review.sh "$STUB/calls/ABC-1/stdin" || fail "offers a review that is always refused"
   self_finds DEFECT blocking; finds DEFECT
   # Each kind is tried before the first push and after each refused one, always with a new high-risk diff.
-  for refusal in "This is fix attempt 1 of 1." "parked review-cap" "parked review-cap"; do
+  for refusal in "fewer than 1" "parked review-cap" "parked review-cap"; do
     change src/auth/login.sh
     refused_self_review "$why" interrogate
     refused_self_review "$why"

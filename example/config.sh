@@ -24,8 +24,8 @@ PROGRESS_TIMEOUT=2400
 #AUTO_COMPACT_WINDOW=200000
 # No limit if unset.
 #MAX_TURNS=300
-# Fix rounds of a ticket before it is parked.
-#REVIEW_CAP=3
+# Reviews of a ticket in total, local ones and those of the CI, before it is parked.
+#REVIEW_CAP=5
 # Pushes of a ticket, which each start CI, before it is parked.
 #CI_CAP=10
 # Rules for self-reviews.
