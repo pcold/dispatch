@@ -3,7 +3,7 @@ package dev.pmcb.dispatch
 import dev.pmcb.dispatch.process.Outcome
 import java.io.IOException
 
-class FakeGit(private val repository: String) {
+class FakeGit(var repository: String) {
     var publishedConfig = ""
     var fetchedConfig: String? = null
     var fetchWarning = ""

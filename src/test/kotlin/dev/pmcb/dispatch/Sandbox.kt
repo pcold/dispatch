@@ -2,6 +2,7 @@ package dev.pmcb.dispatch
 
 import dev.pmcb.dispatch.process.FakeProcessRunner
 import dev.pmcb.dispatch.process.Outcome
+import dev.pmcb.dispatch.process.ProcessRunner
 import java.io.ByteArrayOutputStream
 import java.io.PrintStream
 import java.nio.file.Path
@@ -34,7 +35,8 @@ class Sandbox : AutoCloseable {
     val clock = TestClock(Instant.parse("2026-01-02T03:04:05.678Z"))
     val git = FakeGit("$root/repo")
     val runner = FakeProcessRunner(mapOf("git" to git::run, "gh" to ::unexpected, "claude" to ::unexpected))
-    private val machineFile = root.resolve("machine.sh")
+    val environment = mutableMapOf("HOME" to "$root/home")
+    val machineFile: Path = root.resolve("machine.sh")
 
     init {
         root.resolve("prompt.md").writeText("Do @@TICKET@@ on @@BRANCH@@. Gate: @@GATES@@\n")
@@ -56,9 +58,12 @@ class Sandbox : AutoCloseable {
 
     fun dispatchWith(arguments: List<String>): Run {
         val errors = ByteArrayOutputStream()
-        val cli = Cli(runner, clock, mapOf("HOME" to "$root/home"), PrintStream(errors))
+        val cli = Cli(runner, clock, environment, PrintStream(errors))
         return Run(cli.run(arguments), errors.toString())
     }
+
+    internal fun load(command: String = "install", runner: ProcessRunner = this.runner): Config =
+        ConfigLoader(runner, clock, environment, System.err).load("$machineFile", command)
 
     fun treeOf(folder: Path): List<String> =
         folder.walk(PathWalkOption.INCLUDE_DIRECTORIES).map {

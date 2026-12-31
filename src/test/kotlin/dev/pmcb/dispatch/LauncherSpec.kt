@@ -4,8 +4,14 @@ import dev.pmcb.dispatch.process.Command
 import dev.pmcb.dispatch.process.Outcome
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import java.nio.file.attribute.PosixFilePermissions
+import kotlin.io.path.createParentDirectories
 import kotlin.io.path.getPosixFilePermissions
+import kotlin.io.path.readText
+import kotlin.io.path.setPosixFilePermissions
+import kotlin.io.path.writeText
 
 class LauncherSpec : FunSpec({
     val launcher = checkNotNull(System.getProperty("launcher"))
@@ -26,6 +32,28 @@ class LauncherSpec : FunSpec({
 
             origin.runner.run(Command(listOf(launcher, "$root/machine.sh", "status"))) shouldBe
                 Outcome(1, errors = "dispatch: not ported yet: status\n")
+        }
+    }
+
+    test("a git hook of the clone does not get the secrets") {
+        sandbox {
+            val origin = TestRepository(root.resolve("origin"))
+            origin.write(".dispatch/config.sh", git.publishedConfig)
+            origin.commit()
+            origin.git("clone", "-q", "${origin.folder}", "$root/repo")
+            val hook = root.resolve("repo/.git/hooks/reference-transaction").createParentDirectories()
+            hook.writeText("#!/bin/sh\nenv >> '$root/hook-env'\n")
+            hook.setPosixFilePermissions(PosixFilePermissions.fromString("rwx------"))
+            origin.commit()
+            machine("DISPATCH_WEBHOOK_SECRET=hidden-value")
+            val secrets = listOf("LINEAR_API_KEY", "DISPATCH_WEBHOOK_URL", "DISPATCH_WEBHOOK_SECRET")
+            val install = Command(listOf(launcher, "$machineFile", "install"), secrets.associateWith { "hidden-value" })
+
+            origin.runner.run(install) shouldBe Outcome(0)
+
+            val environment = root.resolve("hook-env").readText()
+            environment shouldContain "PATH="
+            (secrets + "hidden-value").forEach { environment shouldNotContain it }
         }
     }
 

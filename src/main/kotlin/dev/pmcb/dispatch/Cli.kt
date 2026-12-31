@@ -1,6 +1,7 @@
 package dev.pmcb.dispatch
 
 import dev.pmcb.dispatch.process.ProcessRunner
+import dev.pmcb.dispatch.process.secrets
 import java.io.IOException
 import java.io.PrintStream
 import java.nio.file.InvalidPathException
@@ -15,7 +16,7 @@ private class Refusal(message: String, cause: Throwable? = null) : Exception(mes
 internal fun refuse(message: String): Nothing = throw Refusal(message)
 
 class Cli(runner: ProcessRunner, clock: Clock, environment: Map<String, String>, private val errors: PrintStream) {
-    private val loader = ConfigLoader(runner, clock, environment.filterKeys { it == "HOME" }, errors)
+    private val loader = ConfigLoader(runner, clock, environment.filterKeys { it in secrets + "HOME" }, errors)
 
     @Suppress("CaughtExceptionLogging") // -- this prints the message for the user, as die does in dispatch.sh
     fun run(arguments: List<String>): Int {
@@ -47,7 +48,7 @@ class Cli(runner: ProcessRunner, clock: Clock, environment: Map<String, String>,
 
     private fun install(config: Config) {
         val queue = config.home.resolve("queue.txt")
-        val all = folders.map(config.home::resolve) + listOfNotNull(config.worktrees, config.slots)
+        val all = folders.map(config.home::resolve) + listOfNotNull(config.worktrees, config.slots?.folder)
         orRefuse("could not create the state directories") { all.forEach { it.createDirectories() } }
         orRefuse("could not create $queue") { queue.toFile().appendText("") }
     }

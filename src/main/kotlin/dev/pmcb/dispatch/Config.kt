@@ -12,6 +12,7 @@ import kotlin.io.path.isDirectory
 import kotlin.io.path.isReadable
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
+import kotlin.time.Duration
 
 private const val PROJECT_FILE = ".dispatch/config.sh"
 private val machinePaths = listOf("REPO_DIR", "DISPATCH_HOME", "WORKTREE_ROOT")
@@ -24,7 +25,57 @@ private val projectKeys =
     REVIEW_CONTRACT HIGH_RISK_PATHS AUTO_COMPACT_WINDOW PULL_LABEL PULL_STATE PULL_OWNER TICKET_TEMPLATE
 """.trim().split(Regex("\\s+")).toSet()
 
-internal data class Config(val home: Path, val worktrees: Path, val slots: Path?)
+internal data class Config(
+    val repository: Path,
+    val home: Path,
+    val worktrees: Path,
+    val linearTeam: String,
+    val githubRepository: String,
+    val promptFile: Path,
+    val gates: String,
+    val localReview: String?,
+    val baseBranch: String,
+    val branchPrefix: String,
+    val maxJobs: Long,
+    val slots: SlotLimit?,
+    val model: String,
+    val mode: String?,
+    val permissionMode: String,
+    val buildLock: Path?,
+    val loopSleep: Duration,
+    val stallTimeout: Duration,
+    val progressTimeout: Duration,
+    val jobBudget: Duration,
+    val maxTurns: Long?,
+    val autoCompactWindow: Long,
+    val maxResumes: Long,
+    val reviewCap: Long,
+    val ciCap: Long,
+    val reviewContract: String,
+    val highRiskPaths: List<String>,
+    val reviewChecks: List<String>,
+    val findingLabels: List<String>,
+    val defersNits: Boolean,
+    val ruleAfterDefects: Long,
+    val ruleAfterNits: Long,
+    val pullLabel: String?,
+    val pullState: String,
+    val pullOwner: String?,
+    val ticketTemplate: String,
+    val findingsGate: Path?,
+    val notifyCommand: Path?,
+    val linearApiKey: Secret?,
+    val webhook: Webhook?,
+)
+
+internal data class SlotLimit(val folder: Path, val maxJobs: Long)
+
+internal data class Webhook(val url: Secret, val secret: Secret)
+
+@JvmInline
+internal value class Secret(val value: String) {
+    override fun toString(): String = "[secret]"
+}
 
 internal class ConfigLoader(
     private val runner: ProcessRunner,
@@ -38,25 +89,16 @@ internal class ConfigLoader(
         val machine = loadKeys(machineFile, path.readText(), machineKeys, inherited)
         machinePaths.forEach { key ->
             if (machine[key].isNullOrEmpty()) refuse("config: $key is required in $machineFile")
-            requireAbsolute(key, machine)
+            if (!isAbsoluteOrEmpty(machine.getValue(key))) refuse("config: $key $ABSOLUTE")
         }
         val repository = machine.getValue("REPO_DIR")
         val home = Path.of(machine.getValue("DISPATCH_HOME"))
         if (!git(repository, "rev-parse", "--git-dir").succeeded) refuse("config: REPO_DIR is not a git repository")
-        val values = loadProject(repository, home, command, machine)
-        val required = listOf("LINEAR_TEAM", "GH_REPO", "PROMPT_FILE", "GATES")
-        required.find { values[it].isNullOrEmpty() }?.let { refuse("config: $it is required") }
-        val advice = "Set it to \"\" to turn the local review off"
-        if ("LOCAL_REVIEW" !in values) refuse("config: LOCAL_REVIEW is required. $advice")
-        listOf("PROMPT_FILE", "SLOT_DIR").forEach { requireAbsolute(it, values) }
-        val prompt = values.getValue("PROMPT_FILE")
-        if (command != "install" && !Path.of(prompt).isReadable()) refuse("config: cannot read PROMPT_FILE $prompt")
-        val slots = values["SLOT_DIR"]?.ifEmpty { null }?.let(Path::of)
-        return Config(home, Path.of(values.getValue("WORKTREE_ROOT")), slots)
+        return configOf(loadProject(repository, home, command, machine), command)
     }
 
     private fun loadProject(repository: String, home: Path, command: String, machine: Values): Values {
-        if (command in setOf("install", "run", "once")) update(repository, home, command)
+        update(repository, home, command)
         val committed = git(repository, "cat-file", "blob", "refs/remotes/origin/HEAD:$PROJECT_FILE")
         val missing = "config: no $PROJECT_FILE on the default branch of origin in $repository"
         if (!committed.succeeded) refuse("$missing. If it is there now, run install")
@@ -80,10 +122,6 @@ internal class ConfigLoader(
         } catch (error: IOException) {
             errors.println("dispatch: could not write dispatch.log: ${error.message}")
         }
-
-    private fun requireAbsolute(key: String, values: Values) {
-        if (!values[key].orEmpty().ifEmpty { "/" }.startsWith("/")) refuse("config: $key must be an absolute path")
-    }
 
     private fun git(repository: String, vararg arguments: String) =
         runner.run(Command(listOf("git", "-C", repository) + arguments))

@@ -899,9 +899,11 @@ without `LOCAL_REVIEW`.
 ## Kotlin port
 
 `dispatch.sh` is the engine. A Kotlin version with the same commands, messages and files replaces it step by step. Only
-`install` works so far, without a check of the format of every config value. `./gradlew installDist` writes
-`build/install/dispatch/bin/dispatch`, which runs Java in a UTF-8 locale. `./gradlew check` runs the tests, lint and the
-checks below. It needs `origin/main`, JDK 25, and JDK 21 for [its plugins](https://github.com/pcold/gradle-conventions).
+`install` works so far. Every command fetches and reads the config again, so this version keeps no copy of it.
+
+`./gradlew installDist` writes `build/install/dispatch/bin/dispatch`, which runs Java in a UTF-8 locale.
+`./gradlew check` runs the tests, lint and the checks below. It needs `origin/main`, JDK 25, and JDK 21 for
+[its plugins](https://github.com/pcold/gradle-conventions).
 
 [tests/kotlin-test-map.tsv](tests/kotlin-test-map.tsv) has a line for each ported bash test: its name, a tab, and the
 Kotlin tests that replace it, as `<spec class>#<test name>` with commas between them. `check` fails if one of these did
