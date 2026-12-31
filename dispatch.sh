@@ -238,14 +238,14 @@ done,in_review,ready_to_merge,waiting,stuck,parked,session-starting branch-none,
 "
 
 # Every other reason why a ticket stops, one in each row: a name for the code, the status that the ticket gets, and the
-# text for the user. "/review-cap" is the rule that the engine parks the ticket under, and it comes before the text. What is
-# in <> varies, or can be missing. The three texts about reviews come from reviews.sh.
+# text for the user. In "parked/<rule>", the engine parks the ticket under that rule, which comes before the text. What is in
+# <> varies, or can be missing. The three texts about reviews come from reviews.sh.
 # docs/workflow.md explains these reasons and those of the rows with the action "park" above. tests/run.sh compares them.
 STOP_REASONS="
 review-cap parked review-cap
 size-limit parked size-limit
 nit-hold parked nit-hold
-awaiting-human parked awaiting-human
+awaiting-human parked awaiting-human<: what a person must decide>
 blocked-by parked blocked-by:<ticket>
 blocker-canceled parked blocker-canceled:<ticket>
 blocker-again parked/awaiting-human its session reported blocked-by:<ticket> again after it was resumed because that is finished
@@ -319,23 +319,30 @@ check_reason() { # <ticket> <status> <text>; only logs a reason without a row, a
     -e 's/^[^ ]+ parked\/([^ ]+) /- parked \1: /' -e 's/<[^>]*>/*/g' -e "s/^[^ ]+ $2 //p")"
   log "$1: undeclared stop reason: $2 $3"
 }
-park() { # <ticket> <rule> [detail]; fails if the event is not saved, so that the next pass tries again
+park() { # <ticket> <rule> [detail]; fails if a pull request stays ready or the event is not saved, so that the next pass tries again
   local note="$2${3:+: $3}" key
+  # A ticket that never started has no branch.
+  [ -z "$(sget "$1" branch)" ] || draft_before "$1" parking "$2" || return 1
   # The result of an attempt can park the ticket only once, so its number keeps a second try from sending the event again.
   key="$(sget "$1" attempt)"
   [[ "$2" != blocker-canceled:* ]] || key="$key-$(date +%s)" # without a result, so each time is an event of its own
   queue_event parked "$1" "" "" "$note" "$key" || return 1
   sset "$1" unparked ""
   [[ "$2" != blocked-by:* ]] || sset "$1" blocker "${2#*:}"
+  sset "$1" reason "$2"
+  sset "$1" why "${3:-}"
+  # If it fails, the ticket is parked anyway, because it would keep its slot for as long as GitHub refuses. check_prs tries again.
+  show_parked "$1"
   # If it is parked already, a decision of a person that no pass has seen yet must still count.
   # If GitHub does not answer, the next pass records them.
   [ "$(sget "$1" status)" = parked ] || sset "$1" inputs "$(park_inputs "$1")"
-  sset "$1" reason "$2"
-  sset "$1" why "${3:-}"
   set_status "$1" parked
   check_reason "$1" parked "$note"
   log "$1: parked: $note"
   notify parked "$1" "$note"
+}
+park_note() { # <ticket>; prints why it is parked, as "<rule>" or "<rule>: <detail>"
+  printf '%s%s' "$(sget "$1" reason)" "$(sget "$1" why | sed 's/^./: &/')"
 }
 notify() { # <stuck|parked> <ticket> <reason>; called once, when the ticket gets the status
   # In the background, so that a slow command cannot stop the loop.
@@ -675,12 +682,56 @@ draft_before() { # <ticket> <resume-queued|retry-queued|parking> [detail]; if a 
   pr_action "$1" "$2" branch-open - - "" "" "${3:-}"
   [ "$action" != draft ] || draft_branch_prs "$1" "$(sget "$1" branch)" "$reason"
 }
-branch_pr() { # <branch>; prints "open", "merged <pr> <sha>" or "none", or nothing if GitHub does not answer
+branch_pr() { # <branch>; prints "open <pr> <sha>", "merged <pr> <sha>", "none <pr> <sha>" if one is closed, or "none", or
+  # nothing if GitHub does not answer.
   # GitHub compares only the name, and anyone can open a pull request from a fork that has a branch of the same name.
   gh pr list -R "$GH_REPO" --head "$1" --state all --json number,state,headRefOid,isCrossRepository \
     < /dev/null 2>> "$DISPATCH_HOME/dispatch.log" |
-    jq -r 'map(select(.isCrossRepository != true)) | if any(.[]; .state == "OPEN") then "open"
-      else ([.[] | select(.state == "MERGED") | "merged \(.number) \(.headRefOid)"][0] // "none") end'
+    jq -r 'map(select(.isCrossRepository != true) | {(.state): "\(.number) \(.headRefOid)"}) | reverse | add // {} |
+      if .OPEN then "open \(.OPEN)" elif .MERGED then "merged \(.MERGED)" else "none \(.CLOSED // "")" end'
+}
+OWN_DRAFT="🤖 dispatch: The engine opened this draft" # the start of its text, which check_inputs looks for
+open_draft() { # <ticket> <branch>; opens a draft for commits that have no pull request, so that GitHub shows the ticket
+  local title
+  [ -n "$(git -C "$REPO_DIR" rev-list -n 1 "refs/heads/$2" --not "refs/remotes/origin/$BASE_BRANCH" 2> /dev/null)" ] || return 0
+  # Without the hooks, which could stop the loop for minutes or refuse the push again in every pass. So no local review has
+  # passed this head, and it cannot become ready.
+  [ -z "$LOCAL_REVIEW" ] || : >> "$STATE/$1.reviews" || return 1
+  # If it fails, the branch can still be on origin, with other commits.
+  git -C "$REPO_DIR" push -q --no-verify origin "refs/heads/$2:refs/heads/$2" < /dev/null 2>> "$DISPATCH_HOME/dispatch.log" ||
+    log "$1: could not push $2 to open its pull request"
+  title="$(awk 'NF { print; exit }' "$TICKETS/$1.md" | sed 's/^#* *//')"
+  case "$title" in "$1" | "$1:"* | "$1 "*) ;; *) title="$1: $title" ;; esac
+  gh pr create -R "$GH_REPO" --draft --base "$BASE_BRANCH" --head "$2" --title "$(public_text 200 "$title")" \
+    --body "$OWN_DRAFT because $1 is parked and its branch had no pull request. The commit status \`dispatch/state\` says why it is parked." \
+    < /dev/null > /dev/null 2>> "$DISPATCH_HOME/dispatch.log" || { log "$1: could not open a pull request for $2"; return 1; }
+  log "$1: opened a draft pull request for $2"
+}
+set_state() { # <ticket> <sha> <failure|success> <text>; sets the commit status dispatch/state, unless it is set already
+  [ "$(sget "$1" shown)" != "$2 $3 $4" ] || return 0
+  # If the answer gets lost, GitHub can still have the failure, and show_unparked must end it.
+  [ "$3" != failure ] || sset "$1" shown "$2 failure"
+  gh api "repos/$GH_REPO/statuses/$2" --silent -f context=dispatch/state -f state="$3" \
+    -f description="$(public_text 140 "$4")" < /dev/null 2>> "$DISPATCH_HOME/dispatch.log" ||
+    { log "$1: could not set the commit status dispatch/state at $2"; return 1; }
+  sset "$1" shown "$2 $3 $4"
+}
+show_parked() { # <ticket>; its pull request shows why it is parked. Can run again at any time, also after a push.
+  local branch found sha
+  branch="$(sget "$1" branch)"
+  [ -n "$branch" ] || return 0
+  read -r found _ sha <<< "$(branch_pr "$branch")"
+  # Not if a person has closed one.
+  if [ "$found" = none ] && [ -z "$sha" ]; then
+    open_draft "$1" "$branch" || return 1
+    read -r found _ sha <<< "$(branch_pr "$branch")"
+  fi
+  [ "$found" = merged ] || [ -z "$sha" ] || set_state "$1" "$sha" failure "$(park_note "$1")"
+}
+show_unparked() { # <ticket>; ends the failure, which would keep GitHub from reporting the pull request as CLEAN
+  local sha state
+  read -r sha state _ <<< "$(sget "$1" shown)"
+  [ "$state" != failure ] || set_state "$1" "$sha" success "not parked"
 }
 check_branch() { # <ticket>; looks by the branch for a merge, or for an open pull request that must be a draft
   local branch found pr sha action reason
@@ -840,7 +891,8 @@ no_round_reason() { # <ticket>; prints why the ticket gets no other round, becau
 ready_check() { # <pr info> <sha>; prints a value of the check column of PR_ACTIONS, and its <detail>
   printf '%s' "$1" | jq -r --arg sha "$2" --arg reviews "$REVIEW_CHECKS" '
     .commits.nodes[0].commit as $commit | ($commit.statusCheckRollup.contexts // {totalCount: 0, nodes: []}) as $all |
-    [$all.nodes[] | (.name // .context) as $name | .checkSuite.workflowRun as $run | {
+    # The status that the engine sets itself is not a check.
+    [$all.nodes[] | select(.context != "dispatch/state") | (.name // .context) as $name | .checkSuite.workflowRun as $run | {
       name: $name, key: [.checkSuite.app.slug, $run.workflow.name, $run.event, $name], at: (.startedAt // .createdAt // ""),
       result: (if .status and .status != "COMPLETED" then "PENDING" else .conclusion // .state end)
     }] as $runs |
@@ -851,7 +903,7 @@ ready_check() { # <pr info> <sha>; prints a value of the check column of PR_ACTI
       select(any($last[]; .name == $review and .result == "SUCCESS") | not)] as $missing |
     if .headRefOid != $sha then "other-head \(.headRefOid)"
     elif $commit.oid != $sha then "unlisted"
-    elif $all.totalCount > ($runs | length) then "too-many"
+    elif $all.totalCount > ($all.nodes | length) then "too-many"
     elif any($runs[]; .result == "PENDING" or .result == "EXPECTED") then "running"
     # Only now, so that a round knows the result of the checks, but before the failures, which it fixes too.
     elif .blocked then "blocked \(.findings | join(", "))"
@@ -1030,12 +1082,19 @@ park_inputs() { # <ticket>; fails if GitHub does not answer
   echo "$base $label $comment 0 0 $ready $approval $resolved"
 }
 check_inputs() { # <ticket>; lets a parked ticket run again if one of its inputs is new
-  local now base label comment ready approval resolved changed=""
+  local now base label comment ready approval resolved own changed=""
   local old_base old_label old_comment old_ready old_approval old_resolved
   now="$(park_inputs "$1")" || return 0
   read -r base label comment _ _ ready approval resolved <<< "$now"
   read -r old_base old_label old_comment _ _ old_ready old_approval old_resolved <<< "$(sget "$1" inputs)"
   if [ -z "$old_base" ]; then sset "$1" inputs "$now"; return 0; fi
+  # The first pull request is no input if the engine opened it.
+  if [ "$old_base" = 0 ] && [ "$base" != 0 ]; then
+    own="$(gh pr list -R "$GH_REPO" --head "$(sget "$1" branch)" --state all --json body,isCrossRepository < /dev/null 2>> "$DISPATCH_HOME/dispatch.log" |
+      jq --arg own "$OWN_DRAFT" 'any(.[]; .isCrossRepository != true and (.body // "" | startswith($own)))')"
+    [ -n "$own" ] || return 0
+    [ "$own" = false ] || old_base="$base"
+  fi
   # Only something newer counts. A deleted comment does not.
   [ "$base" = 0 ] || [ "$base" = "$old_base" ] || changed="base"
   [[ ! "$label" > "$old_label" ]] || changed="labels"
@@ -1067,7 +1126,6 @@ check_blockers() { # <ticket>; lets a ticket that is parked for a blocker run ag
   esac
 }
 unpark() { # <ticket> <input that is new>
-  local why
   if [ "$(sget "$1" reason)" = review-cap ]; then
     # Without this, the next push or finding would park it again. A head still has only one round, so its SHA stays.
     reviews "$1" reset "$GH_REPO" "$(sget "$1" branch)" || { log "$1: could not reset its reviews; will retry"; return 0; }
@@ -1075,8 +1133,8 @@ unpark() { # <ticket> <input that is new>
   fi
   # Without a branch, that would change the pull requests of other tickets.
   [ -z "$(sget "$1" branch)" ] || draft_before "$1" resume-queued "a change: $2"
-  why="$(sget "$1" why)"
-  sset "$1" unparked "This ticket was parked: $(sget "$1" reason)${why:+: $why}. Since then there is a new input: $2."
+  show_unparked "$1" # if it fails, check_prs tries again
+  sset "$1" unparked "This ticket was parked: $(park_note "$1"). Since then there is a new input: $2."
   sset "$1" resumes 0
   set_status "$1" waiting
   because "$1" "no longer parked, because of a change: $2"
@@ -1084,6 +1142,7 @@ unpark() { # <ticket> <input that is new>
 check_prs() {
   local t n next="" min=0 max=0
   for t in $(tickets_with_state); do
+    [ "$(sget "$t" status)" = parked ] || show_unparked "$t"
     case "$(sget "$t" status)" in
       "done" | in_review | ready_to_merge) check_pr "$t" ;;
       waiting | stuck) check_branch "$t" ;;
@@ -1101,7 +1160,9 @@ check_prs() {
   [ -n "$next" ] || return 0
   sset "$next" checked "$((max + 1))"
   check_branch "$next"
-  [ "$(sget "$next" status)" != parked ] || check_inputs "$next"
+  [ "$(sget "$next" status)" = parked ] || return 0
+  check_inputs "$next"
+  [ "$(sget "$next" status)" != parked ] || show_parked "$next"
 }
 
 # ---------- rules against recurring findings ----------
@@ -1265,13 +1326,15 @@ place_tickets() { # moves the files that write_ticket wrote into place, or remov
 }
 
 # ---------- webhook ----------
+public_text() { # <limit> <text>; prints its start without what looks like a token, because a session can have written it
+  jq -rn --argjson limit "$1" --arg text "$2" \
+    '$text | gsub("(sk-ant-|gh[a-z]_|github_pat_)[A-Za-z0-9_-]+"; "[redacted]") | .[0:$limit]'
+}
 queue_event() { # <event> <ticket> <pr> <sha> <note> <key>; the same event and key are sent only once
   local id="$2-$1-$6"
   if [ -z "$DISPATCH_WEBHOOK_URL" ] || [ -e "$EVENTS/$id.json" ] || [ -e "$EVENTS/$id.sent" ]; then return 0; fi
-  # The note can contain text of a session, so remove what looks like a token.
-  if ! jq -cn --arg id "$id" --arg event "$1" --arg ticket "$2" --arg pr "$3" --arg sha "$4" --arg note "$5" '
-    {id: $id, time: (now | floor), event: $event, ticket: $ticket, pr: $pr, sha: $sha,
-      note: ($note | gsub("(sk-ant-|gh[a-z]_|github_pat_)[A-Za-z0-9_-]+"; "[redacted]") | .[0:300])}' \
+  if ! jq -cn --arg id "$id" --arg event "$1" --arg ticket "$2" --arg pr "$3" --arg sha "$4" --arg note "$(public_text 300 "$5")" '
+    {id: $id, time: (now | floor), event: $event, ticket: $ticket, pr: $pr, sha: $sha, note: $note}' \
     > "$EVENTS/$id.tmp" || ! mv -f "$EVENTS/$id.tmp" "$EVENTS/$id.json"; then
     log "$2: could not save the event $1"
     return 1
@@ -1412,7 +1475,7 @@ commits and uncommitted changes, do not repeat finished work, and never open a s
 
 Open the pull request as a draft, with "gh pr create --draft", and leave it a draft. The engine marks it ready after its
 own check of the reported head. If it is ready already, a person may have decided that, so do not make it a draft unless
-you push.
+you push. If its description says that the engine opened it, replace the title and the description with your own when you push.
 
 Every push starts CI and can start a review, and both cost money. So handle what CI and the AI review find in rounds:
 
@@ -1448,6 +1511,8 @@ Every push first runs the review of the CI on the pushed commit, and is refused 
 checks before it, and give the push command a timeout of 1800000 ms. A refused push prints the findings. Fix all of them
 and commit before you push again. If a DEFECT is wrong, commit a test that pins the behavior, and give the reason in the
 commit message, which the review reads. Do not use --no-verify, because the pull request then stays a draft.
+If the engine opened the pull request, it pushed the branch without this review. If you have not pushed a commit since
+then, make one, if need be with --allow-empty, and push it before you report ready.
 
 END
   else
@@ -1483,7 +1548,8 @@ Use parked if a rule stops you and another attempt would fail the same way. <rul
 - review-cap: the reviews make no progress, or the ticket has used all the reviews or pushes that it may have
 - size-limit: the change is larger than the project allows
 - nit-hold: only minor review findings are left, and the project does not let you go on
-- awaiting-human: a person must decide or do something first
+- awaiting-human: <question>: a person must decide or do something first. Ask in one short line without secrets, because
+  the pull request shows it
 - blocked-by:<ticket>: another ticket must be finished first
 Use stuck for every other problem.
 END
@@ -1559,6 +1625,11 @@ finish_job() { # <ticket> [why the engine stopped it]
     if [[ "$why" = *DEFECT* ]]; then block=review-cap detail="$why"
     elif [ "${block:-review-cap}" = review-cap ]; then capped=review-cap detail="$why"; fi
   elif [ "$block" = review-cap ]; then detail="$(reviews "$t" stop)"; fi
+  if [ "$block" = awaiting-human ] && [ -z "$detail" ]; then
+    # What the person must decide is the rest of the line.
+    detail="$(printf '%s' "$result" | perl -pe '
+      s/^(parked|stuck)([\s:,;]|\.(?=\s|$))*//i; s/^[\s:.]*awaiting-human\.?(?=[\s,;:]|$)([\s:,;]|\.(?=\s|$))*//i')"
+  fi
   if [ -z "$block" ] && [ "${code:-0}" = 0 ] && [[ "$result" =~ ^ready\ ([0-9]+)\ [0-9a-f]{40}$ ]] &&
     ! refuse_ready "$t" "${BASH_REMATCH[1]}"; then
     rm -f "${STATE:?}/${t:?}.round"
@@ -1570,8 +1641,7 @@ finish_job() { # <ticket> [why the engine stopped it]
   elif [ -n "$block$capped" ]; then
     block="${block:-$capped}"
     # Another attempt would fail the same way, so this uses no resume. If a step fails, the next pass comes here again.
-    if ! { [ "$block" != review-cap ] || draft_before "$t" parking "$block"; } ||
-      ! park "$t" "$block" "$detail"; then
+    if ! park "$t" "$block" "$detail"; then
       because "$t" "could not park it yet; see dispatch.log"
       return 0
     fi
@@ -1790,7 +1860,7 @@ status() {
   echo "queued: $(queue_lines | tr '\n' ' ')"
   echo "held: $(for t in "$STATE"/*.held; do [ ! -e "$t" ] || basename "$t" .held; done | tr '\n' ' ')"
   echo "parked: $(for t in $(tickets_with_state); do
-    [ "$(sget "$t" status)" != parked ] || printf '%s (%s) ' "$t" "$(sget "$t" reason)$(sget "$t" why | sed 's/^./: &/')"
+    [ "$(sget "$t" status)" != parked ] || printf '%s (%s) ' "$t" "$(park_note "$t")"
   done)"
   for t in $(tickets_with_state); do
     printf '%s %s attempt=%s pid=%s branch=%s %s %s\n' "$t" "$(sget "$t" status | grep . || echo queued)" "$(sget "$t" attempt)" \
@@ -1819,6 +1889,7 @@ cleanup() { # <ticket>; removes the worktree and forgets the ticket, never disca
       echo "$t: kept local branch $branch because it has unpushed commits"
     fi
   fi
+  show_unparked "$t" || echo "$t: could not end the commit status dispatch/state, which still says that the ticket is parked"
   check_transition "$t" removed
   rm -rf "${DISPATCH_HOME:?}/push-guard/${t:?}"
   withdraw_ready "$t"

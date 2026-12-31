@@ -29,14 +29,15 @@ local review runs only if the project sets `LOCAL_REVIEW`. The [full state machi
 
 ## Why it stopped
 
-The table has each reason for which a session or a ticket stops. `status` shows it. The text in `<>` varies, or can be
-missing.
+The table has each reason for which a session or a ticket stops. `status` shows it. While a ticket is parked, its pull
+request shows it too, as the commit status `dispatch/state`. The text in `<>` varies, or can be missing.
 
 - `parked`: another attempt would fail the same way. A new [input](../README.md#parked-tickets), such as a comment of a
   person on the pull request, resumes the ticket whatever the reason is. With `review-cap`, that also sets the counts of
-  the [caps](../README.md#caps) to zero. Without a pull request, only two things resume it: the end of every blocker, if
-  it is parked for one, or a new pull request from the branch. In any other case, commit or discard the uncommitted files
-  in its worktree, run `cleanup`, and queue the ticket again.
+  the [caps](../README.md#caps) to zero. If the branch has commits but never had a pull request, the engine opens a draft,
+  where you can comment. Without commits there is none, and only two things resume the ticket: the end of every blocker,
+  if it is parked for one, or a pull request that you open from the branch. In any other case, discard the uncommitted
+  files in its worktree or commit them, run `cleanup`, and queue the ticket again.
 - `stuck`: the engine cannot go on. Each start of `run` tries the ticket again, unless it is held. To retry it without a
   restart, add it to the queue again.
 - `waiting`: the engine resumes the ticket when a slot is free and it is not blocked or held.
@@ -55,7 +56,7 @@ A merge of its pull request ends each of these.
 | `parked` | `review-cap: PR #<pr> has merge conflicts, and no round is left because <detail>` | Nothing. | Always. Comment to allow another round, or merge the base branch into the branch yourself. |
 | `parked` | `size-limit` | Nothing. | Always. Split the ticket, or comment that the size is fine. |
 | `parked` | `nit-hold` | Nothing. | Always. Comment which NITs to fix and which can stay. |
-| `parked` | `awaiting-human` | Nothing. | Always. `result` in the state file has what the session reported. Decide or do it, and comment. |
+| `parked` | `awaiting-human<: what a person must decide>` | Nothing. | Always. Decide or do what the session asks, and comment. If it gave no question, read its last message in `logs/`. |
 | `parked` | `blocked-by:<ticket>` | Every blocker of the ticket is finished: its pull request is merged into `BASE_BRANCH`, or its Linear issue is Done. | Only if the other ticket has stopped, or does not block this one. |
 | `parked` | `blocker-canceled:<ticket>` | Every blocker of the ticket is finished after all, also the canceled one. | Usually, because a canceled ticket is rarely finished later. Reopen the Linear issue of the blocker, or remove it from the `Blocked by:` line in the ticket file. If the session named it, comment on the pull request instead. [Queue a ticket](../README.md#queue-a-ticket) has the details. |
 | `parked` | `awaiting-human: its session reported blocked-by:<ticket> again after it was resumed because that is finished` | Nothing. | Always. Find out what the session still misses from the other ticket, and comment on the pull request. |
@@ -174,6 +175,8 @@ flowchart TD
   refusal of a push after a review with a DEFECT counts whatever the result says. The review verdict `BLOCK` at a head
   that has had its rounds also parks the ticket, as `review-cap`. So does a round or a push that the progress of the
   reviews, `REVIEW_CAP` or `CI_CAP` does not allow, unless the session gives another reason after such a push. The engine
+  first makes the open pull request a draft, or opens one if the branch has commits and never had one. It sets the reason
+  as the commit status `dispatch/state` at the head, until the ticket is no longer parked. The engine
   then reports the reason once and records the ticket's inputs: the base of its pull request and the last decisions of a
   person. These are a change of a label, a comment, a mark as ready, an approval and the resolved review threads. It
   compares them later, for one parked ticket in each pass, and the ticket becomes `waiting` when one is new. A ticket that
@@ -244,8 +247,9 @@ Not implemented yet, by the ticket that will add it.
   `:::step`. Each line and each box needs its own line of text, and every end needs a box.
 
 `STOP_REASONS` in `dispatch.sh` declares why a ticket stops, together with the rows of `PR_ACTIONS` that have the action
-`park`. The engine takes the text of a reason from there, except for the three texts in `reviews.sh`. For a new reason, add
-a row to both tables, and a test that stops a ticket for it. The check fails in these cases:
+`park`. The engine takes a text from there, except for the rules, such as `size-limit`, and the three texts in
+`reviews.sh`, which the code has as well. For a new reason, add a row to `STOP_REASONS` or `PR_ACTIONS`, one to the table
+in [Why it stopped](#why-it-stopped), and a test that stops a ticket for it. The check fails in these cases:
 
 - [Why it stopped](#why-it-stopped) lacks one of these reasons, has another one, or has an empty cell.
 - The code names a reason that has no row, or a row is never used.
