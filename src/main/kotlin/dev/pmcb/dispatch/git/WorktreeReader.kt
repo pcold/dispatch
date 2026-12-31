@@ -36,7 +36,7 @@ internal class WorktreeReader(private val runner: ProcessRunner, private val set
         val isOwn = registration != null && branch in local && isWorktreeOfRepository(folder)
         val worktree =
             when {
-                !folder.exists(NOFOLLOW_LINKS) -> Worktree.Missing(registration?.head)
+                !folder.exists(NOFOLLOW_LINKS) -> Worktree.Missing(registration)
                 isOwn -> inspect(folder, registration)
                 else -> Worktree.Foreign
             }
@@ -75,8 +75,8 @@ internal class WorktreeReader(private val runner: ProcessRunner, private val set
             .associate { record ->
                 val values = record.split('\u0000').associate { it.substringBefore(' ') to it.substringAfter(' ') }
                 val head = values["HEAD"]?.takeUnless(noCommit::matches)
-                Path.of(values.getValue("worktree")).canonical() to
-                    Registration(values["branch"]?.removePrefix(HEADS), head)
+                val path = values.getValue("worktree")
+                Path.of(path).canonical() to Registration(path, values["branch"]?.removePrefix(HEADS), head)
             }
 
     private fun localBranches(): Map<String, String> =
@@ -85,8 +85,6 @@ internal class WorktreeReader(private val runner: ProcessRunner, private val set
 
     private fun originBranches(): Map<String, String> =
         repository.read("ls-remote", "origin", "$HEADS$prefix/*").headsByBranch('\t')
-
-    private data class Registration(val branch: String?, val head: String?)
 }
 
 private fun String.headsByBranch(separator: Char): Map<String, String> =

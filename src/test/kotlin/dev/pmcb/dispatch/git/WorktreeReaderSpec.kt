@@ -101,7 +101,8 @@ class WorktreeReaderSpec : FunSpec({
             val head = commit("a", "1")
             folder.deleteRecursively()
 
-            read() shouldBe TicketCheckout(folder, Worktree.Missing(head), BRANCH, head, null, 1)
+            read() shouldBe
+                TicketCheckout(folder, Worktree.Missing(Registration("$folder", BRANCH, head)), BRANCH, head, null, 1)
         }
     }
 
@@ -127,7 +128,7 @@ class WorktreeReaderSpec : FunSpec({
 
             val checkout = read()
 
-            checkout.worktree shouldBe Worktree.Missing(head)
+            checkout.worktree shouldBe Worktree.Missing(Registration("$folder", null, head))
             checkout.unpushed shouldBe 1
         }
     }

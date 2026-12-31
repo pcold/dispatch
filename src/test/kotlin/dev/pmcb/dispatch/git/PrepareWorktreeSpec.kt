@@ -8,7 +8,10 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.createDirectories
+import kotlin.io.path.createSymbolicLinkPointingTo
 import kotlin.io.path.deleteRecursively
+import kotlin.io.path.moveTo
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 
@@ -109,6 +112,53 @@ class PrepareWorktreeSpec : FunSpec({
         }
     }
 
+    listOf("folder", "root").forEach { deleted ->
+        test("a worktree behind a link is created again after its $deleted was deleted") {
+            gitSandbox {
+                root.resolve("real").createDirectories()
+                root.resolve("link").createSymbolicLinkPointingTo(root.resolve("real"))
+                set(Setting.WORKTREE_ROOT, "$root/link/wt")
+                prepare()
+                val head = commit("a", "1")
+                (if (deleted == "root") folder.parent else folder).deleteRecursively()
+
+                prepare() shouldBe Ready(BRANCH, folder)
+
+                inWorktree("rev-parse", "HEAD") shouldBe head
+                repository.git("worktree", "list").lines().size shouldBe 2
+            }
+        }
+    }
+
+    test("a worktree root that is a broken link makes the ticket stuck and stays registered") {
+        gitSandbox {
+            root.resolve("real").createDirectories()
+            root.resolve("link").createSymbolicLinkPointingTo(root.resolve("real"))
+            set(Setting.WORKTREE_ROOT, "$root/link")
+            prepare()
+            root.resolve("real").moveTo(root.resolve("unmounted"))
+
+            prepare().shouldBeInstanceOf<Stuck>().reason shouldBe StuckReason.NO_WORKTREE
+
+            root.resolve("unmounted").moveTo(root.resolve("real"))
+            prepare() shouldBe Ready(BRANCH, folder)
+        }
+    }
+
+    test("a deleted worktree that is locked makes the ticket stuck") {
+        gitSandbox {
+            prepare()
+            inWorktree("checkout", "-q", "--detach")
+            repository.git("worktree", "lock", "$folder")
+            folder.deleteRecursively()
+
+            prepare().shouldBeInstanceOf<Stuck>().detail shouldContain "locked"
+
+            repository.git("worktree", "unlock", "$folder")
+            prepare() shouldBe Ready(BRANCH, folder)
+        }
+    }
+
     test("a worktree that appears during the fetch is not removed") {
         gitSandbox {
             beforeCommand = { words ->
@@ -118,7 +168,7 @@ class PrepareWorktreeSpec : FunSpec({
                 }
             }
 
-            prepare().shouldBeInstanceOf<Stuck>().reason shouldBe StuckReason.NO_WORKTREE
+            prepare() shouldBe Stuck(StuckReason.OTHER_DIRECTORY, "$folder")
 
             folder.resolve("build.log").readText() shouldBe "mine"
         }

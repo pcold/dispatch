@@ -3,6 +3,7 @@ package dev.pmcb.dispatch.git
 import dev.pmcb.dispatch.Setting
 import dev.pmcb.dispatch.Settings
 import dev.pmcb.dispatch.process.ProcessRunner
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import kotlin.io.path.exists
 
 internal class WorktreeOperations(private val runner: ProcessRunner, private val settings: Settings) {
@@ -24,18 +25,18 @@ internal class WorktreeOperations(private val runner: ProcessRunner, private val
             is Worktree.Damaged -> Stuck(StuckReason.NO_WORKTREE, worktree.message)
             is Worktree.Created -> trackOwnBranch(Ready(branch, checkout.folder))
             is Worktree.Missing ->
-                ifGitFails(::TemporaryFailure) { create(checkout, worktree.lastHead, Ready(branch, checkout.folder)) }
+                ifGitFails(::TemporaryFailure) {
+                    create(checkout, worktree.registration, Ready(branch, checkout.folder))
+                }
         }
     }
 
-    private fun create(checkout: TicketCheckout, lastHead: String?, ready: Ready): PrepareResult {
+    private fun create(checkout: TicketCheckout, stale: Registration?, ready: Ready): PrepareResult {
         val folder = "${ready.folder}"
         val fetched = repository.attempt("fetch", "-q", "origin")
         if (!fetched.succeeded) return TemporaryFailure(fetched.errors.trim())
-        if (lastHead != null && !isOnAnyRef(lastHead)) {
-            return Stuck(StuckReason.NO_WORKTREE, "only the deleted worktree has commit $lastHead")
-        }
-        if (!ready.folder.exists()) repository.attempt("worktree", "remove", folder)
+        if (ready.folder.exists(NOFOLLOW_LINKS)) return Stuck(StuckReason.OTHER_DIRECTORY, folder)
+        stale?.let(::forget)?.let { return it }
         val start = "refs/remotes/${if (checkout.originHead == null) base else "origin/${ready.branch}"}"
         val added =
             if (checkout.localHead == null) {
@@ -44,6 +45,14 @@ internal class WorktreeOperations(private val runner: ProcessRunner, private val
                 repository.attempt("worktree", "add", "-q", folder, ready.branch)
             }
         return if (added.succeeded) trackOwnBranch(ready) else Stuck(StuckReason.NO_WORKTREE, added.errors.trim())
+    }
+
+    private fun forget(stale: Registration): Stuck? {
+        if (stale.head != null && !isOnAnyRef(stale.head)) {
+            return Stuck(StuckReason.NO_WORKTREE, "only the deleted worktree has commit ${stale.head}")
+        }
+        val removed = repository.attempt("worktree", "remove", stale.path)
+        return if (removed.succeeded) null else Stuck(StuckReason.NO_WORKTREE, removed.errors.trim())
     }
 
     private fun isOnAnyRef(commit: String): Boolean =

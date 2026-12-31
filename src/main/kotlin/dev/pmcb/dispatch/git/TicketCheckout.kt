@@ -13,8 +13,10 @@ internal data class TicketCheckout(
     val unpushed: Int,
 )
 
+internal data class Registration(val path: String, val branch: String?, val head: String?)
+
 internal sealed interface Worktree {
-    data class Missing(val lastHead: String?) : Worktree
+    data class Missing(val registration: Registration?) : Worktree
 
     data object Foreign : Worktree
 
