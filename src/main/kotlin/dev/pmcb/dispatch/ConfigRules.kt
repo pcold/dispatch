@@ -1,6 +1,7 @@
 package dev.pmcb.dispatch
 
 import java.nio.file.Path
+import kotlin.io.path.isDirectory
 import kotlin.io.path.isExecutable
 import kotlin.io.path.isReadable
 import kotlin.time.Duration.Companion.seconds
@@ -38,9 +39,11 @@ private val defaultsIfEmpty =
 private class Rule(
     private vararg val keys: String,
     private val demand: String,
+    private val onlyWith: String? = null,
     private val accepts: (String) -> Boolean,
 ) {
     fun check(values: Values) {
+        if (onlyWith != null && values[onlyWith].isNullOrEmpty()) return
         keys.find { !accepts(values[it].orEmpty()) }?.let { refuse("config: $it $demand") }
     }
 }
@@ -74,6 +77,7 @@ private val rules =
             accepts = ::isPositive,
         ),
         Rule("MAX_TURNS", demand = POSITIVE) { it.isEmpty() || isPositive(it) },
+        Rule("MACHINE_MAX_JOBS", demand = POSITIVE, onlyWith = "SLOT_DIR", accepts = ::isPositive),
         Rule("RULE_AFTER_DEFECTS", "RULE_AFTER_NITS", demand = "must be a number") { it == "0" || isPositive(it) },
         Rule("MAX_RESUMES", demand = "must be a number") { Regex("[0-9]+").matches(it) && it.toLongOrNull() != null },
         Rule("LINEAR_TEAM", demand = "must be an uppercase team key", accepts = Regex("[A-Z][A-Z0-9]*")::matches),
@@ -82,7 +86,7 @@ private val rules =
         Rule("TICKET_TEMPLATE", demand = "must contain @@TITLE@@ and @@DESCRIPTION@@") {
             "@@TITLE@@" in it && "@@DESCRIPTION@@" in it
         },
-        Rule("FINDINGS_GATE", demand = "is not executable") { it.isEmpty() || Path.of(it).isExecutable() },
+        Rule("FINDINGS_GATE", demand = "is not executable") { it.isEmpty() || isPathThat(it, Path::isExecutable) },
     )
 
 private val webhookUrl = Regex("https://[^\\s\"\\\\]+")
@@ -92,6 +96,9 @@ internal const val ABSOLUTE = "must be an absolute path"
 
 internal fun isAbsoluteOrEmpty(path: String): Boolean = path.isEmpty() || path.startsWith("/")
 
+internal fun isPathThat(text: String, accepts: (Path) -> Boolean): Boolean =
+    Path.of(text).let { accepts(it) && (!text.endsWith("/") || it.isDirectory()) }
+
 private fun isPositive(text: String) = Regex("[1-9][0-9]*").matches(text) && text.toLongOrNull() != null
 
 internal fun configOf(set: Values, command: String): Config {
@@ -100,10 +107,11 @@ internal fun configOf(set: Values, command: String): Config {
     if ("LOCAL_REVIEW" !in set) refuse("config: LOCAL_REVIEW is required. Set it to \"\" to turn the local review off")
     val values = defaultsIfUnset + set + defaultsIfEmpty.filterKeys { set[it].isNullOrEmpty() }
     rules.forEach { it.check(values) }
-    val config = typed(values)
-    if (command != "install" && !config.promptFile.isReadable()) {
-        refuse("config: cannot read PROMPT_FILE ${config.promptFile}")
+    val promptFile = values.getValue("PROMPT_FILE")
+    if (command != "install" && !isPathThat(promptFile, Path::isReadable)) {
+        refuse("config: cannot read PROMPT_FILE $promptFile")
     }
+    val config = typed(values)
     if (command !in setOf("run", "once")) return config
     val webhook = webhookOf(values)
     if (config.pullLabel != null && config.linearApiKey == null) {
@@ -130,7 +138,7 @@ private fun typed(values: Values): Config {
         baseBranch = text("BASE_BRANCH"),
         branchPrefix = text("BRANCH_PREFIX"),
         maxJobs = number("MAX_JOBS"),
-        slots = path("SLOT_DIR")?.let { SlotLimit(it, machineLimit(values)) },
+        slots = path("SLOT_DIR")?.let { SlotLimit(it, number("MACHINE_MAX_JOBS")) },
         model = text("MODEL"),
         mode = optional("MODE"),
         permissionMode = text("PERMISSION_MODE"),
@@ -161,9 +169,6 @@ private fun typed(values: Values): Config {
         webhook = null,
     )
 }
-
-private fun machineLimit(values: Values): Long =
-    values["MACHINE_MAX_JOBS"]?.takeIf(::isPositive)?.toLong() ?: refuse("config: MACHINE_MAX_JOBS $POSITIVE")
 
 private fun webhookOf(values: Values): Webhook? {
     val url = values["DISPATCH_WEBHOOK_URL"].orEmpty()

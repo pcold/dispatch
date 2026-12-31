@@ -156,6 +156,13 @@ class ConfigSpec : FunSpec({
         }
     }
 
+    test("a machine file with a slash after its name is refused") {
+        sandbox {
+            dispatchWith(listOf("$machineFile/", "install")) shouldBe
+                Run(1, "dispatch: cannot read the machine file: $machineFile/\n")
+        }
+    }
+
     test("REPO_DIR must be a git repository") {
         sandbox {
             machine("REPO_DIR=$root/other")
@@ -343,6 +350,24 @@ class ConfigSpec : FunSpec({
                 installRefuses("config: .dispatch/config.sh line 6 is not KEY=value")
                 runner.commands.map { it.words.first() }.distinct() shouldBe listOf("git")
             }
+        }
+    }
+
+    test("only a quoted value has letters outside ASCII") {
+        sandbox {
+            config("GATES='\u00e9'")
+            load().gates shouldBe "\u00e9"
+
+            config("GATES=\u00e9")
+            dispatch("install").errors shouldContain "line 7: cannot read the value of GATES."
+        }
+    }
+
+    test("a no-break space does not make a line blank") {
+        sandbox {
+            config("\u00a0")
+
+            installRefuses("config: .dispatch/config.sh line 6 is not KEY=value")
         }
     }
 

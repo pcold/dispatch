@@ -13,6 +13,8 @@ private val folders = listOf("tickets", "state", "logs", "events", "rules")
 
 private class Refusal(message: String, cause: Throwable? = null) : Exception(message, cause)
 
+internal val commands = setOf("install", "run", "once", "status", "cleanup", "hold", "release")
+
 internal fun refuse(message: String): Nothing = throw Refusal(message)
 
 class Cli(runner: ProcessRunner, clock: Clock, environment: Map<String, String>, private val errors: PrintStream) {
@@ -41,7 +43,7 @@ class Cli(runner: ProcessRunner, clock: Clock, environment: Map<String, String>,
         val config = loader.load(machineFile, command)
         when (command) {
             "install" -> install(config)
-            "run", "once", "status", "cleanup", "hold", "release" -> refuse("not ported yet: $command")
+            in commands -> refuse("not ported yet: $command")
             else -> refuse(USAGE)
         }
     }

@@ -292,10 +292,27 @@ class ConfigRulesSpec : FunSpec({
         }
     }
 
+    test("a refused MACHINE_MAX_JOBS is reported before the rules that follow it") {
+        val message = "config: MACHINE_MAX_JOBS must be a positive integer"
+        refuses(message, "SLOT_DIR=/slots", "RULE_AFTER_NITS=many", "LINEAR_TEAM=abc")
+    }
+
+    test("PROMPT_FILE with a slash after a file is refused as it was written") {
+        sandbox {
+            val prompt = "$root//prompt.md"
+            config("PROMPT_FILE='$prompt'")
+            load("status").promptFile shouldBe root.resolve("prompt.md")
+
+            config("PROMPT_FILE='$prompt/'")
+            dispatch("status") shouldBe Run(1, "dispatch: config: cannot read PROMPT_FILE $prompt/\n")
+        }
+    }
+
     test("FINDINGS_GATE must be an executable that exists") {
         sandbox {
             root.resolve("file").writeText("")
-            listOf("file", "missing").forEach { name ->
+            root.resolve("gate").apply { writeText("") }.setPosixFilePermissions(setOf(OWNER_READ, OWNER_EXECUTE))
+            listOf("file", "missing", "gate/").forEach { name ->
                 config("FINDINGS_GATE='$root/$name'")
 
                 dispatch("install") shouldBe Run(1, "dispatch: config: FINDINGS_GATE is not executable\n")

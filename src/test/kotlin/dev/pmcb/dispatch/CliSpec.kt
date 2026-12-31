@@ -26,6 +26,17 @@ class CliSpec : FunSpec({
         }
     }
 
+    test("an unknown command does not fetch") {
+        sandbox {
+            git.fetchedConfig = git.publishedConfig
+            git.fetchError = "fatal: no connection\n"
+
+            dispatch("bogus") shouldBe Run(1, USAGE)
+
+            runner.commands.none { "fetch" in it.words } shouldBe true
+        }
+    }
+
     test("an unknown command creates nothing") {
         sandbox {
             git.fetchedConfig = git.publishedConfig

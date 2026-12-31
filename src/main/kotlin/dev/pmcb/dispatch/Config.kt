@@ -84,9 +84,9 @@ internal class ConfigLoader(
     private val errors: PrintStream,
 ) {
     fun load(machineFile: String, command: String): Config {
-        val path = Path.of(machineFile)
-        if (!path.isRegularFile() || !path.isReadable()) refuse("cannot read the machine file: $machineFile")
-        val machine = loadKeys(machineFile, path.readText(), machineKeys, inherited)
+        val isReadableFile = isPathThat(machineFile) { it.isRegularFile() && it.isReadable() }
+        if (!isReadableFile) refuse("cannot read the machine file: $machineFile")
+        val machine = loadKeys(machineFile, Path.of(machineFile).readText(), machineKeys, inherited)
         machinePaths.forEach { key ->
             if (machine[key].isNullOrEmpty()) refuse("config: $key is required in $machineFile")
             if (!isAbsoluteOrEmpty(machine.getValue(key))) refuse("config: $key $ABSOLUTE")
@@ -98,7 +98,7 @@ internal class ConfigLoader(
     }
 
     private fun loadProject(repository: String, home: Path, command: String, machine: Values): Values {
-        update(repository, home, command)
+        if (command in commands) update(repository, home, command)
         val committed = git(repository, "cat-file", "blob", "refs/remotes/origin/HEAD:$PROJECT_FILE")
         val missing = "config: no $PROJECT_FILE on the default branch of origin in $repository"
         if (!committed.succeeded) refuse("$missing. If it is there now, run install")
