@@ -34,8 +34,9 @@ that word. `dispatch.log` and `NOTIFY_CMD` also have the text after it.
 
 - `parked`: another attempt would fail the same way. A new [input](../README.md#parked-tickets), such as a comment of a
   person on the pull request, resumes the ticket whatever the reason is. With `review-cap`, that also sets the counts of
-  the [caps](../README.md#caps) to zero. Without a pull request, only the end of the other ticket in
-  `blocked-by:<ticket>` resumes it. For any other reason, run `cleanup` then, and queue the ticket again.
+  the [caps](../README.md#caps) to zero. Without a pull request, only two things resume it: the
+  end of the other ticket in `blocked-by:<ticket>`, or a new pull request from the branch. In any other case, commit or
+  discard the uncommitted files in its worktree, run `cleanup`, and queue the ticket again.
 - `stuck`: the engine cannot go on. Each start of `run` tries the ticket again, unless it is held. To retry it without a
   restart, add it to the queue again.
 - `waiting`: the engine resumes the ticket when a slot is free and it is not blocked or held.
@@ -65,10 +66,13 @@ A merge of its pull request ends each of these.
 | `waiting` | `no commits for <PROGRESS_TIMEOUT> seconds` | A resume, up to `MAX_RESUMES` times. | Only once it is `stuck`. Look at what the session repeats, or raise `PROGRESS_TIMEOUT`. |
 
 A ticket in `in_review` has no row here, because the engine checks it in every pass. But it can also wait for a person,
-for example if a check failed, the pull request is closed, or the head has already had its fix round. It then stays
-`in_review` until someone pushes or fixes the cause. `status` shows the reason, and the table in
-[Ready check](../README.md#ready-check) has all of them. A ticket that is held or blocked by a
-`Blocked by:` line has not stopped either. See **Hold and blockers** below.
+for example if a check failed, the pull request is closed, or the head has already had its fix round. `status` shows the
+reason, and the table in [Ready check](../README.md#ready-check) has all of them. The engine only goes on if the cause is
+fixed at the same head, for example if a failed check passes when it runs again. After a push by someone else, the ticket
+stays in `in_review`, because the session did not report that head. Then merge the pull request yourself, or run `cleanup`
+and queue the ticket again.
+
+A ticket that is held or blocked by a `Blocked by:` line has not stopped either. See **Hold and blockers** below.
 
 ## Full state machine
 
@@ -225,10 +229,13 @@ Not implemented yet, by the ticket that will add it.
   `:::step`. Each line and each box needs its own line of text, and every end needs a box.
 
 `STOP_REASONS` in `dispatch.sh` declares why a ticket stops, together with the rows of `PR_ACTIONS` that have the action
-`park`. The engine takes the text of a reason from there. The check fails if [Why it stopped](#why-it-stopped) lacks one
-of these reasons, has one that the engine does not have, or has an empty cell. It also fails if the code stops a ticket
-for a reason without a row, or gives the reason in a form that `stop_reason_problems` in `tests/run.sh` does not know. So
-add a row to both tables for a new reason.
+`park`. The engine takes the text of a reason from there. For a new reason, add a row to both tables, and a test that
+stops a ticket for it. The check fails in these cases:
+
+- [Why it stopped](#why-it-stopped) lacks one of these reasons, has another one, or has an empty cell.
+- The code names a reason that has no row, or a row is never used.
+- A test makes the engine stop a ticket for a reason without a row. The engine compares the text with the rows each time,
+  and logs an undeclared one. Reading the code cannot find every such text, so a stop that no test reaches can be missed.
 
 `PR_ACTIONS` in `dispatch.sh` declares what the engine does to a pull request. `./update-docs.sh` writes it into the
 README, and the `test` check fails if the two differ. `test_every_pull_request_action_is_exercised` must reach each

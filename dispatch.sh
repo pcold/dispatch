@@ -302,6 +302,15 @@ reason_text() { # <name> [value...]; prints the text of its row in STOP_REASONS,
   for value in "$@"; do text="$text${rest%%<*}$value" rest="${rest#*>}"; done
   printf '%s\n' "$text$rest"
 }
+check_reason() { # <ticket> <status> <text>; only logs a reason without a row, as check_transition does
+  local row
+  while IFS= read -r row; do
+    # shellcheck disable=SC2053 # each <placeholder> of the row is a "*" here
+    [[ "$3" != $row ]] || return 0
+  done <<< "$(printf '%s' "$STOP_REASONS" "$PR_ACTIONS" | sed -nE -e 's/^([^ ]+ ){4}park /- parked review-cap: /' \
+    -e 's/^[^ ]+ parked\/([^ ]+) /- parked \1: /' -e 's/<[^>]*>/*/g' -e "s/^[^ ]+ $2 //p")"
+  log "$1: undeclared stop reason: $2 $3"
+}
 park() { # <ticket> <rule> [detail]; fails if the event is not saved, so that the next pass tries again
   local note="$2${3:+: $3}"
   # An attempt can park the ticket only once, so its number keeps a second try from sending the event again.
@@ -310,6 +319,7 @@ park() { # <ticket> <rule> [detail]; fails if the event is not saved, so that th
   sset "$1" inputs "$(park_inputs "$1" "$2")" # if GitHub does not answer, the next pass records them
   sset "$1" reason "$2"
   set_status "$1" parked
+  check_reason "$1" parked "$note"
   log "$1: parked: $note"
   notify parked "$1" "$note"
 }
@@ -1520,6 +1530,7 @@ finish_job() { # <ticket> [why the engine stopped it]
     mark_stuck "$t" session "${result#stuck }"
   else
     why="${2:-$(reason_text no-result "${code:-unknown}")}"
+    check_reason "$t" waiting "$why" # also before the ticket gets stuck, because that reason contains this one
     n="$(sget "$t" resumes)"
     if [ "${n:-0}" -ge "$MAX_RESUMES" ]; then
       mark_stuck "$t" no-resumes "$why" "${n:-0}"
