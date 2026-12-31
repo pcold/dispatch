@@ -458,15 +458,15 @@ test_hangup_does_not_end_a_step_under_nohup() {
   eventually [ -e "$T/hung-up" ]
   ! logged "could not look" || fail "the signal ended the fetch"
 }
-test_clone_without_a_default_branch_is_logged_once() {
-  local loop loops
-  engine_clone
+test_new_name_of_the_default_branch_is_logged() {
+  local loop loops old
+  engine_clone; old="$(head_of "$T/engine")"
   start_loop "$T/engine"; eventually logged "start of version 1, pid $loop"
-  # As after a new name of the default branch, if git removes the old one.
-  git -C "$T/engine" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/gone
-  eventually logged "could not look for an update of the engine: origin/HEAD of $T/engine is missing"
-  sleep 2.5
-  eq "$(grep -c "could not look" "$T/d/dispatch.log")" 1
+  # The clone keeps origin/main, because git fetch does not remove it.
+  git -C "$T/engine.git" branch -m main trunk
+  git -C "$T/engine-work" commit -q --allow-empty -m 2; git -C "$T/engine-work" push -q origin HEAD:trunk
+  eventually logged "does not update to $(head_of "$T/engine-work"): $T/engine has changes or another branch"
+  eq "$(head_of "$T/engine")" "$old"
 }
 test_update_does_not_overwrite_an_ignored_file() {
   local loop loops old

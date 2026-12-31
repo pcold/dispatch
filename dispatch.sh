@@ -1668,14 +1668,15 @@ update_step() { # <command...>; sets output to what it prints. A child that outl
 update_engine() { # restarts the loop with the newest commit of the engine, if that passes its check; only between two passes
   local new output="" why=""
   [ -n "$CLONE" ] || return 0
+  # A fetch alone does not follow a new name of the default branch.
   if ! update_step with_limit 60 git -C "$CLONE" fetch -q origin ||
-    ! new="$(git -C "$CLONE" rev-parse -q --verify 'refs/remotes/origin/HEAD^{commit}' 2> /dev/null)"; then
-    [ -n "$FETCH_FAILED$stop" ] ||
-      log "could not look for an update of the engine: ${output:-origin/HEAD of $CLONE is missing}"
+    ! update_step with_limit 60 git -C "$CLONE" remote set-head origin --auto; then
+    [ -n "$FETCH_FAILED$stop" ] || log "could not look for an update of the engine: $output"
     FETCH_FAILED=1
     return
   fi
   FETCH_FAILED=""
+  new="$(git -C "$CLONE" rev-parse -q --verify 'refs/remotes/origin/HEAD^{commit}')" || return 0
   [ "$new" != "$COMMIT" ] || return 0
   # The project can fix its config, and claude can answer again. But a check takes seconds, so not in every pass.
   if [ "$new" = "$REFUSED" ] && [ "$((SECONDS - REFUSED_AT))" -lt 3600 ]; then return 0; fi
