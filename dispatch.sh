@@ -1634,7 +1634,7 @@ add_version() { # <commit>; copies the engine at this commit from CLONE, if ther
   local dir="$DISPATCH_HOME/engine-versions/$1"
   local tmp="$dir.$$" # two starts can copy the same commit at once
   if [ ! -d "$dir" ]; then
-    { mkdir -p "$tmp" && git -C "$CLONE" archive -o "$tmp.tar" "$1" . ':(exclude)tests' && tar -xf "$tmp.tar" -C "$tmp" &&
+    { mkdir -p "$tmp" && git -C "$CLONE" archive -o "$tmp.tar" "$1" && tar -xf "$tmp.tar" -C "$tmp" &&
       { [ -d "$dir" ] || mv -f "$tmp" "$dir"; }; } 2>> "$DISPATCH_HOME/dispatch.log" || return 1
     rm -rf "${tmp:?}" "${tmp:?}.tar"
   fi

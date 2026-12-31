@@ -65,7 +65,8 @@ you stop the loop and start it again.
 The clone can also be `REPO_DIR`, as for the [tickets of this repository](#tickets-of-this-repository). The check then
 reads `PROMPT_FILE` and `FINDINGS_GATE` as the new commit has them, because the clone gets them only in step 3. It still
 looks for the skill of `MODE` in the files that are checked out before the update. If a merge sets `MODE` to a skill
-that the same merge adds, the check fails until you pull the clone.
+that the same merge adds, the check fails until you pull the clone. If a merge removes a skill that `MODE` still names,
+the check passes, and new sessions ignore the command.
 
 If the check or the fast-forward fails, the loop stays at its version, and `dispatch.log` says why. It tries the same
 commit again after an hour, and a newer one after the next pass.

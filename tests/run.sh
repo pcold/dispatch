@@ -439,13 +439,14 @@ test_update_brings_the_files_that_its_config_names() {
   files prompt.md gate; engine_version 1 ''; git -C "$T/engine" pull -q
   start_loop "$T/engine"; eventually logged "start of version 1, pid $loop"
   # Only the update itself brings the new names into the clone.
-  mkdir "$T/engine-work/new"; git -C "$T/engine-work" mv prompt.md gate new
-  files new/prompt.md new/gate; engine_version 2 ''
+  mkdir "$T/engine-work/new" "$T/engine-work/tests"
+  git -C "$T/engine-work" mv prompt.md new; git -C "$T/engine-work" mv gate tests
+  files new/prompt.md tests/gate; engine_version 2 ''
   eventually logged "start of version 2, pid $loop"
   # The clone still has the files that these versions break.
   old="$(head_of "$T/engine")"
   for case in PROMPT_FILE FINDINGS_GATE; do
-    if [ "$case" = PROMPT_FILE ]; then rm "$T/engine-work/new/prompt.md"; else chmod -x "$T/engine-work/new/gate"; fi
+    if [ "$case" = PROMPT_FILE ]; then rm "$T/engine-work/new/prompt.md"; else chmod -x "$T/engine-work/tests/gate"; fi
     engine_version "$case" ''
     eventually logged "does not update to $(head_of "$T/engine-work"): its check failed"
     grep -F "does not update to $(head_of "$T/engine-work")" "$T/d/dispatch.log" | grep -qF "$case" || fail "$case: another reason"
@@ -454,7 +455,7 @@ test_update_brings_the_files_that_its_config_names() {
   done
   # An update leaves a file alone that git does not track.
   echo 'Do @@TICKET@@ here' > "$T/engine/mine.md"
-  files mine.md new/gate; engine_version 3 ''
+  files mine.md tests/gate; engine_version 3 ''
   eventually logged "start of version 3, pid $loop"
   queue 1; eventually started 1
 }
@@ -1869,7 +1870,7 @@ test_blocker_is_closed_in_linear() {
   has "$STUB/curl-config" 'header = "Authorization: lin_secret"'
   eventually test -f "$STUB/calls/ABC-1/env"
   ! grep -qx LINEAR_API_KEY "$STUB/calls/ABC-1/env" || fail "the session got the key"
-  ! grep -rqF lin_secret "$T/d" "$STUB/curl-args" || fail "the key was logged or passed as an argument"
+  ! grep -rqF --exclude-dir=tests lin_secret "$T/d" "$STUB/curl-args" || fail "the key was logged or passed as an argument"
 }
 test_blocker_is_done_in_linear() {
   export LINEAR_API_KEY=lin_secret
@@ -1888,7 +1889,7 @@ test_new_job_moves_its_issue_to_in_progress() {
   dispatch once; eventually started 3
   eq "$(tr '\n' ' ' < "$STUB/moved")" "ABC-1 progress-uuid ABC-2 progress-uuid ABC-3 progress-uuid "
   has "$T/d/dispatch.log" "ABC-1: moved to In Progress in Linear"
-  ! grep -rqF lin_secret "$T/d" "$STUB/curl-args" || fail "the key was logged or passed as an argument"
+  ! grep -rqF --exclude-dir=tests lin_secret "$T/d" "$STUB/curl-args" || fail "the key was logged or passed as an argument"
 }
 test_new_job_never_moves_its_issue_back() {
   # An issue in review has the type "started".
@@ -1912,7 +1913,7 @@ test_job_starts_even_if_linear_does_not_move_its_issue() {
   echo 400 > "$STUB/read-only"; only 4
   has "$T/d/dispatch.log" "Linear refused a request with HTTP 400: Invalid scope: write required"
   has "$T/d/dispatch.log" "ABC-4: $failed"
-  ! grep -rqF lin_secret "$T/d" "$STUB/curl-args" || fail "the key was logged or passed as an argument"
+  ! grep -rqF --exclude-dir=tests lin_secret "$T/d" "$STUB/curl-args" || fail "the key was logged or passed as an argument"
 }
 test_resume_does_not_ask_linear() {
   issues unstarted
@@ -3815,7 +3816,7 @@ test_webhook_is_signed_and_private() {
   # openssl as a second implementation
   has "$config" ",v1=$(printf '%s' "$signed" | openssl dgst -sha256 -hmac "hook secret" | sed 's/.* //')\""
   webhook; dispatch status > "$T/out" 2>&1
-  ! grep -rlF -e "hook secret" -e hooks.example -e private-path "$T/d" "$T/out" "$STUB/curl-args" || fail "leaked the URL or the secret"
+  ! grep -rlF --exclude-dir=tests -e "hook secret" -e hooks.example -e private-path "$T/d" "$T/out" "$STUB/curl-args" || fail "leaked the URL or the secret"
   ! grep DISPATCH_WEBHOOK "$STUB/calls/ABC-1/env" "$STUB/asked-env" "$STUB/curl-env" || fail "passed on the URL or the secret"
 }
 test_event_is_kept_until_it_is_accepted() {
@@ -3830,7 +3831,7 @@ test_event_is_kept_until_it_is_accepted() {
   has "$T/d/dispatch.log" "was not accepted, HTTP 000; will retry"
   rm "${STUB:?}/webhook-fails"; dispatch once; dispatch once
   eq "$(sent .id | tr ' ' '\n' | grep . | sort | uniq -c | awk '{ print $1 }' | tr '\n' ' ')" "4 2 "
-  ! grep -rqF hooks.example "$T/d" || fail "logged the host"
+  ! grep -rqF --exclude-dir=tests hooks.example "$T/d" || fail "logged the host"
   # The same problem again is a new event.
   echo 1 > "$T/d/queue.txt"; dispatch once
   eq "$(sent .ticket | wc -w | tr -d ' ')" 7
@@ -3969,7 +3970,7 @@ formatter, test or harness rule"
 - DEFECT in [PR #5](https://github.com/example-owner/example-repo/pull/5): https://r/old1
 - DEFECT in [PR #7](https://github.com/example-owner/example-repo/pull/7): https://r/0"
   eq "$(jq -r .description "$STUB/created")" "$(tail -n +3 "$ticket")"
-  ! grep -rqF lin_secret "$T/d" "$STUB/curl-args" || fail "the key was logged or passed as an argument"
+  ! grep -rqF --exclude-dir=tests lin_secret "$T/d" "$STUB/curl-args" || fail "the key was logged or passed as an argument"
 }
 test_linear_gets_every_request_with_its_variables() {
   # One pass sends each request of the engine once: the state of a blocker, the move of an issue, a rule ticket, and the
@@ -4014,7 +4015,7 @@ test_ready_issues_are_queued_in_order() {
 Text 3"
   # The next pass finds the same issues.
   pulls ABC-3 ABC-7 ABC-6 ABC-1 ABC-2
-  ! grep -rqF lin_secret "$T/d" "$STUB/curl-args" || fail "the key was logged or passed as an argument"
+  ! grep -rqF --exclude-dir=tests lin_secret "$T/d" "$STUB/curl-args" || fail "the key was logged or passed as an argument"
 }
 test_ready_state_and_owner_come_from_the_config() {
   pull_on "PULL_STATE='Up Next'" "PULL_OWNER='Agent One'"
