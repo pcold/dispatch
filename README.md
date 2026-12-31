@@ -947,6 +947,8 @@ It reads some configs differently than `dispatch.sh`:
 - It refuses a number that does not fit in 64 bits.
 - A value without quotes can have only ASCII letters, and only ASCII spaces make a line blank, in every locale.
 
+Its Linear client is not in use yet. The Kotlin tests check each of its requests against `tests/linear.graphql`.
+
 `./gradlew installDist` writes `build/install/dispatch/bin/dispatch`, which runs Java in a UTF-8 locale.
 `./gradlew check` runs the tests, lint and the checks below. It needs `origin/main`, JDK 25, and JDK 21 for
 [its plugins](https://github.com/pcold/gradle-conventions).

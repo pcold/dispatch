@@ -1,5 +1,6 @@
 plugins {
     alias(conventions.plugins.kotlin.jvm)
+    alias(conventions.plugins.kotlin.serialization)
     alias(conventions.plugins.detekt)
     alias(conventions.plugins.ktlint)
     application
@@ -11,6 +12,11 @@ plugins {
 }
 
 group = "dev.pmcb"
+
+dependencies {
+    implementation(conventions.kotlinx.serialization.json)
+    testImplementation("com.graphql-java:graphql-java:26.2")
+}
 
 application { mainClass = "dev.pmcb.dispatch.MainKt" }
 
@@ -31,6 +37,7 @@ tasks.startScripts {
 tasks.test {
     environment("LC_ALL", "C.UTF-8")
     inputs.files(tasks.installDist, "tests/run.sh", ".dispatch/config.sh", "example/config.sh", "example/machine.sh")
+    inputs.file("tests/linear.graphql")
     systemProperty("launcher", tasks.installDist.get().destinationDir.resolve("bin/dispatch").path)
 }
 
