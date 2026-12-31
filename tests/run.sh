@@ -425,6 +425,52 @@ test_config_that_changes_after_the_check_does_not_stop_the_loop() {
   eq "$(git -C "$T/repo" rev-parse origin/main)" "$(head_of "$T/repo2")"
   queue 1; eventually started 1
 }
+test_update_brings_the_files_that_its_config_names() {
+  local loop loops case old
+  # As for the tickets of the engine itself, the clone is also REPO_DIR.
+  engine_clone; config "REPO_DIR=$T/engine"; mkdir "$T/engine-work/.dispatch"
+  files() { # <prompt> <gate>; the config of the next version, which names both
+    sed '/^PROMPT_FILE=/d' "$T/config.sh" > "$T/engine-work/.dispatch/config.sh"
+    # shellcheck disable=SC2016
+    printf '%s="$REPO_DIR/%s"\n' PROMPT_FILE "$1" FINDINGS_GATE "$2" >> "$T/engine-work/.dispatch/config.sh"
+  }
+  echo 'Do @@TICKET@@' > "$T/engine-work/prompt.md"
+  printf '#!/bin/sh\n' > "$T/engine-work/gate"; chmod +x "$T/engine-work/gate"
+  files prompt.md gate; engine_version 1 ''; git -C "$T/engine" pull -q
+  start_loop "$T/engine"; eventually logged "start of version 1, pid $loop"
+  # Only the update itself brings the new names into the clone.
+  mkdir "$T/engine-work/new"; git -C "$T/engine-work" mv prompt.md gate new
+  files new/prompt.md new/gate; engine_version 2 ''
+  eventually logged "start of version 2, pid $loop"
+  # The clone still has the files that these versions break.
+  old="$(head_of "$T/engine")"
+  for case in PROMPT_FILE FINDINGS_GATE; do
+    if [ "$case" = PROMPT_FILE ]; then rm "$T/engine-work/new/prompt.md"; else chmod -x "$T/engine-work/new/gate"; fi
+    engine_version "$case" ''
+    eventually logged "does not update to $(head_of "$T/engine-work"): its check failed"
+    grep -F "does not update to $(head_of "$T/engine-work")" "$T/d/dispatch.log" | grep -qF "$case" || fail "$case: another reason"
+    eq "$case: $(head_of "$T/engine")" "$case: $old"
+    git -C "$T/engine-work" checkout -q "$old" -- .
+  done
+  # An update leaves a file alone that git does not track.
+  echo 'Do @@TICKET@@ here' > "$T/engine/mine.md"
+  files mine.md new/gate; engine_version 3 ''
+  eventually logged "start of version 3, pid $loop"
+  queue 1; eventually started 1
+}
+test_loop_that_is_stopped_during_the_last_step_logs_no_update() {
+  local loop loops
+  engine_clone
+  start_loop "$T/engine"; eventually logged "start of version 1, pid $loop"
+  printf '#!/bin/sh\nkill "$(cat "%s/d/dispatch.pid")"\n' "$T" > "$T/engine/.git/hooks/post-merge"
+  chmod +x "$T/engine/.git/hooks/post-merge"
+  engine_version 2 ''
+  wait "$loop" || fail "the loop failed"
+  trap - EXIT; loops=""
+  eq "$(head_of "$T/engine")" "$(head_of "$T/engine-work")"
+  has "$T/d/dispatch.log" "run: stop, pid $loop"
+  ! logged "updating the engine" || fail "logged an update that did not happen"
+}
 test_update_keeps_the_machine_settings_of_the_start() {
   local loop loops
   engine_clone

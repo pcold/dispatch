@@ -62,6 +62,11 @@ give tickets their resumes again. The new version uses the config of the project
 values of the [machine file](#machine-file) from the last start by a person, so a change to that file applies only after
 you stop the loop and start it again.
 
+The clone can also be `REPO_DIR`, as for the [tickets of this repository](#tickets-of-this-repository). The check then
+reads `PROMPT_FILE` and `FINDINGS_GATE` as the new commit has them, because the clone gets them only in step 3. It still
+looks for the skill of `MODE` in the files that are checked out before the update. If a merge sets `MODE` to a skill
+that the same merge adds, the check fails until you pull the clone.
+
 If the check or the fast-forward fails, the loop stays at its version, and `dispatch.log` says why. It tries the same
 commit again after an hour, and a newer one after the next pass.
 
@@ -655,7 +660,7 @@ Paths must be absolute.
 | --- | --- | --- |
 | `LINEAR_TEAM` | required | Linear team key, the part of a ticket ID before the dash. |
 | `GH_REPO` | required | GitHub repository, as `owner/name`. |
-| `PROMPT_FILE` | required | Prompt template on the machine. Unlike the config, a prompt in the repository is read from the files that are checked out in `REPO_DIR`, so pull there after it changes. |
+| `PROMPT_FILE` | required | Prompt template on the machine. Unlike the config, a prompt in the repository is read from the files that are checked out in `REPO_DIR`, so pull there after it changes. If `REPO_DIR` is also the engine, its [updates](#updates-of-the-engine) do that. |
 | `GATES` | required | Command that must pass before a push. The engine puts it in the prompt and does not run it. |
 | `BASE_BRANCH` | `main` | Branch on `origin` that new ticket branches start from. |
 | `BRANCH_PREFIX` | `dispatch` | First part of ticket branch names. |

@@ -74,6 +74,23 @@ load_keys() { # <file name for messages> <its text> <keys that it can set>
     printf -v "$key" '%s' "$value"
   done < <(printf '%s\n' "$2")
 }
+updated_path() { # <command> <path>; prints where to test the file. The clone of the engine can also be REPO_DIR, and it gets
+  # the files of a new version only after the check. So the check tests the ones in its own copy of that version.
+  local dir clone file
+  if [ "$1" = check ] && [ -f "$ENGINE/.clone" ]; then
+    clone="$(cat "$ENGINE/.clone")"
+    for dir in "$REPO_DIR" "$clone"; do
+      file="${2#"$dir"/}"
+      if [ "$file" = "$2" ] || ! [ "$dir" -ef "$clone" ]; then continue; fi
+      # The update does not change a file that git tracks in neither version.
+      if [ -e "$ENGINE/$file" ] || git -C "$dir" ls-files --error-unmatch -- "$file" > /dev/null 2>&1; then
+        printf '%s\n' "$ENGINE/$file"
+        return
+      fi
+    done
+  fi
+  printf '%s\n' "$2"
+}
 load_config() { # <machine file> <command>
   local key file=.dispatch/config.sh
   # Clear the keys first so that only the two files can set them.
@@ -155,9 +172,9 @@ NEEDS JUSTIFICATION}"
   [[ "$LOCAL_REVIEW" != /* ]] || die "config: LOCAL_REVIEW must be the path of a workflow in the repository"
   [[ "$TICKET_TEMPLATE" = *@@TITLE@@* && "$TICKET_TEMPLATE" = *@@DESCRIPTION@@* ]] ||
     die "config: TICKET_TEMPLATE must contain @@TITLE@@ and @@DESCRIPTION@@"
-  [ -z "$FINDINGS_GATE" ] || [ -x "$FINDINGS_GATE" ] || die "config: FINDINGS_GATE is not executable"
+  [ -z "$FINDINGS_GATE" ] || [ -x "$(updated_path "$2" "$FINDINGS_GATE")" ] || die "config: FINDINGS_GATE is not executable"
   # A prompt in DISPATCH_HOME can only be written after install.
-  [ "$2" = install ] || [ -r "$PROMPT_FILE" ] || die "config: cannot read PROMPT_FILE $PROMPT_FILE"
+  [ "$2" = install ] || [ -r "$(updated_path "$2" "$PROMPT_FILE")" ] || die "config: cannot read PROMPT_FILE $PROMPT_FILE"
 
   QUEUE="$DISPATCH_HOME/queue.txt"
   TICKETS="$DISPATCH_HOME/tickets"
@@ -1689,12 +1706,11 @@ update_engine() { # restarts the loop with the newest commit of the engine, if t
   elif ! update_step is_updatable "$CLONE" "$new"; then
     why="could not fast-forward $CLONE: $output"
   fi
-  if [ -z "$why" ]; then
-    log "updating the engine from $COMMIT to $new"
-    trap - TERM INT # the next version would not know a signal that this one handles, so from here it ends the process
-  fi
+  # The next version would not know a signal that this one handles, so from here it ends the process.
+  [ -n "$why" ] || trap - TERM INT
   [ -z "$stop" ] || return 0 # the signal can also be why a step failed
   if [ -z "$why" ]; then
+    log "updating the engine from $COMMIT to $new"
     export DISPATCH_RESTARTED=1
     start_version "$new" run
   fi
