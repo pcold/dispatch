@@ -442,6 +442,8 @@ the hook refuses every further push, if one of these is true. The reason of the 
 
 - A DEFECT that was already reported is back or still stands.
 - The number of DEFECTs did not drop since the review before. After a review without a DEFECT, any number is a new start.
+  A review of the CI is not compared with the local one that refused the same head. This happens after the engine has
+  pushed that head for the draft of a [parked ticket](#parked-tickets).
 - The ticket has used `REVIEW_CAP` reviews, [local ones](#local-review) and those of the CI, whatever the progress.
 
 `status` shows the number of reviews of each ticket and its last five DEFECT counts: `reviews=3 defects=4,2,1`.

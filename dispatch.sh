@@ -1426,7 +1426,7 @@ commits and uncommitted changes, do not repeat finished work, and never open a s
 
 Open the pull request as a draft, with "gh pr create --draft", and leave it a draft. The engine marks it ready after its
 own check of the reported head. If it is ready already, a person may have decided that, so do not make it a draft unless
-you push.
+you push. If its description says that the engine opened it, replace the title and the description with your own when you push.
 
 Every push starts CI and can start a review, and both cost money. So handle what CI and the AI review find in rounds:
 
@@ -1462,8 +1462,8 @@ Every push first runs the review of the CI on the pushed commit, and is refused 
 checks before it, and give the push command a timeout of 1800000 ms. A refused push prints the findings. Fix all of them
 and commit before you push again. If a DEFECT is wrong, commit a test that pins the behavior, and give the reason in the
 commit message, which the review reads. Do not use --no-verify, because the pull request then stays a draft.
-If the description of the pull request says that the engine opened it, the engine pushed the branch without this review. If
-you have not pushed a commit since then, make one, if need be with --allow-empty, and push it before you report ready.
+If the engine opened the pull request, it pushed the branch without this review. If you have not pushed a commit since
+then, make one, if need be with --allow-empty, and push it before you report ready.
 
 END
   else

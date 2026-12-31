@@ -1603,10 +1603,23 @@ test_draft_of_the_engine_needs_a_local_review_to_become_ready() {
   finish 1 0 "DISPATCH_RESULT: parked awaiting-human: Which one?"; dispatch once
   eq "$(origin_ref "$THING") $(reviews)" "$head 0"
   inputs '.[0].comments.nodes = [owner(2; "A")]'; dispatch once; eventually started 2
-  has "$STUB/calls/ABC-1/stdin" "the engine pushed the branch without this review"
+  has "$STUB/calls/ABC-1/stdin" "If the engine opened the pull request, it pushed the branch without this review."
   pr ".headRefOid = \"$head\" | .oid = \"$head\""
   finish 1 0 "DISPATCH_RESULT: ready 7 $head"; dispatch once; dispatch once
   eq "$(state 1 status) $(state 1 reason)" "in_review the local review has not passed at $head"
+}
+test_ci_review_of_a_head_that_the_engine_pushed_is_no_second_round() {
+  local head
+  reviewed_session
+  head="$(git -C "$T/wt/abc-1" rev-parse HEAD)"; echo "$BASE1" > "$STUB/base"
+  finds DEFECT; push_refused "fewer than 1"
+  finish 1 0 "DISPATCH_RESULT: parked awaiting-human: Which one?"; dispatch once
+  eq "$(origin_ref "$THING")" "$head"
+  ci_finds 1 1 1 "$head"
+  inputs '.[0].comments.nodes = [owner(2; "A")]'; dispatch once; eventually started 2
+  # The fix gets its review, and the DEFECTs of the CI are what the next one is compared with.
+  work second; push_refused "the DEFECT count did not drop, from 1 to 1"
+  eq "$(local_results)" "BLOCK 1,BLOCK 1"
 }
 test_question_of_awaiting_human_is_kept_whole() {
   local n=0 text want
