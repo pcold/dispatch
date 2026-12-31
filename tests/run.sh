@@ -2828,6 +2828,15 @@ test_edge_case_row_without_a_test_is_refused() {
 <\/tr>\
 &/')" "no test in backticks in the row | Text with code | | | |"
 }
+test_edge_case_table_with_a_nested_table() {
+  local nested='<table role="table"><tbody><tr><th>Test</th></tr><tr><td>x</td><td>y</td></tr></tbody></table>'
+  reported
+  # Only HTML in the description can nest tables. The rows after the nested one count, and its own rows do not.
+  described "$(edge_cases "\`test_empty\`$nested" '')" "no test in backticks in the row | a | empty | b | |"
+  described "$(edge_cases "\`test_empty\`$nested" '`test_x`')" "the pull request adds no line with test_x"
+  described "$(edge_cases "$nested")" "no test in backticks in the row | a | empty | b | Testxy |"
+  described "$(edge_cases "$nested\`test_empty\`" '`test_empty`' | sed "s|<th>Case</th>|<th>Case$nested</th>|")"
+}
 test_edge_case_test_outside_the_diff_is_refused() {
   local name
   git -C "$T/repo" checkout -q main
@@ -2894,6 +2903,7 @@ test_prompt_asks_for_the_edge_cases_first() {
   queue 1; dispatch once; eventually started 1
   has "$STUB/calls/ABC-1/stdin" "Before you write any other code"
   has "$STUB/calls/ABC-1/stdin" '| Input | Case | Expected behavior | Test |'
+  has "$STUB/calls/ABC-1/stdin" 'or if tests that were there before cover every case, write "None: <reason>"'
   has "$STUB/calls/ABC-1/stdin" "so you may always edit the description to add or correct it"
   grep -qx "## Edge cases" "$STUB/calls/ABC-1/stdin" || fail "the prompt has no heading"
 }

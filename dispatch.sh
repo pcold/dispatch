@@ -881,17 +881,18 @@ edge_tests() { # reads a description as the HTML of GitHub, prints each test tha
     { tag = after = $0; sub(/[^a-z0-9\/].*/, "", tag); sub(/^[^>]*>/, "", after) }
     tag ~ /^\/h[12]$/ { section = (tag == "/h2" && tolower(plain(text)) ~ /^edge +cases$/); found = found || section }
     section && !table && (tag == "br" || tag == "/p") && plain(text) ~ /^None: *[^ ]/ { none = 1 }
-    section && tag == "table" { table = 1; column = 0 }
-    tag == "/table" { table = 0 }
-    table && tag == "tr" { cell = names = header = 0; row = "" }
-    table && tag ~ /^t[hd]$/ { cell++; row = row " | " }
-    table && tag == "/th" && !column && tolower(plain(text)) ~ /^tests?$/ { column = cell; header = 1 }
+    # table is the depth, because HTML in a description can nest tables. The rows and cells are those of the outer one.
+    tag == "table" && (table || section) && ++table == 1 { column = 0 }
+    tag == "/table" && table { table-- }
+    table == 1 && tag == "tr" { cell = names = header = 0; row = "" }
+    table == 1 && tag ~ /^t[hd]$/ { cell++; row = row " | " }
+    table == 1 && tag == "/th" && !column && tolower(plain(text)) ~ /^tests?$/ { column = cell; header = 1 }
     tag == "code" { name = "" }
     table && tag == "/code" && column && cell == column && plain(name) != "" { tests = tests plain(name) "\n"; names++ }
-    table && tag == "/tr" && column && !header && !names {
+    table == 1 && tag == "/tr" && column && !header && !names {
       row = plain(row); gsub(/ +/, " ", row); refuse("no test in backticks in the row " row " |")
     }
-    tag ~ /^(h[12]|p|br|li|t[hd])$/ { text = "" }
+    tag ~ /^h[12]$/ || (table == 1 && tag ~ /^t[hd]$/) || (!table && tag ~ /^(p|br|li)$/) { text = "" }
     { text = text after; name = name after; if (table) row = row after }
     END {
       if (refused) exit 1
@@ -1488,9 +1489,10 @@ implementation. Put the table into the description of the pull request in this f
 | \`LIMIT\` in the config | empty | the default applies | \`test_empty_limit\` |
 
 The last column names each covering test in backticks, exactly as a line that the pull request adds has it. A test that
-was there before does not count, so list the cases that one covers in a sentence below the table, after an empty line. If
-the change parses and matches no input, write "None: <reason>" below the heading instead of the table. The engine does not
-mark the pull request ready without this, so you may always edit the description to add or correct it.
+was there before does not count, so list the cases that one covers in a sentence below the table, after an empty line.
+If the change parses and matches no input, or if tests that were there before cover every case, write "None: <reason>"
+below the heading instead of the table, and name these tests in the reason. The engine does not mark the pull request ready
+without this, so you may always edit the description to add or correct it.
 
 Open the pull request as a draft, with "gh pr create --draft", and leave it a draft. The engine marks it ready after its
 own check of the reported head. If it is ready already, a person may have decided that, so do not make it a draft unless
