@@ -1,14 +1,17 @@
 package dev.pmcb.dispatch
 
 import dev.pmcb.dispatch.process.Outcome
+import java.io.IOException
 
 class FakeGit(private val repository: String) {
     var publishedConfig = ""
     var fetchedConfig: String? = null
     var fetchError: String? = null
     var headError: String? = null
+    var startError: IOException? = null
 
     fun run(words: List<String>): Outcome {
+        startError?.let { throw it }
         if (words.take(3) !=
             listOf("git", "-C", repository)
         ) {

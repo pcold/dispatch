@@ -5,6 +5,7 @@ import io.kotest.matchers.paths.shouldExist
 import io.kotest.matchers.paths.shouldNotExist
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import java.io.IOException
 import kotlin.io.path.createDirectories
 import kotlin.io.path.isDirectory
 import kotlin.io.path.readText
@@ -130,6 +131,24 @@ class ConfigSpec : FunSpec({
 
                 installRefuses("config: $key must be an absolute path")
             }
+        }
+    }
+
+    listOf("DISPATCH_HOME", "WORKTREE_ROOT").forEach { key ->
+        test("the config refuses a $key that cannot be a path") {
+            sandbox {
+                machine("$key='/a\u0000b'")
+
+                installRefuses("could not read the config: Nul character not allowed")
+            }
+        }
+    }
+
+    test("install refuses a config that it cannot read because of a file system error") {
+        sandbox {
+            git.startError = IOException("No space left on device")
+
+            installRefuses("could not read the config: java.io.IOException: No space left on device")
         }
     }
 

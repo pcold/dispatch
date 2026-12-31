@@ -18,5 +18,4 @@ data class Command(
 
 data class Outcome(val exitCode: Int?, val output: String = "", val errors: String = "") {
     val succeeded: Boolean get() = exitCode == 0
-    val timedOut: Boolean get() = exitCode == null
 }

@@ -16,7 +16,7 @@ pluginManagement {
         git("init", "-q")
         git("fetch", "-q", "--depth=1", "https://github.com/pcold/gradle-conventions.git", commit)
         git("checkout", "-q", "--detach", commit)
-        git("tag", "-f", version)
+        git("update-ref", "refs/tags/$version", commit)
     }
     includeBuild(checkout.path)
 }

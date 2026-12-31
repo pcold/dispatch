@@ -23,22 +23,23 @@ diffSize { testGlobs = listOf("**/src/test/**", "tests/**", "gradlew*", "gradle/
 tasks.installGitHooks { enabled = false }
 
 tasks.startScripts {
-    // As in dispatch.sh. The JVM cannot set it, and the commands that it starts must inherit it.
-    doLast { unixScript.writeText(unixScript.readText().replaceFirst("#!/bin/sh\n", "#!/bin/sh\numask 077\n")) }
+    // The JVM cannot set the umask of dispatch.sh, and reads and prints file names in the encoding of the locale.
+    val setup = "umask 077\n[ \"$(locale charmap 2>/dev/null)\" = UTF-8 ] || export LC_ALL=C.UTF-8\n"
+    doLast { unixScript.writeText(unixScript.readText().replaceFirst("\n", "\n$setup")) }
 }
 
 tasks.test {
+    environment("LC_ALL", "C.UTF-8")
     inputs.files(tasks.installDist)
     systemProperty("launcher", tasks.installDist.get().destinationDir.resolve("bin/dispatch").path)
 }
 
-val testMap =
-    tasks.register<JavaExec>("testMap") {
-        description = "Checks that Kotlin tests which ran and passed replace each ported bash test."
-        dependsOn(tasks.test)
-        classpath = sourceSets.test.get().runtimeClasspath
-        mainClass = "dev.pmcb.dispatch.testmap.TestMapKt"
-        args(tasks.test.get().reports.junitXml.outputLocation.get().asFile.path)
-    }
+tasks.register<JavaExec>("testMap") {
+    description = "Checks that Kotlin tests which ran and passed replace each ported bash test."
+    dependsOn(tasks.test)
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass = "dev.pmcb.dispatch.testmap.TestMapKt"
+    args(tasks.test.get().reports.junitXml.outputLocation.get().asFile.path)
+}
 
-tasks.check { dependsOn(testMap) }
+tasks.check { dependsOn("testMap") }

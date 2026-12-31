@@ -3,6 +3,8 @@ package dev.pmcb.dispatch
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldEndWith
 import kotlin.io.path.isDirectory
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
@@ -69,7 +71,11 @@ class InstallSpec : FunSpec({
             root.resolve("file").writeText("")
             machine("DISPATCH_HOME=$root/file/home")
 
-            dispatch("install") shouldBe Run(1, "dispatch: could not create the state directories\n")
+            val run = dispatch("install")
+
+            run.exitCode shouldBe 1
+            run.errors shouldContain "$root/file"
+            run.errors shouldEndWith "\ndispatch: could not create the state directories\n"
         }
     }
 
@@ -77,7 +83,11 @@ class InstallSpec : FunSpec({
         sandbox {
             home.resolve("queue.txt/folder").toFile().mkdirs()
 
-            dispatch("install") shouldBe Run(1, "dispatch: could not create $home/queue.txt\n")
+            val run = dispatch("install")
+
+            run.exitCode shouldBe 1
+            run.errors shouldContain "$home/queue.txt (Is a directory)"
+            run.errors shouldEndWith "\ndispatch: could not create $home/queue.txt\n"
         }
     }
 })

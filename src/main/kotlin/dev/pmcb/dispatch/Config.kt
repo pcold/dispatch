@@ -43,9 +43,8 @@ internal class ConfigLoader(
         val home = Path.of(machine.getValue("DISPATCH_HOME"))
         if (!git(repository, "rev-parse", "--git-dir").succeeded) refuse("config: REPO_DIR is not a git repository")
         val values = loadProject(repository, home, command, machine)
-        listOf("LINEAR_TEAM", "GH_REPO", "PROMPT_FILE", "GATES").forEach { key ->
-            if (values[key].isNullOrEmpty()) refuse("config: $key is required")
-        }
+        val required = listOf("LINEAR_TEAM", "GH_REPO", "PROMPT_FILE", "GATES")
+        required.find { values[it].isNullOrEmpty() }?.let { refuse("config: $it is required") }
         val advice = "Set it to \"\" to turn the local review off"
         if ("LOCAL_REVIEW" !in values) refuse("config: LOCAL_REVIEW is required. $advice")
         listOf("PROMPT_FILE", "SLOT_DIR").forEach { requireAbsolute(it, values) }

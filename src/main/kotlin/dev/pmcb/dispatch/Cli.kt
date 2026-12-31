@@ -3,6 +3,7 @@ package dev.pmcb.dispatch
 import dev.pmcb.dispatch.process.ProcessRunner
 import java.io.IOException
 import java.io.PrintStream
+import java.nio.file.InvalidPathException
 import java.time.Clock
 import kotlin.io.path.createDirectories
 
@@ -17,14 +18,21 @@ class Cli(runner: ProcessRunner, clock: Clock, environment: Map<String, String>,
     private val loader = ConfigLoader(runner, clock, environment.filterKeys { it == "HOME" }, errors)
 
     @Suppress("CaughtExceptionLogging") // -- this prints the message for the user, as die does in dispatch.sh
-    fun run(arguments: List<String>): Int =
-        try {
-            execute(arguments)
-            0
-        } catch (refusal: Refusal) {
-            errors.println("dispatch: ${refusal.message}")
-            1
-        }
+    fun run(arguments: List<String>): Int {
+        val message =
+            try {
+                execute(arguments)
+                return 0
+            } catch (refusal: Refusal) {
+                refusal.message
+            } catch (error: InvalidPathException) {
+                "could not read the config: ${error.reason}"
+            } catch (error: IOException) {
+                "could not read the config: $error"
+            }
+        errors.println("dispatch: $message")
+        return 1
+    }
 
     private fun execute(arguments: List<String>) {
         if (arguments.size < 2) refuse(USAGE)
@@ -48,6 +56,7 @@ class Cli(runner: ProcessRunner, clock: Clock, environment: Map<String, String>,
         try {
             action()
         } catch (error: IOException) {
+            errors.println("$error")
             throw Refusal(message, error)
         }
 }

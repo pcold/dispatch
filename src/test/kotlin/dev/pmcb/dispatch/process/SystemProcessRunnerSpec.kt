@@ -65,7 +65,7 @@ class SystemProcessRunnerSpec : FunSpec({
 
             val outcome = SystemProcessRunner(mapOf(path)).run(Command(shell(script), timeout = 1_000.milliseconds))
 
-            outcome.timedOut shouldBe true
+            outcome.exitCode shouldBe null
             Duration.between(start, Instant.now()).toSeconds() shouldBeLessThan 30
             pid.exists() shouldBe true
             val descendant = ProcessHandle.of(pid.readText().trim().toLong()).getOrNull()
