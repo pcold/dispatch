@@ -61,10 +61,11 @@ finished, and then starts without further action. A blocker is finished in one o
   merges into that branch.
 
 If the Linear issue of a blocker is Canceled and nothing was merged for it, it will never be finished. The ticket is then
-[parked](#parked-tickets) as `blocker-canceled:ABC-10`, so that a person can decide. Remove the blocker from the
-`Blocked by:` line in `tickets/ABC-12.md`, or reopen its issue. The ticket then goes on by itself once every blocker that
-is left is finished. If the session named the blocker, there is no such line to change, but a comment on the pull request
-lets the ticket go on without it. If there is no pull request, run `cleanup` and add the ticket to the queue again.
+[parked](#parked-tickets) as `blocker-canceled:ABC-10`, so that a person can decide. Reopen the issue of the blocker, or
+remove the blocker from the `Blocked by:` line in `tickets/ABC-12.md`. If the line names no other blocker, delete the
+whole line, because an empty one blocks the ticket. The ticket then goes on by itself once every blocker that is left is
+finished. If the session named the blocker, there is no such line to change, but a comment on the pull request lets the
+ticket go on without it. If there is no pull request, run `cleanup` and add the ticket to the queue again.
 
 The statuses `done`, `in_review` and `ready_to_merge` are not enough, because the pull request is still open. A
 mention such as `Closes ABC-10` in a description is not enough either.
@@ -111,8 +112,8 @@ A session works on the text of the issue with the permissions of `PERMISSION_MOD
 label can therefore give it instructions, so only use this in a team that you trust.
 
 The engine writes `tickets/ABC-12.md` from `TICKET_TEMPLATE` and adds a `Blocked by:` line with the issues that block this
-one in Linear and are not closed. It then adds the ticket to the end of the queue, the most urgent and then the oldest
-issue first.
+one in Linear and are not Done. One that is Canceled and not merged therefore [parks the ticket](#queue-a-ticket). The
+engine then adds the ticket to the end of the queue, the most urgent and then the oldest issue first.
 
 - It skips an issue that is in the queue, has a status, or has an open pull request. The title of that pull request must
   start with `ABC-12:`, or its branch must match `*/abc-12-*`. A pull request from a fork does not count.
@@ -121,8 +122,9 @@ issue first.
   `release` the ticket after the next pass has queued it again.
 - To stop a queued ticket, remove the label and then the line in the queue, or use `hold`. If you only remove the line,
   the next pass adds it again.
-- An issue of another team that blocks this one blocks the ticket until you remove it from the ticket file. The same
-  applies to the text `more relations than the engine reads`, which stands for the relations after the first 250.
+- An issue of another team that blocks this one and is not Done, also a Canceled one, blocks the ticket until you remove
+  it from the ticket file. The same applies to the text `more relations than the engine reads`, which stands for the
+  relations after the first 250.
 - If Linear or GitHub does not answer one of the requests, the pass queues no issue, and the next pass tries again.
 
 ## Pushes

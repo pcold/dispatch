@@ -1163,8 +1163,9 @@ write_ticket() { # <ticket> <issue>; writes its text for place_tickets, from TIC
   # Through stdin, because a description can be longer than an argument may be.
   printf '%s\n' "$2" "$answer" | jq -rs --arg ticket "$1" --arg template "$TICKET_TEMPLATE" '
     .[0] as $issue | (.[1].data.issue.inverseRelations // error("no answer")) |
-    # The last text is not a ticket, so it blocks until a person has looked.
-    [(.nodes[] | select(.type == "blocks").issue | select(.state.type | . != "completed" and . != "canceled").identifier),
+    # A canceled one stays in, because unfinished_blocker decides about it. The last text is not a ticket, so it blocks until
+    # a person has looked.
+    [(.nodes[] | select(.type == "blocks").issue | select(.state.type != "completed").identifier),
       if .pageInfo.hasNextPage then "more relations than the engine reads" else empty end] as $blockers |
     # Split at every mark before the text of the issue is in, because that can contain a mark.
     [$template | split("@@TITLE@@")[] | [split("@@DESCRIPTION@@")[] | split("@@TICKET@@") | join($ticket)] |

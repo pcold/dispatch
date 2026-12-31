@@ -3796,8 +3796,22 @@ test_pulled_ticket_waits_for_what_blocks_its_issue() {
   board '{n: 1, blocks: [["blocks", 12, "started"], ["blocks", 13, "completed"], ["blocks", 14, "canceled"], ["related", 15, "started"],
     ["blocks", 16, "backlog"]] | map({type: .[0], issue: {identifier: "ABC-\(.[1])", state: {type: .[2]}}})}'
   pulls ABC-1
-  eq "$(tail -n 1 "$T/d/tickets/ABC-1.md")" "Blocked by: ABC-12, ABC-16"
+  eq "$(tail -n 1 "$T/d/tickets/ABC-1.md")" "Blocked by: ABC-12, ABC-14, ABC-16"
   eq "$(state 1 reason)" "blocked by ABC-12"
+}
+test_pulled_ticket_parks_if_its_blocker_was_canceled_before() {
+  pull_on MAX_JOBS=2
+  rm "$T/d/state/ABC-1.held" "$T/d/state/ABC-2.held"
+  board '{n: 1, blocks: [["blocks", 14, "canceled"]]}, {n: 2, blocks: [["blocks", 15, "canceled"]]} |
+    .blocks |= map({type: .[0], issue: {identifier: "ABC-\(.[1])", state: {type: .[2]}}})'
+  echo canceled > "$STUB/linear/ABC-14"; echo canceled > "$STUB/linear/ABC-15"
+  merged other "ABC-15: x"
+  pulls; eventually started 1
+  eq "$(cat "$STUB/order") $(state 1 status) $(state 1 reason)" "ABC-2 parked blocker-canceled:ABC-14"
+  # A person decides that it does not need its only blocker.
+  sed '/^Blocked by:/d' "$T/d/tickets/ABC-1.md" > "$T/ticket"; mv -f "$T/ticket" "$T/d/tickets/ABC-1.md"
+  dispatch once; eventually started 2
+  eq "$(state 1 status)" running
 }
 test_pulled_ticket_waits_if_its_issue_has_too_many_relations() {
   pull_on
