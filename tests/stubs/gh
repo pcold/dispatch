@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Stub gh: prints $STUB/prs.json (default: no pull requests). A search returns the entries of
-# $STUB/merged.json (default base: main) that GitHub would find: "text" in the title or the body, or a branch that
-# starts with head:text. A search without either returns the entries that are not marked as old.
+# Stub gh: prints the entries of $STUB/prs.json (default: no pull requests) with the branch and the state asked for.
+# A search returns the entries of $STUB/merged.json (default base: main) that GitHub would find: "text" in the title or
+# the body, or a branch that starts with head:text. A search without either returns the entries that are not marked as old.
 # Fails while $STUB/gh-down exists. $STUB/search-down makes only a search fail, after its output.
 # "pr ready" records the change in $STUB/flips and in the files, and fails while $STUB/flip-down exists.
 # While $STUB/flip-kills exists, it kills the engine instead. While $STUB/flip-late exists, it says that
@@ -68,6 +68,17 @@ case "$1 $2" in
           {contexts: {totalCount: ($pr.total // ($pr.checks | length)), nodes: $pr.checks}} end)}}]}}
         + {comments: {totalCount: ($pr.comment_total // ($pr.comments | length)), nodes: ($pr.comments // [])}}
         + {fixes: {nodes: [($pr.commits // [])[] | {commit: .}]}, reviewThreads: {nodes: $page}})}}}' "$STUB/pr.json" ;;
+  "pr create") # adds the pull request to prs.json, with the head that origin has, and records it in $STUB/created
+    while [ "$#" -gt 0 ]; do case "$1" in --head) head="$2" ;; --title) title="$2" ;; --draft) draft=true ;; esac; shift; done
+    { printf '%s: %s\n' "$head" "$title"; cat; } >> "$STUB/created"
+    [ -f "$STUB/prs.json" ] || echo '[]' > "$STUB/prs.json"
+    sha="$(git -C "$STUB/../origin.git" rev-parse "refs/heads/$head")" || exit 1
+    jq --arg head "$head" --arg title "$title" --arg sha "$sha" --argjson draft "${draft:-false}" '. + [{number: (length + 20), state: "OPEN",
+      headRefName: $head, headRefOid: $sha, title: $title, isDraft: $draft} | .url = "https://github.com/o/r/pull/\(.number)"]' \
+      "$STUB/prs.json" > "$STUB/prs.json.tmp" && mv -f "$STUB/prs.json.tmp" "$STUB/prs.json"
+    git -C "$STUB/../origin.git" update-ref "refs/pull/$(jq '.[-1].number' "$STUB/prs.json")/head" "$sha"
+    jq -r '.[-1].url' "$STUB/prs.json"
+    exit ;;
   "api repos/"*/compare/*) # $STUB/base is the commit that the branch is based on
     exec cat "$STUB/base" ;;
   "api -X") # GET repos/.../activity
@@ -76,7 +87,9 @@ case "$1 $2" in
     [ -f "$STUB/pushed" ] || { echo '[]'; exit; }
     exec jq -R '[{timestamp: .}]' "$STUB/pushed" ;;
 esac
-file=prs.json filter=.
+# An entry of prs.json without a branch or a state fits every question.
+file=prs.json filter='($q | capture("--head (?<h>[^ ]+)").h // null) as $h | ($q | capture("--state (?<s>[^ ]+)").s) as $s |
+  map(select(($h == null or (.headRefName // $h) == $h) and ($s == "all" or (.state // $s | ascii_downcase) == $s)))'
 case "$*" in
   *--search*)
     file=merged.json

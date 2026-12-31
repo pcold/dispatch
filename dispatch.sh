@@ -160,6 +160,12 @@ running done
 running waiting
 running stuck
 running parked
+running ready_to_push
+ready_to_push running
+ready_to_push merged
+ready_to_push stuck
+ready_to_push parked
+ready_to_push removed
 waiting running
 waiting merged
 waiting stuck
@@ -369,10 +375,11 @@ merged_prs() { # <limit> <search>; prints pull requests that are merged into BAS
   gh pr list -R "$GH_REPO" --state merged --base "$BASE_BRANCH" --search "$2" --limit "$1" \
     --json title,headRefName < /dev/null 2>> "$DISPATCH_HOME/dispatch.log"
 }
+# shellcheck disable=SC2016 # the variable is one of jq
+PR_OF_TICKET='(.title | startswith($t + ":")) or (.headRefName | test("/" + $t + "-"; "i"))'
 has_pr_of() { # <ticket>; true if the title or the branch of a pull request on stdin names the ticket
   # Not "jq -e": version 1.6 succeeds on empty input.
-  [ "$(jq --arg t "$1" 'any(.[]; (.title | startswith($t + ":")) or
-    (.headRefName | test("/" + $t + "-"; "i")))' 2>/dev/null)" = true ]
+  [ "$(jq --arg t "$1" "any(.[]; $PR_OF_TICKET)" 2>/dev/null)" = true ]
 }
 is_merged() { # <ticket>; 1 if not, 2 if GitHub does not answer
   local recent="$STATE/merged-prs.json" key prs
@@ -436,7 +443,7 @@ start_in_linear() { # <ticket>; moves its issue to In Progress, but only forward
   log "$1: could not move it to In Progress in Linear${why:+: $why}"
 }
 unfinished_blocker() { # <ticket> [blocker that its session named]; prints nothing if every blocker is merged or Done, else a
-  # reason to park the ticket: "blocker-canceled:<ticket>", or "blocked-by:" with the first open one if none is canceled
+  # reason to park the ticket: "blocker-canceled:<ticket>", or a line "blocked-by:" for each open one if none is canceled
   local item b merged open=""
   while IFS= read -r item; do
     case "$item" in none | nothing | -) continue ;; esac
@@ -458,9 +465,142 @@ unfinished_blocker() { # <ticket> [blocker that its session named]; prints nothi
           ;;
       esac
     fi
-    open="${open:-$b}"
+    open="${open}blocked-by:$b"$'\n'
   done < <([ -z "${2:-}" ] || echo "$2"; blockers "$1")
-  [ -z "$open" ] || echo "blocked-by:$open"
+  printf '%s' "$open"
+}
+# A stream is a chain of tickets that stack on each other or touch the same paths. The state has the branch that a stacked
+# ticket builds on as "base", the commit of it that the branch must contain as "stacked", and the first ticket as "stream".
+touches() ( # <ticket>; prints each path or area of its "Touches:" lines
+  export LC_ALL=C
+  { cat "$TICKETS/$1.md" 2>/dev/null; echo; } | tr -d '`*\r' |
+    sed -nE 's/^([-+>#_[:space:]]|[0-9]+[.)])*[Tt]ouches(__)?[[:space:]]*:(__)?[[:space:]]*//p' |
+    sed -E -e 's/\[([^][]*)\]\([^()]*\)/\1/g' -e ':a' -e 's/[[:space:]]+\([^()]*\)//' -e 'ta' | tr ',' '\n' |
+    sed -E -e 's/^[[:space:]]+//' -e 's/^\.?\/+//' -e 's/[[:space:].;\/]+$//' | grep -vxE '(-|[Nn]one|[Nn]othing)?'
+)
+overlap() { # <paths> <paths>; prints the first path that is in both lists, or that is below a path of the other list
+  A="$1" B="$2" LC_ALL=C awk 'BEGIN {
+    n = split(ENVIRON["A"], a, "\n"); m = split(ENVIRON["B"], b, "\n")
+    for (i = 1; i <= n; i++) for (j = 1; j <= m; j++) {
+      if (a[i] == b[j] || index(a[i], b[j] "/") == 1) { print a[i]; exit }
+      if (index(b[j], a[i] "/") == 1) { print b[j]; exit }
+    }
+  }'
+}
+in_branch() { git -C "$REPO_DIR" merge-base --is-ancestor "$1" "$2" 2>/dev/null; } # <commit> <commit or branch>
+ticket_of() { # <branch>
+  local t
+  for t in $(tickets_with_state); do [ "$(sget "$t" branch)" != "$1" ] || { echo "$t"; return; }; done
+}
+stream_of() { # <branch>; the stream that a ticket on top of this branch belongs to
+  local t stream
+  t="$(ticket_of "$1")" stream="$(sget "$t" stream)"
+  echo "${stream:-${t:-$1}}"
+}
+# For the first start of a ticket. Sets base, head and why if it must build on an unmerged branch. Fails if it must wait.
+pick_base() { # <ticket> <its open blockers>
+  local t="$1" prs="$STATE/open-prs.json" mine blocked="$2" item found hit number branch sha all=""
+  mine="$(touches "$t")"
+  [ -n "$mine$blocked" ] || return 0
+  # One list serves a whole pass. It has the first 100 files of each pull request.
+  if [ ! -f "$prs" ]; then
+    if ! gh pr list -R "$GH_REPO" --state open --base "$BASE_BRANCH" --limit 100 \
+      --json number,title,headRefName,headRefOid,isCrossRepository,files < /dev/null 2>> "$DISPATCH_HOME/dispatch.log" |
+      jq -se '.[0] | map(select(.isCrossRepository != true))' 2>/dev/null > "$prs.tmp" || ! mv -f "$prs.tmp" "$prs"; then
+      because "$t" "${blocked:+blocked by ${blocked%%$'\n'*}; }could not list the open pull requests"
+      return 1
+    fi
+  fi
+  # Its own open pull request goes on, and a conflict round merges what it overlaps.
+  if has_pr_of "$t" < "$prs"; then mine=""; fi
+  while IFS= read -r item; do
+    [ -n "$item" ] || continue
+    found="$(jq -r --arg t "$item" "map(select($PR_OF_TICKET))[0] // empty | \"\(.headRefName) \(.headRefOid)\"" "$prs" 2>/dev/null)"
+    [ -n "$found" ] || found="$(local_head "$item")"
+    if [ -z "$found" ]; then because "$t" "blocked by $item"; return 1; fi
+    all="$all$found stacks on $item"$'\n'
+  done <<< "$blocked"
+  [ -z "$mine" ] || while read -r number branch sha <&4; do
+    [ -n "$number" ] || continue
+    hit="$(overlap "$mine" "$(jq -r --argjson n "$number" '.[] | select(.number == $n) | .files[]?.path' "$prs")")"
+    [ -z "$hit" ] || all="$all$branch $sha overlaps PR #$number at $hit"$'\n'
+  done 4<<< "$(jq -r '.[] | "\(.number) \(.headRefName) \(.headRefOid)"' "$prs" 2>/dev/null)"
+  [ -z "$mine" ] || for item in $(tickets_with_state); do
+    # The others have a pull request in the list, or can stay as they are for long.
+    case "$item $(sget "$item" status)" in "$t "*) continue ;; *" running" | *" waiting" | *" done" | *" ready_to_push") ;; *) continue ;; esac
+    branch="$(sget "$item" branch)"
+    [ "$(jq --arg b "$branch" 'any(.[]; .headRefName == $b)' "$prs")" != true ] || continue
+    hit="$(overlap "$mine" "$(touches "$item")")"
+    [ -n "$hit" ] || continue
+    found="$(local_head "$item")"
+    if [ -z "$found" ]; then
+      because "$t" "stream $(stream_of "$branch"): waits for $item, which overlaps at $hit and has nothing to build on yet"
+      return 1
+    fi
+    all="$all$found overlaps $item at $hit"$'\n'
+  done
+  [ -n "$all" ] || return 0
+  # Of a chain of branches, the last one has the others in it.
+  git -C "$REPO_DIR" fetch -q origin 2>> "$DISPATCH_HOME/dispatch.log"
+  while read -r base head why; do
+    while read -r _ sha _; do [ -z "$sha" ] || in_branch "$sha" "$head" || continue 2; done <<< "$all"
+    return 0
+  done <<< "${all%$'\n'}"
+  because "$t" "waits until only one stream is left: $(printf '%s' "$all" | cut -d ' ' -f 3- | paste -s -d , -)"
+  return 1
+}
+local_head() { # <ticket>; prints the branch and the head of a ticket that is ready to push
+  [ "$(sget "$1" status)" != ready_to_push ] || echo "$(sget "$1" branch) $(git -C "$REPO_DIR" rev-parse "refs/heads/$(sget "$1" branch)")"
+}
+follow_base() { # <ticket>; sets head if its base is not merged, or catch_up if it is; 1 if it must wait, 2 if it is stuck
+  local list found pr merge owner open=""
+  catch_up="$(sget "$1" release)" # decided by an attempt that was interrupted
+  [ -z "$catch_up" ] || return 0
+  # The open ones, then the merged ones, and the newest one again as the last line.
+  # shellcheck disable=SC2016
+  list="$(gh pr list -R "$GH_REPO" --head "$base" --base "$BASE_BRANCH" --state all \
+    --json number,state,headRefOid,isCrossRepository,mergeCommit < /dev/null 2>> "$DISPATCH_HOME/dispatch.log" |
+    jq -r 'map(select(.isCrossRepository != true)) | (sort_by([.state != "OPEN", .state != "MERGED", -.number])[],
+      ((max_by(.number) // {state: "none"}) | .state = "last " + .state)) |
+      "\(.state) \(.number) \(.headRefOid) \(.mergeCommit.oid)"')"
+  [ -n "$list" ] || return 1
+  # A branch name can be used again. So only a pull request with the commit that this ticket builds on counts.
+  while read -r found pr head merge; do
+    [ "$found" != last ] || break
+    git -C "$REPO_DIR" cat-file -e "$head^{commit}" 2>/dev/null ||
+      git -C "$REPO_DIR" fetch -q origin "refs/pull/$pr/head" < /dev/null 2>> "$DISPATCH_HOME/dispatch.log"
+    if in_branch "$(sget "$1" stacked)" "$head"; then
+      [ "$found" != OPEN ] || return 0
+      end_base "$1" "$found" "$pr" "$head" "$merge"
+      return
+    fi
+    [ "$found" != OPEN ] || open="${open:-$head}"
+  done <<< "$list"
+  # An open one can have lost the commit in a rebase by its author.
+  head="$open"
+  [ -z "$head" ] || return 0
+  owner="$(ticket_of "$base")"
+  case "$(sget "$owner" status)" in
+    ready_to_push) read -r _ head <<< "$(local_head "$owner")" ;;
+    # Its session works on the branch now, so stay with what this branch has of it.
+    running | waiting | stuck | parked | "done") head="$(git -C "$REPO_DIR" merge-base "refs/heads/$base" "refs/heads/$(sget "$1" branch)")" ;;
+    *)
+      read -r _ found pr head merge <<< "${list##*$'\n'}"
+      end_base "$1" "$found" "$pr" "$head" "$merge"
+      return ;;
+  esac
+  [ -n "$head" ]
+}
+end_base() { # <ticket> <state of the pull request below> <number> <head> <merge commit>; for follow_base
+  head=""
+  if [ "$2" = MERGED ]; then
+    catch_up="release $3 $4 $5"
+    sset "$1" release "$catch_up"
+    return 0
+  fi
+  mark_stuck "$1" "$base, which its branch builds on, $([ "$2" = CLOSED ] && echo "was closed without a merge" ||
+    echo "has no pull request, and no ticket works on it")"
+  return 2
 }
 claim_slot() { # <ticket>; locks a free slot in SLOT_DIR as descriptor 9; fails if there is none
   # The job inherits the descriptor, so the kernel frees the slot when the job ends, also after a crash.
@@ -488,9 +628,10 @@ claim_slot() { # <ticket>; locks a free slot in SLOT_DIR as descriptor 9; fails 
   return 1
 }
 start_ticket() { # <ticket>; 0 launched, finished or refused, 1 this ticket must wait, 2 no ticket can start now
-  local t="$1" blocker
+  local t="$1" blocker base status head="" why="" catch_up=""
   # Every launch, retry and resume comes through here.
-  if [ "$(sget "$t" status)" = parked ]; then
+  status="$(sget "$t" status)" base="$(sget "$t" base)"
+  if [ "$status" = parked ]; then
     log "$t: not launched, because it is parked: $(sget "$t" reason)"
     return 0
   fi
@@ -503,9 +644,17 @@ start_ticket() { # <ticket>; 0 launched, finished or refused, 1 this ticket must
       park "$t" "$blocker" || return 1
       return 0
       ;;
-    ?*) because "$t" "blocked by ${blocker#*:}"; return 1 ;;
   esac
-  [[ "$(sget "$t" reason)" != "blocked by "* ]] || because "$t" "every blocker is finished"
+  blocker="${blocker//blocked-by:/}"
+  if [ -n "$base" ]; then
+    follow_base "$t"
+    case "$?" in 1) return 1 ;; 2) return 0 ;; esac
+  elif [ -z "$(sget "$t" worktree)" ]; then
+    pick_base "$t" "$blocker" || return 1
+  fi
+  if [ -n "$blocker" ] && [ -z "$head" ]; then because "$t" "blocked by ${blocker%%$'\n'*}"; return 1; fi
+  [ -n "$blocker" ] || [[ "$(sget "$t" reason)" != "blocked by "* ]] || because "$t" "every blocker is finished"
+  if [ "$status" = ready_to_push ] && [ -n "$head" ] && in_branch "$head" "refs/heads/$(sget "$t" branch)"; then return 1; fi
   claim_slot "$t" || return 2
   # Only a check until the launch, because git can start a daemon, which would inherit the slot and keep it.
   exec 9>&-
@@ -514,6 +663,14 @@ start_ticket() { # <ticket>; 0 launched, finished or refused, 1 this ticket must
   # The calls to GitHub and git take time, in which the ticket can be held.
   [ ! -e "$STATE/$t.held" ] || return 1
   claim_slot "$t" || return 2
+  if [ -n "$head" ]; then
+    # Finished work needs no session, also if an earlier refresh was interrupted after its merge.
+    if [ -e "$DISPATCH_HOME/push-guard/$t/complete" ] || ! in_branch "$head" "refs/heads/$(sget "$t" branch)"; then
+      catch_up="refresh $head"
+    fi
+    why="stacked on $base at $head${why:+, because it $why}${catch_up:+, to bring it up to date}"
+  else why="${catch_up:+released, because $base is merged}"; fi
+  log "$t: stream $(stream_of "$(sget "$t" branch)"): ${why:-builds on $BASE_BRANCH}"
   launch "$t"
   exec 9>&- # now only the job has the slot
   # Not for a resume. After the launch, because Linear can take a while to answer.
@@ -523,7 +680,7 @@ start_ticket() { # <ticket>; 0 launched, finished or refused, 1 this ticket must
 fill_slots() {
   local t line
   for t in $(tickets_with_state); do
-    [ "$(sget "$t" status)" = waiting ] || continue
+    case "$(sget "$t" status)" in waiting | ready_to_push) ;; *) continue ;; esac
     start_ticket "$t"
     [ "$?" != 2 ] || return 0
   done
@@ -534,7 +691,7 @@ fill_slots() {
       log "queue: ignoring a line that is not a $LINEAR_TEAM ticket"
     else
       case "$(sget "$t" status)" in
-        running | waiting | "done" | in_review | ready_to_merge | merged) log "queue: $t is already $(sget "$t" status); not launched again" ;;
+        running | waiting | ready_to_push | "done" | in_review | ready_to_merge | merged) log "queue: $t is already $(sget "$t" status); not launched again" ;;
         *)
           [ -z "$(sget "$t" resumes)" ] || sset "$t" resumes 0
           start_ticket "$t"
@@ -1005,7 +1162,7 @@ check_blockers() { # <ticket>; lets a ticket that is parked for a blocker run ag
   case "$reason" in blocked-by:* | blocker-canceled:*) ;; *) return 0 ;; esac
   # The reason can change to another blocker below. An older engine saved the one that the session named only there.
   [ -n "$named" ] || { named="${reason#*:}"; sset "$1" blocker "$named"; }
-  blocker="$(unfinished_blocker "$1" "$named")"
+  blocker="$(unfinished_blocker "$1" "$named" | head -n 1)"
   case "$blocker" in
     "$reason") ;;
     "")
@@ -1285,8 +1442,9 @@ track_own_branch() { # <branch>; a plain push must not depend on the git config 
     git -C "$REPO_DIR" config --replace-all "branch.$1.pushRemote" origin &&
     git -C "$REPO_DIR" config --replace-all "branch.$1.merge" "refs/heads/$1"
 }
-prepare_worktree() { # <ticket>; 0 ready, 1 finished without a session, 2 temporary failure, 3 only this ticket must wait
-  local t="$1" file="$TICKETS/$1.md" key slug branch wt found pr sha base pushed action reason
+# Uses base and head of start_ticket. 0 ready, 1 finished without a session, 2 temporary failure, 3 only this ticket must wait
+prepare_worktree() { # <ticket>
+  local t="$1" file="$TICKETS/$1.md" key slug branch wt found pr sha from pushed action reason
   if [ ! -s "$file" ]; then mark_stuck "$t" "no ticket file"; return 1; fi
   key="$(printf '%s' "$t" | tr '[:upper:]' '[:lower:]')"
   wt="$(sget "$t" worktree)"
@@ -1323,14 +1481,17 @@ prepare_worktree() { # <ticket>; 0 ready, 1 finished without a session, 2 tempor
 
   sset "$t" worktree "$wt"
   sset "$t" branch "$branch"
+  sset "$t" base "$base"
+  sset "$t" stacked "$head" # before the launch, which can still be put off
+  sset "$t" stream "$([ -n "$base" ] && stream_of "$base" || echo "$t")"
   # If the directory is gone, git still has it registered and would refuse to add it again.
   git -C "$REPO_DIR" worktree remove "$wt" 2>/dev/null
   if git -C "$REPO_DIR" show-ref --verify -q "refs/heads/$branch"; then
     git -C "$REPO_DIR" worktree add -q "$wt" "$branch"
   else
-    base="origin/$BASE_BRANCH"
-    if [ -n "$pushed" ]; then base="origin/$branch"; fi
-    git -C "$REPO_DIR" worktree add -q --no-track -b "$branch" "$wt" "$base"
+    from="${head:-origin/$BASE_BRANCH}"
+    if [ -n "$pushed" ]; then from="origin/$branch"; fi
+    git -C "$REPO_DIR" worktree add -q --no-track -b "$branch" "$wt" "$from"
   fi 2>> "$DISPATCH_HOME/dispatch.log" || { mark_stuck "$t" "git worktree add failed; see dispatch.log"; return 1; }
   track_own_branch "$branch" 2>> "$DISPATCH_HOME/dispatch.log" ||
     { log "$t: could not set the upstream of $branch; will retry"; return 2; }
@@ -1424,6 +1585,19 @@ END
     cat "$STATE/$1.round"
     echo
   fi
+  if [ -n "$(sget "$1" stacked)" ]; then cat << END
+This ticket is stacked. Its branch builds on $(sget "$1" base), which is not merged yet, and a git hook refuses every push.
+This replaces everything above about pushes, the pull request, its checks and its review:
+- Do all of the work now, and commit it. Do not push, open a pull request or wait for CI.
+- Leave what the branch has from $(sget "$1" base) as it is, except where the ticket needs a change.
+- Run this until it passes: $GATES
+- Write the title of the pull request as the first line, and its description below, to
+  $DISPATCH_HOME/push-guard/$1/pull-request.md
+- Then end with "DISPATCH_RESULT: ready-to-push <full-head-sha>" instead of "ready".
+Once the other branch is merged, the engine merges $BASE_BRANCH, runs the command again, pushes and opens the pull request.
+
+END
+  fi
   cat << 'END'
 This is a headless session: the process exits when your turn ends. End your final message with one line, exactly one of:
 DISPATCH_RESULT: ready <pr-number> <full-head-sha>
@@ -1443,10 +1617,11 @@ new_uuid() {
   perl -e 'printf "%04x%04x-%04x-4%03x-a%03x-%04x%04x%04x",
     map { int rand $_ } 65536, 65536, 65536, 4096, 4096, 65536, 65536, 65536'
 }
-launch() { # <ticket>
+launch() { # <ticket>; uses head and catch_up of start_ticket
   local t="$1" n=1 base session flag=--resume
   while [ -e "$LOGS/$t-$n.prompt.md" ]; do n=$((n + 1)); done
   base="$LOGS/$t-$n"
+  sset "$t" stacked "$head"
   write_prompt "$t" > "$base.prompt.md"
   # Without the guard, job.sh does not start the session.
   install_push_guard "$t" 2>> "$DISPATCH_HOME/dispatch.log" || log "$t: could not install the push guard"
@@ -1471,17 +1646,22 @@ launch() { # <ticket>
   # nohup and /dev/null: the job outlives the loop and never shares its stdin.
   DISPATCH_ENGINE="$ENGINE" BUILD_LOCK="$BUILD_LOCK" DISPATCH_BASE_BRANCH="$BASE_BRANCH" \
     DISPATCH_CI_CAP="$CI_CAP" DISPATCH_REVIEW_CAP="$REVIEW_CAP" DISPATCH_REVIEW_CONTRACT="$REVIEW_CONTRACT" DISPATCH_PERMISSION_MODE="$PERMISSION_MODE" \
-    DISPATCH_HIGH_RISK_PATHS="${HIGH_RISK_PATHS//$'\n'/ }" \
+    DISPATCH_HIGH_RISK_PATHS="${HIGH_RISK_PATHS//$'\n'/ }" DISPATCH_BRANCH="$(sget "$t" branch)" \
     DISPATCH_BLOCKING_LABELS="$(printf '%s\n' "$FINDING_LABELS" | sed -e '/^$/d' -e '/^NIT$/d' | paste -s -d , -)" \
     DISPATCH_LOCAL_REVIEW="$LOCAL_REVIEW" DISPATCH_REVIEWS="$STATE/$t.reviews" DISPATCH_GH_REPO="$GH_REPO" \
+    DISPATCH_STACKED_ON="${head:+$(sget "$t" base)}" DISPATCH_CATCH_UP="$catch_up" DISPATCH_GATES="$GATES" \
     DISPATCH_PUSH_GUARD="$DISPATCH_HOME/push-guard/$t" nohup "$BASH" "$ENGINE/job.sh" "$t" \
     "$(sget "$t" worktree)" "$base" "$STATE/$t.exit" "$MODEL" "$PERMISSION_MODE" \
     "$flag" "$session" "$MAX_TURNS" "$MODE" "$AUTO_COMPACT_WINDOW" < /dev/null >> "$LOGS/job-wrapper.log" 2>&1 3<&- &
   sset "$t" pid "$!"
   log "$t: launched attempt $n, pid $!, $flag $session, auto-compact window $AUTO_COMPACT_WINDOW"
 }
+is_ready_to_push() { # <ticket> <head of its base> <reported head>
+  [ "$(git -C "$REPO_DIR" rev-parse "refs/heads/$(sget "$1" branch)")" = "$3" ] && in_branch "$2" "$3" &&
+    [ -s "$DISPATCH_HOME/push-guard/$1/pull-request.md" ]
+}
 finish_job() { # <ticket> [why the engine stopped it]
-  local t="$1" file code result session block why n capped="" detail="" refused="$DISPATCH_HOME/push-guard/$1/refused"
+  local t="$1" file code result session block why n stacked capped="" detail="" refused="$DISPATCH_HOME/push-guard/$1/refused"
   file="$(sget "$t" log)"
   code="$(cat "$STATE/$t.exit" 2>/dev/null)"
   result="$(jq -rR 'fromjson? | objects | select(.type == "result") | .result // empty' "$file" 2>/dev/null |
@@ -1502,6 +1682,9 @@ finish_job() { # <ticket> [why the engine stopped it]
     # Without this, a session that does not accept that its blocker is finished would run again and again.
     detail="its session reported $block again after it was resumed because that is finished" block=awaiting-human
   fi
+  stacked="$(sget "$t" stacked)"
+  # It has a pull request of its own now, so from here on only a conflict makes it merge BASE_BRANCH.
+  if [ -z "$stacked" ] && [[ "$result" = ready\ * ]]; then sset "$t" base ""; fi
   reviews "$t" fetch "$GH_REPO" "$(sget "$t" branch)" # if it fails, the next push or pass tries again
   if [ -e "$refused" ]; then
     why="$(cat "$refused")"
@@ -1510,7 +1693,15 @@ finish_job() { # <ticket> [why the engine stopped it]
     if [[ "$why" = *DEFECT* ]]; then block=review-cap detail="$why"
     elif [ "${block:-review-cap}" = review-cap ]; then capped=review-cap detail="$why"; fi
   elif [ "$block" = review-cap ]; then detail="$(reviews "$t" stop)"; fi
-  if [ -z "$block" ] && [ "${code:-0}" = 0 ] && [[ "$result" =~ ^ready\ ([0-9]+)\ [0-9a-f]{40}$ ]] &&
+  if [ -z "$block" ] && [ "${code:-0}" = 0 ] && [ -n "$stacked" ] && [[ "$result" =~ ^ready-to-push\ ([0-9a-f]{40})$ ]] &&
+    is_ready_to_push "$t" "$stacked" "${BASH_REMATCH[1]}" && touch "$DISPATCH_HOME/push-guard/$t/complete"; then
+    rm -f "${STATE:?}/${t:?}.round"
+    sset "$t" unparked ""
+    sset "$t" resumes 0
+    sset "$t" reason "waits until $(sget "$t" base) is merged"
+    set_status "$t" ready_to_push
+    log "$t: stream $(sget "$t" stream): ready to push: $(sget "$t" branch) at ${result#* }, on top of $(sget "$t" base) at $stacked, and the gate passed${session:+, as the session reports}"
+  elif [ -z "$block$stacked" ] && [ "${code:-0}" = 0 ] && [[ "$result" =~ ^ready\ ([0-9]+)\ [0-9a-f]{40}$ ]] &&
     ! refuse_ready "$t" "${BASH_REMATCH[1]}"; then
     rm -f "${STATE:?}/${t:?}.round"
     sset "$t" unparked ""
@@ -1557,12 +1748,13 @@ unchanged_for() { # <ticket> <key> <value> <now> <seconds>; true if <value> has 
   [ "$(($4 - since))" -ge "$5" ]
 }
 stop_reason() { # <ticket>; prints why its session must be stopped, or nothing. The first call starts the timers.
-  # State keys: budget is for JOB_BUDGET, progress (the log size) for STALL_TIMEOUT, commit for PROGRESS_TIMEOUT.
+  # State keys: budget is for JOB_BUDGET, progress (the size of its logs) for STALL_TIMEOUT, commit for PROGRESS_TIMEOUT.
   local t="$1" now size head
   # A clock that stops while the machine sleeps, so that waking up does not look like a stall.
   now="$(perl -MTime::HiRes=clock_gettime -e 'print int(clock_gettime($^O eq "darwin" ? 8 : 1))')"
   [ -n "$now" ] || return 0
-  size="$(wc -c 2>/dev/null < "$(sget "$t" log)" | tr -d ' ')"
+  size="$(sget "$t" log)"
+  size="$(cat "$size" "${size%.jsonl}.catch-up" 2>/dev/null | wc -c | tr -d ' ')"
   # The ticket's branch and not HEAD, because a checkout is not progress.
   head="$(git -C "$REPO_DIR" rev-parse -q --verify "refs/heads/$(sget "$t" branch)" 2>/dev/null)"
   if unchanged_for "$t" budget "$(sget "$t" attempt)" "$now" "$JOB_BUDGET"; then
@@ -1716,7 +1908,7 @@ run() { # <run|once>
     if ! cleanup_is_running; then
       [ "$retry" != run ] || retry_incomplete
       retry=""
-      rm -f "${STATE:?}/merged-prs.json"
+      rm -f "${STATE:?}/merged-prs.json" "${STATE:?}/open-prs.json"
       check_prs
       reap
       file_rules

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Runs as the git hooks of a session in the ticket's repository, under the name of each hook. dispatch.sh and job.sh
-# set it up. It refuses a push to the base branch or to the default branch of the remote, and every push after CI_CAP. Then
-# it runs the project's own hook. After that it reads the reviews of the CI, and refuses the push if it cannot, or if
-# reviews.sh says that they make no progress or that REVIEW_CAP is used up. The local review, if the project has one, comes
-# last, because it takes the longest.
+# set it up. It refuses a push to the base branch or to the default branch of the remote, every push of a stacked ticket,
+# and every push after CI_CAP. Then it runs the project's own hook. After that it reads the reviews of the CI, and refuses
+# the push if it cannot, or if reviews.sh says that they make no progress or that REVIEW_CAP is used up. The local review,
+# if the project has one, comes last, because it takes the longest.
 set -u
 name="${0##*/}"
 # The hooks directory without the git settings that job.sh added.
@@ -20,6 +20,8 @@ over_cap() { # <remote>
   refuse "$1: the ticket has used its $DISPATCH_CI_CAP pushes (CI_CAP). End with DISPATCH_RESULT: parked review-cap"
 }
 refs="$(cat)" # <local ref> <local id> <remote ref> <remote id> on each line; the local ref can contain spaces
+[ -z "$refs" ] || [ -z "${DISPATCH_STACKED_ON:-}" ] ||
+  refuse "$1: the ticket is stacked on $DISPATCH_STACKED_ON, which is not merged yet. End with DISPATCH_RESULT: ready-to-push <full-head-sha>"
 [ -z "$refs" ] || head="$(git ls-remote --symref "$2" HEAD)" || refuse "$1: could not read its default branch"
 heads=""
 while IFS= read -r line; do
