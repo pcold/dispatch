@@ -1,0 +1,85 @@
+package dev.pmcb.dispatch.git
+
+import dev.pmcb.dispatch.Setting
+import dev.pmcb.dispatch.Settings
+import dev.pmcb.dispatch.process.ProcessRunner
+
+internal class WorktreeOperations(private val runner: ProcessRunner, private val settings: Settings) {
+    private val repository = Git(runner, settings[Setting.REPO_DIR])
+    private val reader = WorktreeReader(runner, settings)
+    private val base = "origin/${settings[Setting.BASE_BRANCH]}"
+
+    fun prepare(ticket: Ticket): PrepareResult {
+        val text = ticket.text
+        if (text.isNullOrEmpty()) return Stuck(StuckReason.NO_TICKET_FILE)
+        val checkout =
+            when (val observation = reader.read(listOf(ticket))) {
+                is TemporaryFailure -> return observation
+                is Observation.Seen -> observation.checkouts.getValue(ticket.id)
+            }
+        val branch = checkout.branch ?: branchName(settings[Setting.BRANCH_PREFIX], ticket.id, text)
+        return when (val worktree = checkout.worktree) {
+            Worktree.Foreign -> Stuck(StuckReason.OTHER_DIRECTORY, "${checkout.folder}")
+            is Worktree.Damaged -> Stuck(StuckReason.NO_WORKTREE, worktree.message)
+            is Worktree.Created -> trackOwnBranch(Ready(branch, checkout.folder))
+            Worktree.Missing -> create(checkout, Ready(branch, checkout.folder))
+        }
+    }
+
+    private fun create(checkout: TicketCheckout, ready: Ready): PrepareResult {
+        val folder = "${ready.folder}"
+        val fetched = repository.attempt("fetch", "-q", "origin")
+        if (!fetched.succeeded) return TemporaryFailure(fetched.errors.trim())
+        repository.attempt("worktree", "remove", folder)
+        val start = "refs/remotes/${if (checkout.originHead == null) base else "origin/${ready.branch}"}"
+        val added =
+            if (checkout.localHead == null) {
+                repository.attempt("worktree", "add", "-q", "--no-track", "-b", ready.branch, folder, start)
+            } else {
+                repository.attempt("worktree", "add", "-q", folder, ready.branch)
+            }
+        return if (added.succeeded) trackOwnBranch(ready) else Stuck(StuckReason.NO_WORKTREE, added.errors.trim())
+    }
+
+    private fun trackOwnBranch(ready: Ready): PrepareResult =
+        ifGitFails(::TemporaryFailure) {
+            val section = "branch.${ready.branch}"
+            repository.read("config", "--replace-all", "$section.remote", "origin")
+            repository.read("config", "--replace-all", "$section.pushRemote", "origin")
+            repository.read("config", "--replace-all", "$section.merge", "refs/heads/${ready.branch}")
+            ready
+        }
+
+    fun mergeBase(ticket: Ticket): MergeResult {
+        val checkout =
+            when (val observation = reader.read(listOf(ticket))) {
+                is TemporaryFailure -> return observation
+                is Observation.Seen -> observation.checkouts.getValue(ticket.id)
+            }
+        val branch = checkout.branch ?: return TicketWaits("${ticket.id} has no branch")
+        val worktree = checkout.worktree as? Worktree.Created
+        if (worktree?.branch != branch) return TicketWaits("${checkout.folder} is not a worktree on $branch")
+        val fetched = repository.attempt("fetch", "-q", "origin")
+        if (!fetched.succeeded) return TemporaryFailure(fetched.errors.trim())
+        return ifGitFails(::TicketWaits) { mergeInto(Ready(branch, checkout.folder)) }
+    }
+
+    private fun mergeInto(ready: Ready): MergeResult {
+        val git = Git(runner, ready.folder)
+        val theirs = "refs/remotes/$base"
+        val counts = git.read("rev-list", "--left-right", "--count", "HEAD...$theirs").trim()
+        if (counts.endsWith("\t0")) return ready
+        if (counts.startsWith("0\t")) return moveTo(theirs, ready)
+        val merged = git.attempt("merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", "HEAD", theirs)
+        if (merged.exitCode == 1) return Conflict(merged.output.split('\u0000').filter { it.isNotEmpty() }.drop(1))
+        val tree = merged.orThrow("merge-tree").output.trim('\u0000')
+        val message = "Merge remote-tracking branch '$base' into ${ready.branch}"
+        val commit = git.read("commit-tree", tree, "-p", "HEAD", "-p", theirs, "-m", message).trim()
+        return moveTo(commit, ready)
+    }
+
+    private fun moveTo(commit: String, ready: Ready): Ready {
+        Git(runner, ready.folder).read("merge", "-q", "--ff-only", "--no-autostash", "--no-overwrite-ignore", commit)
+        return ready
+    }
+}
