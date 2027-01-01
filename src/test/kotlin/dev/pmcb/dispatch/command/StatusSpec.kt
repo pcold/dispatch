@@ -75,15 +75,24 @@ class StatusSpec : FunSpec({
     test("status shows a ticket whose session ended as waiting without a pid") {
         commandSandbox {
             git.prepare()
-            sessions.save(record(boot = "boot-1"))
+            sessions.save(record(boot = "boot-1").copy(isDecided = true))
 
             status() shouldContain "running: 0 of 1"
             statusOf() shouldBe "ABC-1 waiting attempt= pid= branch=$BRANCH reviews=0 defects= "
         }
     }
 
+    test("status shows a ticket as running until the end of its session is decided") {
+        commandSandbox {
+            git.prepare()
+            sessions.save(record(pid = 41))
+
+            status() shouldContain "running: 1 of 1"
+            statusOf() shouldBe "ABC-1 running attempt=2 pid=41 branch=$BRANCH reviews=0 defects= "
+        }
+    }
+
     listOf(
-        "done" to confirmed,
         "in_review" to ReadyMark(HEAD, marked, isByPerson = true),
         "ready_to_merge" to confirmed,
     ).forEach { (status, mark) ->
@@ -91,7 +100,7 @@ class StatusSpec : FunSpec({
             commandSandbox {
                 pulls += FakePull()
                 recorded(attempt(3), mark)
-                if (status == "done") sessions.save(record(pid = 41))
+                sessions.save(record(pid = 41).copy(isDecided = true))
 
                 statusOf() shouldBe "ABC-1 $status attempt=3 pid= branch=$BRANCH reviews=0 defects= "
             }

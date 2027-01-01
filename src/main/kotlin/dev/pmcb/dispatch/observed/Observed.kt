@@ -30,11 +30,13 @@ internal data class ObservedPullRequest(val number: Int, val content: PullReques
 internal data class RecordedState(
     val attempts: Int = 0,
     val reportedHead: String? = null,
+    val isReportChecked: Boolean = false,
     val confirmedHead: String? = null,
     val parked: String? = null,
     val stuck: String? = null,
     val isHeld: Boolean = false,
     val defects: List<Int> = emptyList(),
+    val finishedBlockers: Set<String> = emptySet(),
 )
 
 internal data class ObservedTicket(
@@ -48,7 +50,7 @@ internal data class ObservedTicket(
     val status: Answer<TicketStatus>
         get() =
             session.flatMap { last ->
-                if (last?.isRunning == true) Known(TicketStatus.Running(last.record)) else idleStatus(last)
+                if (last == null || last.isOver) idleStatus(last) else Known(TicketStatus.Running(last.record))
             }
 
     private fun idleStatus(ended: ObservedSession?): Answer<TicketStatus> =
@@ -66,7 +68,7 @@ internal data class ObservedTicket(
             recorded.stuck != null -> Known(TicketStatus.Stuck(recorded.stuck))
             pull == null || recorded.reportedHead == null ->
                 unreportedStatus(wasStarted = recorded.attempts > 0 || ended != null)
-            ended != null -> Known(Plain.DONE)
+            !recorded.isReportChecked -> Known(Plain.DONE)
             pull.isMergeableAt(recorded.confirmedHead) -> Known(Plain.READY_TO_MERGE)
             else -> Known(Plain.IN_REVIEW)
         }

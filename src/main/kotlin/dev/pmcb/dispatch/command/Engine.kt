@@ -63,6 +63,7 @@ private fun TicketState.toRecordedState(): Answer<RecordedState> {
         RecordedState(
             attempts = attempt?.number ?: 0,
             reportedHead = readyMark?.head,
+            isReportChecked = readyMark != null,
             confirmedHead = readyMark?.takeUnless { it.isByPerson }?.head,
             parked = parked?.note,
             isHeld = isHeld,
