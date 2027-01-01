@@ -2,6 +2,7 @@ package dev.pmcb.dispatch.push
 
 import dev.pmcb.dispatch.LinearComment
 import dev.pmcb.dispatch.Run
+import dev.pmcb.dispatch.command.whileLocked
 import dev.pmcb.dispatch.git.BRANCH
 import dev.pmcb.dispatch.github.EARLY
 import dev.pmcb.dispatch.github.FIX
@@ -16,6 +17,7 @@ import dev.pmcb.dispatch.state.ReviewReset
 import dev.pmcb.dispatch.state.ciReview
 import dev.pmcb.dispatch.state.commentOf
 import dev.pmcb.dispatch.state.localReview
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
@@ -23,6 +25,9 @@ import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import java.io.IOException
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import kotlin.io.path.exists
 import kotlin.io.path.readText
 
@@ -259,6 +264,19 @@ class ReviewCapSpec : FunSpec({
             environment["LINEAR_API_KEY"] = "lin_secret"
             linear.disconnected = IOException("no network")
             push(commit("x")).errors shouldContain UNKNOWN
+        }
+    }
+
+    test("the hook waits while another command of the machine writes a record") {
+        capSandbox(cap = 5) {
+            gitHub.summary(gitHub.pull(7), summaryOf(HEAD, number = 1, defects = 0))
+            val head = commit("x")
+            whileLocked(git.root.resolve("d/records.lock")) { release ->
+                val run = CompletableFuture.supplyAsync { push(head) }
+                shouldThrow<TimeoutException> { run.get(2, TimeUnit.SECONDS) }
+                release()
+                run.get() shouldBe Run(0, "")
+            }
         }
     }
 

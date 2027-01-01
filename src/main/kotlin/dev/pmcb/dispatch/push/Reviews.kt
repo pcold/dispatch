@@ -34,7 +34,7 @@ internal class Reviews(
             reader,
             GitHubWriter(runner, settings),
             Linear(transport, settings[Setting.LINEAR_API_KEY], errors::println),
-            guard.resolveSibling("records.lock"),
+            guard.parent.resolveSibling("records.lock"),
         )
 
     fun update(): TicketState {
