@@ -32,7 +32,8 @@ private class Tick(val git: GitSandbox) {
     val issue = LinearIssue(StateType.UNSTARTED, listOf("dispatch"), "dispatch", listOf("ABC-2"))
     var pulls = emptyMap<String, String>()
     var gitHubWorks = true
-    var recorded: Answer<RecordedState> = Answer.Known(RecordedState(attempts = 1, reportedHead = HEAD))
+    var recorded: Answer<RecordedState> =
+        Answer.Known(RecordedState(attempts = 1, reportedHead = HEAD, isReportChecked = true))
     private val processes = processesIn(git.root.resolve("proc"))
     private val runner =
         object : ProcessRunner {
@@ -114,10 +115,13 @@ class ObserverSpec : FunSpec({
         }
     }
 
-    test("a record from an earlier boot makes the ticket wait") {
+    test("a record from an earlier boot makes the ticket wait once its end is decided") {
         tick {
-            sessions.save(record(boot = "boot-1"))
+            val earlier = record(boot = "boot-1")
+            sessions.save(earlier)
+            ticket().status.known() shouldBe TicketStatus.Running(earlier)
 
+            sessions.save(earlier.copy(isDecided = true))
             ticket().status.known() shouldBe Plain.WAITING
             observe().sessions.known().ownSlots shouldBe 0
         }
@@ -209,7 +213,7 @@ class ObserverSpec : FunSpec({
             val slots = git.root.resolve("slots")
             git.set(Setting.SLOT_DIR, "$slots")
             sessions.save(record())
-            sessions.save(record("ABC-2", pid = 41))
+            sessions.save(record("ABC-2", pid = 41).copy(isDecided = true))
             home.resolve("sessions/ABC-3.json").writeText("")
             SessionFolders(git.root).engine("other").save(record("XYZ-1"))
 
