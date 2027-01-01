@@ -952,6 +952,9 @@ later. It keeps no record of a worktree. A worktree of the repository in the fol
 if the ticket has a local branch, and any other folder there makes the ticket stuck. So does a deleted worktree with
 commits that no branch or tag has. A merge of the base branch stops before it overwrites a file that git ignores.
 
+Its Linear client is not in use yet. Unlike `dispatch.sh`, it ignores proxy variables such as `HTTPS_PROXY`. The Kotlin
+tests check each of its requests against `tests/linear.graphql`.
+
 `./gradlew installDist` writes `build/install/dispatch/bin/dispatch`, which runs Java in a UTF-8 locale.
 `./gradlew check` runs the tests, lint and the checks below. It needs `origin/main`, JDK 25, and JDK 21 for
 [its plugins](https://github.com/pcold/gradle-conventions).

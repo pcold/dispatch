@@ -6,6 +6,7 @@ test_config_is_validated	dev.pmcb.dispatch.ConfigSpec#the machine file must set 
 test_each_key_has_only_one_file	dev.pmcb.dispatch.ConfigSpec#a file refuses the keys of the other file and unknown keys
 test_foreign_directory_is_left_alone	dev.pmcb.dispatch.git.PrepareWorktreeSpec#a folder that the engine did not create makes the ticket stuck and stays,dev.pmcb.dispatch.git.WorktreeReaderSpec#an empty folder in the place of the worktree is foreign
 test_install_creates_only_the_folders_and_the_queue	dev.pmcb.dispatch.InstallSpec#install creates only the folders and the queue,dev.pmcb.dispatch.InstallSpec#install creates the slot folder,dev.pmcb.dispatch.InstallSpec#a second install keeps the queue,dev.pmcb.dispatch.InstallSpec#a command after install refuses a config without its prompt
+test_linear_gets_every_request_with_its_variables	dev.pmcb.dispatch.LinearSpec#each request goes to Linear with its variables and every call in the sources is covered
 test_missing_worktree_is_created_again	dev.pmcb.dispatch.git.PrepareWorktreeSpec#a missing worktree is created again on its branch after the title changed
 test_project_without_a_config_is_refused	dev.pmcb.dispatch.ConfigSpec#the default branch must have a config,dev.pmcb.dispatch.ConfigSpec#a command refuses a config that was deleted on origin
 test_pushed_branch_is_continued	dev.pmcb.dispatch.git.PrepareWorktreeSpec#a branch that is only on origin is continued
