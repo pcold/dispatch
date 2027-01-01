@@ -22,7 +22,7 @@ internal class Observer(
     private val settings: Settings,
     private val records: SessionRecords,
     private val issueOf: (String) -> Answer<LinearIssue>,
-    private val recordedOf: (ObservedPullRequest) -> Answer<RecordedState>,
+    private val recordedOf: (String, ObservedPullRequest?) -> Answer<RecordedState>,
 ) {
     fun observe(tickets: List<String>, at: Instant): Observed {
         val sessions = records.read()
@@ -39,7 +39,7 @@ internal class Observer(
                     issue = issueOf(id),
                     pull = pull,
                     checkout = checkout,
-                    recorded = pull.flatMap { it?.let(recordedOf) ?: Known(RecordedState()) },
+                    recorded = pull.flatMap { recordedOf(id, it) },
                     session = sessions.flatMap { it.own[id] ?: Known(null) },
                 )
             }

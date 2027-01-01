@@ -1,0 +1,258 @@
+package dev.pmcb.dispatch.command
+
+import dev.pmcb.dispatch.git.BRANCH
+import dev.pmcb.dispatch.github.HEAD
+import dev.pmcb.dispatch.observed.record
+import dev.pmcb.dispatch.state.Attempt
+import dev.pmcb.dispatch.state.Parked
+import dev.pmcb.dispatch.state.ReadyMark
+import dev.pmcb.dispatch.state.StateRecord
+import dev.pmcb.dispatch.state.localReview
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldContain
+import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldStartWith
+import java.nio.file.Files
+import java.nio.file.attribute.FileTime
+import kotlin.io.path.createDirectories
+import kotlin.io.path.createSymbolicLinkPointingTo
+import kotlin.io.path.deleteExisting
+import kotlin.io.path.writeText
+import kotlin.time.Instant
+import java.time.Instant as JavaInstant
+
+private val marked = Instant.parse("2026-01-02T00:00:00Z")
+private val confirmed = ReadyMark(HEAD, marked, isByPerson = false)
+
+private fun attempt(number: Int) = Attempt(HEAD, number, isAskedForEdgeCases = false)
+
+private fun parked(rule: String, detail: String = "") = Parked(HEAD, rule, detail, inputs = null)
+
+private fun CommandSandbox.listedTickets() = status().filter { "attempt=" in it }.map { it.substringBefore(' ') }
+
+class StatusSpec : FunSpec({
+    test("status of an engine without tickets shows that nothing runs") {
+        commandSandbox {
+            dispatch("status") shouldBe
+                Result(
+                    0,
+                    listOf(
+                        "tick: not registered",
+                        "last tick: never",
+                        "running: 0 of 1",
+                        "queued: ",
+                        "held: ",
+                        "parked: ",
+                    ),
+                    "",
+                )
+            log shouldBe ""
+        }
+    }
+
+    test("status shows a queued ticket without an attempt or a branch") {
+        commandSandbox {
+            queue("ABC-1")
+
+            status() shouldContain "queued: ABC-1 "
+            statusOf() shouldBe "ABC-1 queued attempt= pid= branch= reviews=0 defects= "
+        }
+    }
+
+    test("status shows a running ticket with its pid and attempt") {
+        commandSandbox {
+            git.prepare()
+            sessions.save(record())
+
+            status() shouldContain "running: 1 of 1"
+            statusOf() shouldBe "ABC-1 running attempt=2 pid=42 branch=$BRANCH reviews=0 defects= "
+        }
+    }
+
+    test("status shows a ticket whose session ended as waiting without a pid") {
+        commandSandbox {
+            git.prepare()
+            sessions.save(record(boot = "boot-1"))
+
+            status() shouldContain "running: 0 of 1"
+            statusOf() shouldBe "ABC-1 waiting attempt= pid= branch=$BRANCH reviews=0 defects= "
+        }
+    }
+
+    listOf(
+        "done" to confirmed,
+        "in_review" to ReadyMark(HEAD, marked, isByPerson = true),
+        "ready_to_merge" to confirmed,
+    ).forEach { (status, mark) ->
+        test("status shows a pull request as $status") {
+            commandSandbox {
+                pulls += FakePull()
+                recorded(attempt(3), mark)
+                if (status == "done") sessions.save(record(pid = 41))
+
+                statusOf() shouldBe "ABC-1 $status attempt=3 pid= branch=$BRANCH reviews=0 defects= "
+            }
+        }
+    }
+
+    test("status shows a merged ticket until its worktree is removed") {
+        commandSandbox {
+            git.prepare()
+            pulls += FakePull(state = "MERGED")
+            queue("ABC-1")
+
+            statusOf() shouldStartWith "ABC-1 merged "
+            git.forgetWorktree()
+            statusOf() shouldStartWith "ABC-1 removed "
+        }
+    }
+
+    test("status shows why a ticket is parked or stuck in one line") {
+        commandSandbox {
+            pulls += FakePull()
+            recorded(parked("awaiting-human", "Which\nkey?"))
+            queue("ABC-2")
+
+            status() shouldContain "parked: ABC-1 (awaiting-human: Which key?) "
+            statusOf() shouldBe
+                "ABC-1 parked attempt= pid= branch=$BRANCH reviews=0 defects= awaiting-human: Which key?"
+            statusOf("ABC-2") shouldBe "ABC-2 stuck attempt= pid= branch= reviews=0 defects= no ticket file"
+        }
+    }
+
+    test("status shows the count of the reviews and the last five defects") {
+        commandSandbox {
+            pulls += FakePull()
+            val reviews = (1..6).map { localReview("$it".repeat(40), defects = it) }
+            recorded(*reviews.toTypedArray<StateRecord>())
+
+            statusOf() shouldContain " reviews=6 defects=2,3,4,5,6 "
+        }
+    }
+
+    test("status shows holds and parks that are recorded on Linear") {
+        commandSandbox {
+            linear.issues["ABC-1"] = "started"
+            dispatch("hold", "1")
+            queue("ABC-1")
+
+            status() shouldContain "held: ABC-1 "
+            statusOf() shouldStartWith "ABC-1 queued "
+        }
+    }
+
+    test("status reads the queue without comments and blank lines") {
+        commandSandbox {
+            queue("# later", "", "  ", "  # ABC-9", " abc-3 ", "2\r", "ABC-3", "ABC-4 # x", "XYZ-5", "ABC-10")
+
+            status() shouldContain "queued: abc-3 2 ABC-3 ABC-4 # x XYZ-5 ABC-10 "
+            listedTickets() shouldContainExactly listOf("ABC-10", "ABC-2", "ABC-3")
+        }
+    }
+
+    test("status lists the tickets of worktrees and no other folder") {
+        commandSandbox {
+            val folders = git.root.resolve("wt").createDirectories()
+            val names = listOf("abc-2", "ABC-5x", "xyz-3", "4", "abc-0", "abc-6-x")
+            names.forEach { folders.resolve(it).createDirectories() }
+
+            listedTickets() shouldContainExactly listOf("ABC-2")
+        }
+    }
+
+    test("status lists the open pull requests with a branch of the engine") {
+        commandSandbox {
+            val others = listOf("dispatch/abc-4", "other/abc-5-x", "dispatch/xyz-6-x", "dispatch/ABC-7-x", "x")
+            (others + "dispatch/abc-3-x").forEachIndexed { index, branch ->
+                pulls +=
+                    FakePull(number = index + 1, branch = branch)
+            }
+            pulls += FakePull(number = 20, branch = "dispatch/abc-8-x", isFork = true)
+
+            listedTickets() shouldContainExactly listOf("ABC-3")
+        }
+    }
+
+    test("status shows the time of the last tick from its lock file") {
+        commandSandbox {
+            val lock = home.resolve("tick.lock")
+            lock.writeText("")
+            status() shouldContain "last tick: never"
+
+            lock.writeText("42\n")
+            Files.setLastModifiedTime(lock, FileTime.from(JavaInstant.parse("2026-01-02T03:00:00.9Z")))
+            dispatch("hold", "2")
+
+            status() shouldContain "last tick: 2026-01-02T03:00:00Z"
+        }
+    }
+
+    listOf("Library/LaunchAgents" to "plist", ".config/systemd/user" to "timer").forEach { (folder, ending) ->
+        test("status finds the schedule of this machine file in $folder") {
+            commandSandbox {
+                val folders = git.root.resolve("home").resolve(folder).createDirectories()
+                val schedule = folders.resolve("${scheduleName(machineFile)}.$ending")
+                val other = git.root.resolve("other.sh").also { it.writeText("") }
+                folders.resolve("${scheduleName(other)}.$ending").writeText("")
+                status() shouldContain "tick: not registered"
+
+                schedule.writeText("")
+                status() shouldContain "tick: registered"
+
+                schedule.deleteExisting()
+                status() shouldContain "tick: not registered"
+            }
+        }
+    }
+
+    test("a machine file has one schedule name through each of its paths") {
+        commandSandbox {
+            val link = git.root.resolve("link.sh").createSymbolicLinkPointingTo(machineFile)
+
+            scheduleName(link) shouldBe scheduleName(machineFile)
+            scheduleName(git.root.resolve("wt/../machine.sh").also { git.prepare() }) shouldBe scheduleName(machineFile)
+        }
+    }
+
+    test("status goes on without an answer from GitHub and says what is unknown") {
+        commandSandbox {
+            git.prepare()
+            refusedCall = { true }
+
+            val result = dispatch("status")
+
+            result.exitCode shouldBe 0
+            result.errors shouldContain "could not list the open pull requests: HTTP 502"
+            result.output.last() shouldBe "ABC-1 unknown attempt= pid= branch=$BRANCH reviews= defects= HTTP 502"
+        }
+    }
+
+    test("a damaged session record takes a slot and keeps its ticket unknown") {
+        commandSandbox {
+            write("sessions/ABC-1.json", "{")
+
+            status() shouldContain "running: 1 of 1"
+            statusOf() shouldStartWith "ABC-1 unknown attempt= pid= branch= reviews=0 defects= cannot read "
+        }
+    }
+
+    test("session records that cannot be read keep the number of running tickets unknown") {
+        commandSandbox {
+            write("sessions", "")
+            queue("ABC-1")
+
+            status() shouldContain "running: unknown of 1"
+            statusOf() shouldStartWith "ABC-1 unknown "
+        }
+    }
+
+    test("status does not wait for a tick") {
+        commandSandbox {
+            whileLocked(home.resolve("tick.lock")) {
+                dispatch("status").run { exitCode to errors } shouldBe (0 to "")
+            }
+        }
+    }
+})

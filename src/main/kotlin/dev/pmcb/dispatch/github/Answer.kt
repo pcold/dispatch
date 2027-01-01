@@ -16,3 +16,5 @@ internal inline fun <T, R> Answer<T>.map(transform: (T) -> R): Answer<R> = flatM
 
 internal inline fun <T : Any, R> Answer<T?>.ifPresent(transform: (T) -> Answer<R?>): Answer<R?> =
     flatMap { if (it == null) Answer.Known(null) else transform(it) }
+
+internal fun <T> Answer<T>.orNull(): T? = (this as? Answer.Known)?.value

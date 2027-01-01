@@ -1,0 +1,62 @@
+package dev.pmcb.dispatch.command
+
+import dev.pmcb.dispatch.Linear
+import dev.pmcb.dispatch.Setting
+import dev.pmcb.dispatch.Settings
+import dev.pmcb.dispatch.github.Answer
+import dev.pmcb.dispatch.github.GitHubReader
+import dev.pmcb.dispatch.github.GitHubWriter
+import dev.pmcb.dispatch.github.map
+import dev.pmcb.dispatch.http.HttpTransport
+import dev.pmcb.dispatch.observed.Observed
+import dev.pmcb.dispatch.observed.ObservedTicket
+import dev.pmcb.dispatch.observed.Observer
+import dev.pmcb.dispatch.observed.RecordedState
+import dev.pmcb.dispatch.observed.SessionRecords
+import dev.pmcb.dispatch.process.ProcessRunner
+import dev.pmcb.dispatch.process.Processes
+import dev.pmcb.dispatch.state.StateStore
+import dev.pmcb.dispatch.state.TicketState
+import dev.pmcb.dispatch.state.note
+import kotlin.time.Clock
+
+internal class Engine(
+    val runner: ProcessRunner,
+    val settings: Settings,
+    transport: HttpTransport,
+    processes: Processes,
+    val log: (String) -> Unit,
+) {
+    val sessions = SessionRecords(settings, processes)
+    val store =
+        StateStore(
+            GitHubReader(runner, settings),
+            GitHubWriter(runner, settings),
+            Linear(transport, settings[Setting.LINEAR_API_KEY], log),
+            settings[Setting.DISPATCH_HOME].resolve("records.lock"),
+        )
+    private val observer =
+        Observer(
+            runner,
+            settings,
+            sessions,
+            issueOf = { Answer.Missing("no command needs the issue") },
+            recordedOf = { ticket, pull ->
+                store.read(ticket, listOfNotNull(pull?.number)).map(TicketState::toRecordedState)
+            },
+        )
+
+    fun observe(tickets: List<String>): Observed = observer.observe(tickets, Clock.System.now())
+
+    fun observe(ticket: String): ObservedTicket = observe(listOf(ticket)).tickets.getValue(ticket)
+}
+
+private fun TicketState.toRecordedState() =
+    RecordedState(
+        attempts = attempt?.number ?: 0,
+        reportedHead = readyMark?.head,
+        confirmedHead = readyMark?.takeUnless { it.isByPerson }?.head,
+        parked = parked?.note,
+        isHeld = isHeld,
+        defects = reviews.map { it.defects },
+    )

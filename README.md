@@ -938,7 +938,7 @@ without `LOCAL_REVIEW`.
 ## Kotlin port
 
 `dispatch.sh` is the engine. A Kotlin version with the same commands, messages and files replaces it step by step. Only
-`install` works so far. Every command fetches and reads the config again, so this version keeps no copy of it.
+`install`, `status`, `hold` and `release` work so far. Every command fetches and reads the config again, so this version keeps no copy of it.
 
 It reads some configs differently than `dispatch.sh`:
 
@@ -947,19 +947,30 @@ It reads some configs differently than `dispatch.sh`:
 - It refuses a number that does not fit in 64 bits.
 - A value without quotes can have only ASCII letters, and only ASCII spaces make a line blank, in every locale.
 
+`status` shows what GitHub, the worktrees and the records say now. Do not use it, `hold` or `release` for the tickets of a
+running `dispatch.sh`, because they do not see its sessions and state files.
+
+- `status` lists the tickets of the queue, the running sessions, the worktrees and the open pull requests of the engine.
+  A hold on Linear does not show for any other ticket. A ticket is `unknown`, with the reason, while a part of it cannot
+  be read. `status` does not wait for a tick, and does not show yet which ticket blocks a queued one.
+- Its first lines are `tick: registered` or `tick: not registered`, and `last tick:` with a time in UTC or `never`. It
+  looks for a schedule of `launchd` or `systemd` with the name of this machine file, and does not see one in a crontab.
+- `hold` and `release` are recorded on the pull request, or on the Linear issue if there is none.
+- `hold` and `release` wait while a tick or another of them runs, and say so.
+
 It can keep the reviews, rounds, resumes, attempts, parks, holds, ready marks and sent events of a ticket on its pull
-request instead of in state files, which no command uses yet. Its account posts comments that start with "🤖 dispatch:
+request instead of in state files. Its account posts comments that start with "🤖 dispatch:
 Record of the engine" and have one JSON record per line. The newest record of a thing wins. A ticket without a pull
 request has them on its Linear issue, if `LINEAR_API_KEY` can create comments. A comment with a record that cannot be
 read is damaged until someone repairs or deletes it. The commit status `dispatch/state` shows why a ticket is parked. A
 lock file in `DISPATCH_HOME` makes the processes of one machine write in turn, so all of them must use the same one.
 
-It can also read, create and update the worktrees of tickets, but no command uses this yet. This needs `git` 2.38 or
+It can also read, create and update the worktrees of tickets, but no command creates one yet. This needs `git` 2.38 or
 later. It keeps no record of a worktree. A worktree of the repository in the folder of the ticket belongs to the engine
 if the ticket has a local branch, and any other folder there makes the ticket stuck. So does a deleted worktree with
 commits that no branch or tag has. A merge of the base branch stops before it overwrites a file that git ignores.
 
-It can also observe all tickets at one time and derive the status of each, but no command uses this yet. A part that a
+It can also observe all tickets at one time and derive the status of each. A part that a
 reader gives no answer for stays unknown. The only state it keeps on the computer is a record of each running session, in
 `$DISPATCH_HOME/sessions`. With `SLOT_DIR`, a link in `$SLOT_DIR/sessions` shows these records to the other engines.
 
@@ -970,7 +981,7 @@ count of the pushes in `pushes` and `refused`, the files of `git-hook.sh`. Unlik
 a variable that it needs is missing, and a `CI_CAP` that is not set has its default. If the session's locale is not
 UTF-8, the project's `pre-push` hook gets `LC_ALL=C.UTF-8`.
 
-Its Linear client is not in use yet. Unlike `dispatch.sh`, it ignores proxy variables such as `HTTPS_PROXY`. The Kotlin
+Its Linear client reads and writes only records so far. Unlike `dispatch.sh`, it ignores proxy variables such as `HTTPS_PROXY`. The Kotlin
 tests check each of its requests against `tests/linear.graphql`.
 
 `./gradlew installDist` writes `build/install/dispatch/bin/dispatch`, which runs Java in a UTF-8 locale.

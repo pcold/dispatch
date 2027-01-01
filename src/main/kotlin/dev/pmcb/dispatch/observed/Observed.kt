@@ -34,6 +34,7 @@ internal data class RecordedState(
     val parked: String? = null,
     val stuck: String? = null,
     val isHeld: Boolean = false,
+    val defects: List<Int> = emptyList(),
 )
 
 internal data class ObservedTicket(

@@ -1,0 +1,166 @@
+package dev.pmcb.dispatch.command
+
+import dev.pmcb.dispatch.Cli
+import dev.pmcb.dispatch.Console
+import dev.pmcb.dispatch.FakeLinear
+import dev.pmcb.dispatch.OwnComment
+import dev.pmcb.dispatch.Setting
+import dev.pmcb.dispatch.Settings
+import dev.pmcb.dispatch.TestClock
+import dev.pmcb.dispatch.git.BRANCH
+import dev.pmcb.dispatch.git.GitSandbox
+import dev.pmcb.dispatch.github.HEAD
+import dev.pmcb.dispatch.github.OWN_STATUS
+import dev.pmcb.dispatch.github.checks
+import dev.pmcb.dispatch.github.json
+import dev.pmcb.dispatch.github.own
+import dev.pmcb.dispatch.github.page
+import dev.pmcb.dispatch.github.status
+import dev.pmcb.dispatch.observed.SessionRecords
+import dev.pmcb.dispatch.observed.processesIn
+import dev.pmcb.dispatch.process.Command
+import dev.pmcb.dispatch.process.Outcome
+import dev.pmcb.dispatch.process.ProcessRunner
+import dev.pmcb.dispatch.state.StateRecord
+import dev.pmcb.dispatch.state.TicketState
+import dev.pmcb.dispatch.state.commentOf
+import java.io.ByteArrayOutputStream
+import java.io.PrintStream
+import java.nio.file.Path
+import java.time.Instant
+import kotlin.io.path.createDirectories
+import kotlin.io.path.createParentDirectories
+import kotlin.io.path.exists
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
+
+internal data class Result(val exitCode: Int, val output: List<String>, val errors: String)
+
+internal data class FakePull(
+    val number: Int = 7,
+    val branch: String = BRANCH,
+    val state: String = "OPEN",
+    val isDraft: Boolean = false,
+    val isFork: Boolean = false,
+    val ownStatus: String? = null,
+)
+
+internal class CommandSandbox : AutoCloseable {
+    val git = GitSandbox()
+    val home: Path = git.root.resolve("d").createDirectories()
+    val linear = FakeLinear()
+    val environment = mutableMapOf("HOME" to "${git.root}/home", "LINEAR_API_KEY" to "lin_secret")
+    val pulls = mutableListOf<FakePull>()
+    val comments = mutableMapOf<Int, MutableList<String>>()
+    val statuses = mutableListOf<String>()
+    var refusedCall: (List<String>) -> Boolean = { false }
+    val errors = ByteArrayOutputStream()
+    val machineFile: Path = git.root.resolve("machine.sh")
+    val worktree: Path = git.folder
+    private val processes = processesIn(git.root.resolve("proc"))
+    private val runner =
+        object : ProcessRunner {
+            override fun run(command: Command): Outcome =
+                when {
+                    command.words.first() != "gh" -> git.runner.run(command)
+                    refusedCall(command.words) -> Outcome(1, errors = "HTTP 502\n")
+                    else -> Outcome(0, gitHub(command.words.drop(1), command.input))
+                }
+        }
+    val sessions = SessionRecords(Settings(mapOf(Setting.DISPATCH_HOME to "$home")), processes)
+    val log: String get() = home.resolve("dispatch.log").takeIf { it.exists() }?.readText().orEmpty()
+
+    init {
+        val prompt = git.root.resolve("prompt.md").also { it.writeText("Do @@TICKET@@\n") }
+        machineFile.writeText(
+            "REPO_DIR=\"${git.repository.folder}\"\nDISPATCH_HOME=\"$home\"\nWORKTREE_ROOT=\"${git.root}/wt\"\n",
+        )
+        git.commitToMain(
+            ".dispatch/config.sh",
+            "LINEAR_TEAM=ABC\nGH_REPO=example-owner/example-repo\nPROMPT_FILE=\"$prompt\"\nLOCAL_REVIEW=\nGATES=x\n",
+        )
+        ticket("ABC-1", git.ticket.text.orEmpty())
+    }
+
+    fun ticket(id: String, text: String) = write("tickets/$id.md", text)
+
+    fun write(file: String, text: String) = home.resolve(file).createParentDirectories().writeText(text)
+
+    fun queue(vararg lines: String) = write("queue.txt", lines.joinToString("") { "$it\n" })
+
+    fun recorded(vararg records: StateRecord, pull: Int = 7) {
+        comments.getOrPut(pull, ::mutableListOf) += commentOf(records.toList())
+    }
+
+    fun stateOf(pull: Int = 7): TicketState = foldOf(comments[pull].orEmpty())
+
+    fun stateOnIssue(): TicketState = foldOf(linear.comments.map { it.body })
+
+    private fun foldOf(bodies: List<String>) =
+        bodies.fold(TicketState()) { state, body -> state + OwnComment("x", body) }
+
+    fun dispatch(vararg arguments: String): Result {
+        errors.reset()
+        val output = ByteArrayOutputStream()
+        val console = Console(PrintStream(output), PrintStream(errors))
+        val clock = TestClock(Instant.parse("2026-01-02T03:04:05.678Z"))
+        val exitCode =
+            Cli(runner, clock, environment, console, linear, processes)
+                .run(listOf("$machineFile") + arguments)
+        return Result(exitCode, "$output".lines().dropLast(1), "$errors")
+    }
+
+    fun status(): List<String> = dispatch("status").output
+
+    fun statusOf(ticket: String = "ABC-1"): String = status().last { it.startsWith("$ticket ") }
+
+    private fun gitHub(words: List<String>, body: String): String {
+        val path = words[1]
+        return when {
+            path == "list" -> listed(words)
+            path == "view" -> {
+                val number = words[2].toInt()
+                val own =
+                    comments[number].orEmpty().mapIndexed { index, text ->
+                        own(text, "issuecomment-${number * COMMENTS + index}")
+                    }
+                """{"comments":[${own.joinToString(",")}]}"""
+            }
+            path == "graphql" -> pageOf(pulls.first { "pr=${it.number}" in words })
+            "/statuses/" in path -> "".also { statuses += words.takeLast(3).joinToString(" ") }
+            "PATCH" in words -> {
+                val id = path.substringAfterLast('/').toInt()
+                "".also { comments.getValue(id / COMMENTS)[id % COMMENTS] = body }
+            }
+            else -> {
+                val number = path.removeSuffix("/comments").substringAfterLast('/').toInt()
+                "".also { comments.getOrPut(number, ::mutableListOf) += body }
+            }
+        }
+    }
+
+    private fun listed(words: List<String>): String {
+        val branch = words.getOrNull(words.indexOf("--head") + 1)?.takeIf { "--head" in words }
+        val found = pulls.filter { if (branch == null) it.state == "OPEN" else it.branch == branch }
+        return found.joinToString(",", "[", "]") {
+            """{"number":${it.number},"title":"x","state":"${it.state}","headRefName":"${it.branch}",""" +
+                """"headRefOid":"$HEAD","isDraft":${it.isDraft},"isCrossRepository":${it.isFork}}"""
+        }
+    }
+
+    private fun pageOf(pull: FakePull): String {
+        val own = pull.ownStatus?.let { """{"context":${status(OWN_STATUS, it, "size-limit")}}""" } ?: "null"
+        return page(
+            "state" to json(pull.state),
+            "headRefName" to json(pull.branch),
+            "isDraft" to "${pull.isDraft}",
+            "commits" to checks().replace("\"oid\"", "\"status\":$own,\"oid\""),
+        )
+    }
+
+    override fun close() = git.close()
+}
+
+private const val COMMENTS = 1000
+
+internal fun commandSandbox(test: CommandSandbox.() -> Unit) = CommandSandbox().use(test)
