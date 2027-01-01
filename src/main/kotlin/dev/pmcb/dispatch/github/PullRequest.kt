@@ -8,6 +8,7 @@ internal const val WORKER_MARK = "🤖 dispatch:"
 internal const val RECORD_HEADER = "$WORKER_MARK Record of the engine. Do not edit or delete it."
 private val writers = setOf("OWNER", "MEMBER", "COLLABORATOR")
 private val silentStates = setOf("PENDING", "APPROVED", "DISMISSED")
+private val anchorFormat = Regex("(issuecomment-|discussion_r|pullrequestreview-)[0-9]+")
 private const val COMMENT_FIELDS =
     "author { login __typename } authorAssociation viewerDidAuthor createdAt url minimizedReason body"
 
@@ -117,6 +118,16 @@ internal data class ReviewThread(
     val unanswered: List<Comment> get() = last.nodes.takeLastWhile { !it.isByWorker }.filter { it.isByPerson }
 }
 
+@JvmInline
+@Serializable
+internal value class CommentAnchor(val text: String) {
+    init {
+        require(anchorFormat.matches(text)) { "not the anchor of a comment" }
+    }
+}
+
+internal fun anchorOf(url: String) = CommentAnchor(url.substringAfterLast('#'))
+
 @Serializable
 internal data class Comment(
     val author: Actor?,
@@ -138,7 +149,7 @@ internal data class Comment(
                 minimizedReason.isNullOrEmpty() && body.isNotBlank() && state !in silentStates
 
     fun linksTo(comment: Comment): Boolean =
-        Regex("""(?U)${Regex.escape(comment.url.substringAfterLast('#'))}\b""") in body
+        Regex("""(?U)${Regex.escape(anchorOf(comment.url).text)}\b""") in body
 }
 
 @Serializable

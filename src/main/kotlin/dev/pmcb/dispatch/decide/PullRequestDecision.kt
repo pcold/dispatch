@@ -45,11 +45,8 @@ internal sealed interface PullRequestDecision {
 internal fun decidePullRequest(input: PullRequestReading, state: TicketState, settings: Settings): PullRequestDecision {
     val pull = input.pull.orNull()
     val column = columnOf(pull, input.branch)
-    return if (pull == null || column !in openPulls) {
-        actFor(PullRequestKey(input.ticket, column), input.number, input.head)
-    } else {
-        OpenPullRequest(input, pull, state, settings).decide(column)
-    }
+    return pull?.takeIf { column in openPulls }?.let { OpenPullRequest(input, it, state, settings).decide(column) }
+        ?: actFor(PullRequestKey(input.ticket, column), input.number, input.head)
 }
 
 private fun columnOf(pull: PullRequest?, branch: String) =
@@ -68,39 +65,37 @@ private class OpenPullRequest(
     private val state: TicketState,
     private val settings: Settings,
 ) {
-    private val head = input.head
     private val observed = ObservedPullRequest(input.number, pull)
     private val isConflicting = pull.mergeable == Mergeable.CONFLICTING
     private val findings = Findings(pull, settings[Setting.FINDING_LABELS], defersNits = settings[Setting.DEFER_NITS])
     private val lastRound = state.rounds.lastOrNull()
     private val checked =
-        readyCheck(pull, findings, head, settings[Setting.REVIEW_CHECKS], lastRound)
+        readyCheck(pull, findings, input.head, settings[Setting.REVIEW_CHECKS], lastRound)
             .let { if (it.check !in beforeLocalReview && isUnreviewed()) Readiness(Check.UNREVIEWED) else it }
     private val hasNewComment =
-        checked.check == Check.COMMENTED &&
-            findings.unanswered.any { it.anchor !in lastRound?.commentAnchors.orEmpty() }
+        checked.check == Check.COMMENTED && findings.unanswered.any { it.anchor !in lastRound?.comments.orEmpty() }
     private val capReset = if (hasNewComment) restartReviews(observed, state) else emptyList()
     private val cap = noRoundReason()
 
     fun decide(column: PullRequestColumn): PullRequestDecision {
-        val readiness = withEdgeCases(afterRound()) ?: return PullRequestDecision.Read.DIFF
+        val readiness = afterRound() ?: return PullRequestDecision.Read.DIFF
         val isGated = readiness.check == Check.PASS && settings[Setting.FINDINGS_GATE] != null
         if (isGated && input.gate == null) return PullRequestDecision.Read.FINDINGS_GATE
         val check = if (isGated) gateResults[input.gate?.exitCode] ?: Check.FINDINGS_UNKNOWN else readiness.check
         val (round, detail) =
             when {
-                isConflicting && state.hadRound(RoundKind.CONFLICT, head) -> "/again" to readiness.detail
+                isConflicting && state.hadRound(RoundKind.CONFLICT, input.head) -> "/again" to readiness.detail
                 isConflicting && cap != null -> "/capped" to if (check == Check.OTHER_HEAD) readiness.detail else cap
                 else -> "" to if (check == Check.PASS) pull.mergeState else readiness.detail
             }
         val key = PullRequestKey(input.ticket, column, check, "${pull.mergeState}/${pull.mergeable}$round")
-        return actFor(key, input.number, head, detail).copy(capReset = capReset)
+        return actFor(key, input.number, input.head, detail).copy(capReset = capReset)
     }
 
     private fun isUnreviewed(): Boolean {
         val local = (state.pastReviews + state.reviews).filter { it.ci == null }
-        val hasStarted = input.hasReviewStarted || local.isNotEmpty()
-        return settings[Setting.LOCAL_REVIEW] != null && hasStarted && local.none { it.head == head && it.defects == 0 }
+        val isDue = settings[Setting.LOCAL_REVIEW] != null && (input.hasReviewStarted || local.isNotEmpty())
+        return isDue && local.none { it.head == input.head && it.defects == 0 }
     }
 
     private fun noRoundReason(): String? {
@@ -110,19 +105,12 @@ private class OpenPullRequest(
             ?: (reviews as? ReviewDecision.Park)?.detail
     }
 
-    private fun afterRound(): Readiness {
-        val still = afterFixRound[checked.check]?.takeIf { state.hadRound(RoundKind.FIX, head) }
-        val needsRound = checked.check.action == PullRequestAction.ROUND
-        return when {
-            still != null -> checked.copy(check = still)
-            needsRound && cap != null -> Readiness(Check.CAPPED, "$cap: ${checked.detail}")
-            else -> checked
-        }
-    }
-
-    private fun withEdgeCases(readiness: Readiness): Readiness? {
-        val isAsked = state.attempt?.isAskedForEdgeCases == true
-        val isNext = readiness.check == Check.PASS && !isConflicting && isAsked
-        return if (isNext) edgeCaseCheck(pull.descriptionHtml, input.added) else readiness
+    private fun afterRound(): Readiness? {
+        val still = afterFixRound[checked.check]?.takeIf { state.hadRound(RoundKind.FIX, input.head) }
+        val reason = cap?.takeIf { checked.check.action == PullRequestAction.ROUND }
+        val capped = reason?.let { Readiness(Check.CAPPED, "$it: ${checked.detail}") }
+        val settled = still?.let { checked.copy(check = it) } ?: capped ?: checked
+        val isNext = settled.check == Check.PASS && !isConflicting && state.attempt?.isAskedForEdgeCases == true
+        return if (isNext) edgeCaseCheck(pull.descriptionHtml, input.added) else settled
     }
 }

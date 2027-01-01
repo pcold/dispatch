@@ -7,16 +7,14 @@ import dev.pmcb.dispatch.decide.TicketColumn as Ticket
 
 private val reported = setOf(Ticket.DONE, Ticket.IN_REVIEW, Ticket.READY_TO_MERGE)
 private val unqueued = reported + setOf(Ticket.WAITING, Ticket.STUCK, Ticket.PARKED, Ticket.SESSION_STARTING)
-private val ended = unqueued - Ticket.WAITING - Ticket.SESSION_STARTING
 internal val openPulls = setOf(Pull.DRAFT, Pull.READY)
 
 internal val pullRequestTable: List<PullRequestRow> =
-    listOf(
-        row(Pull.MERGED, Action.MERGE, "PR #<pr> is merged"),
-        row(Pull.UNREADABLE, Action.LEAVE, "could not read PR #<pr>; see dispatch.log"),
-        row(Pull.OTHER_BRANCH, Action.WAIT, "PR #<pr> is not from the branch of the ticket"),
-        row(Pull.CLOSED, Action.WAIT, "PR #<pr> is CLOSED"),
-    ) + checks(Check.OTHER_HEAD..Check.RUNNING) +
+    listOf(row(Pull.MERGED, Action.MERGE, "PR #<pr> is merged")) +
+        row(Pull.UNREADABLE, Action.LEAVE, "could not read PR #<pr>; see dispatch.log") +
+        row(Pull.OTHER_BRANCH, Action.WAIT, "PR #<pr> is not from the branch of the ticket") +
+        row(Pull.CLOSED, Action.WAIT, "PR #<pr> is CLOSED") +
+        checks(Check.OTHER_HEAD..Check.RUNNING) +
         conflict("", Action.CONFLICT, "has merge conflicts") +
         conflict("/capped", Action.PARK, "has merge conflicts, and no round is left because <detail>") +
         checks(Check.COMMENTED..Check.CAPPED) +
@@ -32,7 +30,7 @@ internal val pullRequestTable: List<PullRequestRow> =
         row(Pull.BRANCH_OPEN, Action.DRAFT, "a retry is queued", setOf(Ticket.RETRY_QUEUED)) +
         row(Pull.BRANCH_OPEN, Action.DRAFT, "a session is about to start", setOf(Ticket.SESSION_STARTING)) +
         row(Pull.BRANCH_OPEN, Action.DRAFT, "the ticket is about to be parked: <detail>", setOf(Ticket.PARKING)) +
-        row(Pull.BRANCH_OPEN, Action.LEAVE, "", ended) +
+        row(Pull.BRANCH_OPEN, Action.LEAVE, "", unqueued - Ticket.WAITING - Ticket.SESSION_STARTING) +
         PullRequestRow(unqueued, setOf(Pull.BRANCH_NONE, Pull.BRANCH_UNKNOWN), Action.LEAVE, "")
 
 private fun row(pull: Pull, action: Action, reason: String, tickets: Set<Ticket> = reported) =

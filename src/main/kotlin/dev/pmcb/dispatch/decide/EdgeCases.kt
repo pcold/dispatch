@@ -3,7 +3,7 @@ package dev.pmcb.dispatch.decide
 import dev.pmcb.dispatch.github.Answer
 import dev.pmcb.dispatch.github.orNull
 
-private val heading = Regex("(?i)edge +cases")
+private val title = Regex("(?i)edge +cases")
 private val reason = Regex("^None: *[^ ]")
 private val tableSteps = mapOf("table" to 1, "/table" to -1)
 private val testColumn = Regex("(?i)tests?")
@@ -13,8 +13,7 @@ private data class Element(val tag: String, val after: String, val depth: Int)
 private data class TableRow(val text: String, val tests: List<String>)
 
 internal fun edgeCaseCheck(html: String, added: Answer<String>?): Readiness? {
-    val sections =
-        elementsIn(html).startingAt("h1", "h2").filter { it.tag() == "h2" && heading.matches(it.upTo("/h2")) }
+    val sections = elementsIn(html).startingAt("h1", "h2").filter { it.tag() == "h2" && title.matches(it.upTo("/h2")) }
     val rows = sections.flatMap { it.startingAt("table", depth = 1) }.flatMap(::rowsIn)
     val unnamed = rows.firstOrNull { it.tests.isEmpty() }
     val problem =

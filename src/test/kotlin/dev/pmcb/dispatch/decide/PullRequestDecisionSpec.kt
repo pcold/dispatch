@@ -16,6 +16,7 @@ import dev.pmcb.dispatch.decide.PullRequestDecision.Read
 import dev.pmcb.dispatch.github.Answer
 import dev.pmcb.dispatch.github.Answer.Known
 import dev.pmcb.dispatch.github.FIX
+import dev.pmcb.dispatch.github.Findings
 import dev.pmcb.dispatch.github.HEAD
 import dev.pmcb.dispatch.github.checkRun
 import dev.pmcb.dispatch.github.checks
@@ -32,6 +33,8 @@ import dev.pmcb.dispatch.state.StateRecord
 import dev.pmcb.dispatch.state.TicketState
 import dev.pmcb.dispatch.state.ciReview
 import dev.pmcb.dispatch.state.localReview
+import dev.pmcb.dispatch.state.recordOf
+import dev.pmcb.dispatch.state.toLine
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
@@ -190,6 +193,15 @@ class PullRequestDecisionSpec : FunSpec({
 
     test("a comment that had its round at this head makes it a draft") {
         decide(commented, records = listOf(roundFor(HEAD, "issuecomment-8"))) shouldBe
+            Act(DRAFT, "comments of a person are unanswered after a fix round at this head: pull request")
+    }
+
+    test("a recorded comment gets no second round in a repository whose name looks like a token") {
+        val comment = "comments" to nodes(comment("Rename it.").replace("/o/r/", "/o/flight_tracker/"))
+        decide(comment) shouldBe Act(ROUND, COMMENTS, capReset = listOf(ReviewReset(HEAD)))
+        val asked = Findings(pullRequest(comment), labels = emptyList(), defersNits = false).unanswered
+        val written = roundFor(HEAD).copy(comments = asked.map { it.anchor }).toLine()
+        decide(comment, records = listOfNotNull(recordOf(written)), pushes = 1) shouldBe
             Act(DRAFT, "comments of a person are unanswered after a fix round at this head: pull request")
     }
 

@@ -15,6 +15,7 @@ import dev.pmcb.dispatch.decide.PullRequestCheck.TOO_MANY
 import dev.pmcb.dispatch.decide.PullRequestCheck.UNADDRESSED
 import dev.pmcb.dispatch.decide.PullRequestCheck.UNLISTED
 import dev.pmcb.dispatch.decide.PullRequestCheck.UNREAD_COMMENTS
+import dev.pmcb.dispatch.github.CommentAnchor
 import dev.pmcb.dispatch.github.FIX
 import dev.pmcb.dispatch.github.Findings
 import dev.pmcb.dispatch.github.HEAD
@@ -33,6 +34,7 @@ import dev.pmcb.dispatch.state.recordOf
 import dev.pmcb.dispatch.state.toLine
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 
 private const val NEWER = "2027-01-01T00:00:00Z"
@@ -55,7 +57,7 @@ private fun checkOf(vararg contexts: String, reviews: List<String> = emptyList()
     check("commits" to checks(*contexts), reviews = reviews)
 
 internal fun roundFor(head: String, vararg comments: String) =
-    Round(head, RoundKind.FIX, 1, isForCommentsOnly = true, comments.toList())
+    Round(head, RoundKind.FIX, 1, isForCommentsOnly = true, comments.map(::CommentAnchor))
 
 internal fun summary(vararg lines: String) =
     review(listOf("<!-- claude-review -->", *lines).joinToString("\r\n"), "issuecomment-1")
@@ -197,7 +199,8 @@ class ReadyCheckSpec : FunSpec({
         val comments = "comments" to nodes(comment)
         val asked = Findings(pullRequest(comments), labels, defersNits = false).unanswered
         asked.map { it.url } shouldBe listOf("https://github.com/o/flight_tracker/pull/7#issuecomment-8")
-        val last = recordOf(roundFor(HEAD, *asked.map { it.anchor }.toTypedArray()).toLine()) as Round
+        val last = recordOf(roundFor(HEAD).copy(comments = asked.map { it.anchor }).toLine()) as Round
+        last.comments.shouldContainExactly(CommentAnchor("issuecomment-8"))
         check(comments, last = last) shouldBe Readiness(STILL_COMMENTED, "pull request")
     }
 

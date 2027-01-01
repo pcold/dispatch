@@ -3,6 +3,7 @@ package dev.pmcb.dispatch.decide
 import dev.pmcb.dispatch.OwnComment
 import dev.pmcb.dispatch.decide.ReviewDecision.Allow
 import dev.pmcb.dispatch.decide.ReviewDecision.Park
+import dev.pmcb.dispatch.github.CommentAnchor
 import dev.pmcb.dispatch.github.nodes
 import dev.pmcb.dispatch.github.pullRequest
 import dev.pmcb.dispatch.github.review
@@ -55,7 +56,7 @@ private fun reviewed(
     number: Int,
     name: Char,
     defects: Int,
-    comments: List<String> = List(defects) { "$number-$it" },
+    comments: List<String> = List(defects) { "discussion_r$number$it" },
     verdict: String? = if (defects > 0) "BLOCK" else "CLEAN",
     marks: String = "x",
     pullRequest: Int = 7,
@@ -141,13 +142,14 @@ class ReviewPolicySpec : FunSpec({
 
     test("a DEFECT that still stands without a new comment is back") {
         val first = requireNotNull(newCiReview(reviewed(1, 'a', 3), TicketState()))
-        decide(first, pull = reviewed(2, 'b', 2, listOf("1-0", "2-0"))) shouldBe Park(IS_BACK)
-        decide(first, pull = reviewed(2, 'b', 2, listOf("1-0", "2-0", "2-1"))) shouldBe goOn
-        decide(first, ci(2, 'b', 0), pull = reviewed(3, 'c', 1, listOf("1-0"))) shouldBe Park(IS_BACK)
+        decide(first, pull = reviewed(2, 'b', 2, listOf("discussion_r10", "discussion_r20"))) shouldBe Park(IS_BACK)
+        decide(first, pull = reviewed(2, 'b', 2, listOf("discussion_r10", "discussion_r20", "discussion_r21"))) shouldBe
+            goOn
+        decide(first, ci(2, 'b', 0), pull = reviewed(3, 'c', 1, listOf("discussion_r10"))) shouldBe Park(IS_BACK)
     }
 
     test("a DEFECT is still known after its record was written in a repository with a name like a token") {
-        val threads = nodes(thread(review("**DEFECT** No.", "1-0").replace("/o/r/", "/o/highs_solver/")))
+        val threads = nodes(thread(review("**DEFECT** No.", "discussion_r10").replace("/o/r/", "/o/highs_solver/")))
         val fields = mapOf("reviewThreads" to threads)
         val first = requireNotNull(newCiReview(reviewed(1, 'a', 2, fields = fields), TicketState()))
         val read = TicketState() + OwnComment("https://r/1", recordComment(first.toLine()))
@@ -267,15 +269,15 @@ class ReviewPolicySpec : FunSpec({
     }
 
     test("the new review of the CI is recorded with its DEFECTs") {
-        val known = ci(1, 'a', 2).copy(found = listOf(Defect("a.sh:5", "1-0")))
-        newCiReview(reviewed(2, 'b', 1, listOf("1-0", "2-0")), stateOf(known)) shouldBe
+        val known = ci(1, 'a', 2).copy(found = listOf(Defect("a.sh:5", CommentAnchor("discussion_r10"))))
+        newCiReview(reviewed(2, 'b', 1, listOf("discussion_r10", "discussion_r20")), stateOf(known)) shouldBe
             Review(
                 head('b'),
                 CiNumber(7, 2),
                 defects = 1,
                 isRepeated = false,
                 text = "- a.sh:5: **DEFECT** No.",
-                found = listOf(Defect("a.sh:5", "2-0")),
+                found = listOf(Defect("a.sh:5", CommentAnchor("discussion_r20"))),
             )
     }
 

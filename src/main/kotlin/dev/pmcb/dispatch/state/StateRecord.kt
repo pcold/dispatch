@@ -2,6 +2,7 @@
 
 package dev.pmcb.dispatch.state
 
+import dev.pmcb.dispatch.github.CommentAnchor
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -31,7 +32,7 @@ internal sealed interface StateRecord {
 internal data class CiNumber(val pullRequest: Int, val number: Int)
 
 @Serializable
-internal data class Defect(val place: String?, val comment: String? = null, val isRepeated: Boolean = false)
+internal data class Defect(val place: String?, val comment: CommentAnchor? = null, val isRepeated: Boolean = false)
 
 @Serializable
 @SerialName("review")
@@ -62,7 +63,7 @@ internal data class Round(
     val of: RoundKind,
     val number: Int,
     val isForCommentsOnly: Boolean,
-    val commentAnchors: List<String> = emptyList(),
+    val comments: List<CommentAnchor> = emptyList(),
 ) : StateRecord
 
 @Serializable
