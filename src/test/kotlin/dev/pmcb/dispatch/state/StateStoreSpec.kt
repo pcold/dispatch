@@ -42,7 +42,7 @@ private const val TICKET = "ABC-1"
 private val held = Hold(head = null, isHeld = true)
 private val parked = Parked(HEAD, "awaiting-human", "Which key, A or ghp_secret1?", inputs = null)
 
-private class StoreTest {
+internal class StoreTest {
     val linear = FakeLinear()
     val onPulls = mutableMapOf<Int, MutableList<String>>()
     val others = mutableListOf<String>()

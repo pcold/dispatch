@@ -10,6 +10,7 @@ import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import kotlin.time.Instant
 
@@ -22,6 +23,9 @@ internal fun localReview(head: String, defects: Int) =
 
 internal fun ciReview(pullRequest: Int, number: Int, head: String, defects: Int) =
     Review(head, CiNumber(pullRequest, number), defects, isRepeated = false, text = "")
+
+private val waiting =
+    EventBody("ABC-1-stuck-9", 1_767_323_045, EventType.STUCK, "ABC-1", pr = "", sha = "", note = "\"x\"\n")
 
 internal val everyKind: List<StateRecord> =
     listOf(
@@ -39,6 +43,7 @@ internal val everyKind: List<StateRecord> =
         Hold(head = null, isHeld = true),
         ReadyMark(HEAD, noon, isByPerson = true),
         SentEvent(HEAD, "ABC-1-ready-$HEAD", isSent = true),
+        SentEvent(head = null, "ABC-1-stuck-9", isSent = false, waiting, retryAt = 1_767_323_045),
     ) + ParkInput.entries.map { Unparked(HEAD, it) }
 
 internal fun commentOf(records: List<StateRecord>) = commentsOf(records).single()
@@ -208,5 +213,23 @@ class StateRecordSpec : FunSpec({
         val refused = sent + SentEvent(HEAD, "a", isSent = false)
         refused.wasSent("a") shouldBe false
         refused.wasSent("b") shouldBe true
+    }
+
+    test("a record without a body is not waiting") {
+        val line = """{"kind":"event","head":null,"id":"ABC-1-stuck-9","isSent":false}"""
+        val withdrawn = SentEvent(head = null, "ABC-1-stuck-9", isSent = false)
+        recordOf(line) shouldBe withdrawn
+        withdrawn.toLine() shouldBe line
+        withdrawn.isWaiting shouldBe false
+        withdrawn.copy(body = waiting).isWaiting shouldBe true
+        withdrawn.copy(body = waiting, isSent = true).isWaiting shouldBe false
+    }
+
+    test("a waiting event that cannot be read is damaged") {
+        val line = SentEvent(head = null, "ABC-1-stuck-9", isSent = false, waiting).toLine()
+        listOf("\"event\":\"stuck\"" to "\"event\":\"later\"", "\"time\":1767323045," to "").forEach { (old, new) ->
+            line shouldContain old
+            read(recordComment(line.replace(old, new))).damaged.shouldContainExactly(URL)
+        }
     }
 })

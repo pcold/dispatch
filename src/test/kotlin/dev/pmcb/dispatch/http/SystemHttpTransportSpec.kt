@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import dev.pmcb.dispatch.Secret
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.throwables.shouldThrowExactly
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.comparables.shouldBeLessThan
 import io.kotest.matchers.shouldBe
@@ -37,7 +38,7 @@ private fun HttpExchange.send(status: Int, body: String) {
 }
 
 private fun postTo(uri: URI, key: String = "lin_secret", timeout: Duration = 10.seconds) =
-    SystemHttpTransport().post(JsonPost(uri, Secret(key), """{"query":"é"}""", timeout))
+    SystemHttpTransport().post(JsonPost(uri, mapOf("Authorization" to Secret(key)), """{"query":"é"}""", timeout))
 
 class SystemHttpTransportSpec : FunSpec({
     test("a post sends its JSON and the key and gives the status and the body") {
@@ -94,6 +95,57 @@ class SystemHttpTransportSpec : FunSpec({
 
         shouldThrow<IOException> { postTo(URI("http://${loopback.hostAddress}:$closedPort/")) }.message shouldBe
             "java.net.ConnectException"
+    }
+
+    test("a request that found no connection surely did not arrive") {
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { silent ->
+            val address = "${silent.inetAddress.hostAddress}:${silent.localPort}"
+            shouldThrow<NotSentException> { postTo(URI("https://$address/"), timeout = 300.milliseconds) }
+            silent.close()
+            shouldThrow<NotSentException> { postTo(URI("http://$address/")) }
+            shouldThrow<NotSentException> { postTo(URI("https://$address/")) }
+        }
+    }
+
+    test("a request without an answer may have arrived") {
+        val done = CountDownLatch(1)
+        withServer({ done.await() }) { uri ->
+            shouldThrowExactly<IOException> { postTo(uri, timeout = 300.milliseconds) }
+            done.countDown()
+        }
+        withServer({ close() }) { uri -> shouldThrowExactly<IOException> { postTo(uri) } }
+    }
+
+    listOf(false, true).forEach { isOpen ->
+        test("the status counts although its body is cut (still open: $isOpen)") {
+            val done = CountDownLatch(1)
+            val answer: HttpExchange.() -> Unit = {
+                requestBody.readAllBytes()
+                sendResponseHeaders(503, 100)
+                responseBody.write(1)
+                responseBody.flush()
+                if (isOpen) done.await()
+                close()
+            }
+            withServer(answer) { uri ->
+                shouldThrow<CutAnswerException> { postTo(uri, timeout = 500.milliseconds) }.status shouldBe 503
+                done.countDown()
+            }
+        }
+    }
+
+    test("a post sends each of its headers") {
+        val received = mutableListOf<String?>()
+        val answer: HttpExchange.() -> Unit = {
+            received += listOf("X-One", "X-Two", "Authorization").map(requestHeaders::getFirst)
+            send(204, "")
+        }
+        withServer(answer) { uri ->
+            val headers = mapOf("X-One" to Secret("1"), "X-Two" to Secret("2"))
+            SystemHttpTransport().post(JsonPost(uri, headers, "{}", 10.seconds))
+        }
+
+        received shouldBe listOf("1", "2", null)
     }
 
     listOf("hidden\n", "hidden\r\nX-Other: 1", "hiddén hidden").forEachIndexed { index, key ->
