@@ -44,7 +44,7 @@ class CiSummarySpec : FunSpec({
         first?.isMarkedRepeated shouldBe false
     }
 
-    test("a review without a history line is the first") {
+    test("a review without a readable number is the first") {
         listOf("", "text", " <!-- claude-review-history: 3 1 x -->").forEach {
             withClue(it) { summary(it, "- DEFECT: 2").known()?.run { number to defects } shouldBe (1 to 2) }
         }
