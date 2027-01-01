@@ -4,6 +4,7 @@ import dev.pmcb.dispatch.process.FakeProcessRunner
 import dev.pmcb.dispatch.process.Outcome
 import dev.pmcb.dispatch.process.ProcessRunner
 import java.io.ByteArrayOutputStream
+import java.io.OutputStream
 import java.io.PrintStream
 import java.nio.file.Path
 import java.time.Clock
@@ -58,7 +59,8 @@ class Sandbox : AutoCloseable {
 
     fun dispatchWith(arguments: List<String>): Run {
         val errors = ByteArrayOutputStream()
-        val cli = Cli(runner, clock, environment, PrintStream(errors))
+        val console = Console(PrintStream(OutputStream.nullOutputStream()), PrintStream(errors))
+        val cli = Cli(runner, clock, environment, console)
         return Run(cli.run(arguments), errors.toString())
     }
 

@@ -83,13 +83,21 @@ internal class GitHubReader(private val runner: ProcessRunner, private val setti
                 .firstNotNullOfOrNull { state -> listed.find { it.state == state && !it.isFork } }
         }
 
+    fun numbersOf(ticket: String): Answer<List<Int>> {
+        val branch = branchStartOf(ticket)
+        return list("--state", "all", "--limit", "100", "--search", "head:$branch") { listed ->
+            listed.filter { !it.isFork && it.branch.startsWith(branch) }.map { it.number }
+        }
+    }
+
     fun isMerged(ticket: String): Answer<Boolean> {
         val recent = isMerged(ticket, "sort:updated-desc", limit = 200)
         if (recent == Answer.Known(true)) return recent
-        val branch = "${settings[Setting.BRANCH_PREFIX]}/${ticket.lowercase()}-"
-        val older = isMerged(ticket, "(\"$ticket\" OR head:$branch)", limit = 100)
+        val older = isMerged(ticket, "(\"$ticket\" OR head:${branchStartOf(ticket)})", limit = 100)
         return if (older == Answer.Known(false)) recent else older
     }
+
+    private fun branchStartOf(ticket: String) = "${settings[Setting.BRANCH_PREFIX]}/${ticket.lowercase()}-"
 
     private fun isMerged(ticket: String, search: String, limit: Int): Answer<Boolean> {
         val base = settings[Setting.BASE_BRANCH]

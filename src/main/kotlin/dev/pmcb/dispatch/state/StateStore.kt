@@ -98,7 +98,7 @@ internal class StateStore(
     }
 }
 
-private val Parked.note: String
+internal val Parked.note: String
     get() {
         val text = if (detail.isBlank()) rule else "$rule: $detail"
         return publicText(text.replace(gap, " "), STATUS_LIMIT).trim()

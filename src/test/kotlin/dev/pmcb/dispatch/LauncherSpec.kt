@@ -30,8 +30,8 @@ class LauncherSpec : FunSpec({
             PosixFilePermissions.toString(home.getPosixFilePermissions()) shouldBe "rwx------"
             PosixFilePermissions.toString(home.resolve("queue.txt").getPosixFilePermissions()) shouldBe "rw-------"
 
-            origin.runner.run(Command(listOf(launcher, "$root/machine.sh", "status"))) shouldBe
-                Outcome(1, errors = "dispatch: not ported yet: status\n")
+            origin.runner.run(Command(listOf(launcher, "$root/machine.sh", "once"))) shouldBe
+                Outcome(1, errors = "dispatch: not ported yet: once\n")
         }
     }
 

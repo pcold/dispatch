@@ -34,6 +34,7 @@ private class Tick(val git: GitSandbox) {
     var gitHubWorks = true
     var recorded: Answer<RecordedState> =
         Answer.Known(RecordedState(attempts = 1, reportedHead = HEAD, isReportChecked = true))
+    var onIssue = emptyMap<String, Answer<RecordedState>>().withDefault { Answer.Known(RecordedState()) }
     private val processes = processesIn(git.root.resolve("proc"))
     private val runner =
         object : ProcessRunner {
@@ -59,7 +60,7 @@ private class Tick(val git: GitSandbox) {
             git.settings,
             sessions,
             issueOf = { if (it == "ABC-1") Answer.Known(issue) else Answer.Missing("no key") },
-            recordedOf = { recorded },
+            recordedOf = { ticket, pull -> if (pull == null) onIssue.getValue(ticket) else recorded },
         ).observe(tickets.toList(), now)
 
     fun ticket(id: String = "ABC-1"): ObservedTicket = observe(id).tickets.getValue(id)
@@ -112,6 +113,15 @@ class ObserverSpec : FunSpec({
             ticket.recorded.known() shouldBe RecordedState()
             ticket.session.known() shouldBe null
             ticket.status.known() shouldBe Plain.QUEUED
+        }
+    }
+
+    test("state without a pull request comes from the issue of the ticket") {
+        tick {
+            onIssue = mapOf("ABC-1" to Answer.Known(RecordedState(parked = "size-limit", isHeld = true)))
+
+            ticket().recorded.known().isHeld shouldBe true
+            ticket().status.known() shouldBe TicketStatus.Parked("size-limit")
         }
     }
 
