@@ -281,7 +281,7 @@ class TicketQueueSpec : FunSpec({
         queueTest {
             fun listed(title: String, branch: String, isFork: Boolean) =
                 """{"number":8,"title":"$title","state":"OPEN","headRefName":"$branch","headRefOid":"a",""" +
-                    """"isDraft":true,"isCrossRepository":$isFork}"""
+                    """"baseRefName":"main","isDraft":true,"isCrossRepository":$isFork}"""
             val pulls =
                 listOf(
                     listed("ABC-4: x", "b", isFork = false),
