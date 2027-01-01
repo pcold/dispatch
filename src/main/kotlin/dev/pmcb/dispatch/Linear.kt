@@ -5,7 +5,6 @@ import dev.pmcb.dispatch.http.HttpTransport
 import dev.pmcb.dispatch.http.JsonPost
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -24,7 +23,7 @@ private const val MOVE =
     "mutation(\$id: String!, \$state: String!) { issueUpdate(id: \$id, input: {stateId: \$state}) { success } }"
 private val endpoint = URI("https://api.linear.app/graphql")
 private val timeLimit = 10.seconds
-private val controlCharacter = Regex("\\p{Cc}")
+internal val controlCharacter = Regex("\\p{Cc}")
 private val json = Json { ignoreUnknownKeys = true }
 
 internal enum class StateType(val isBeforeStart: Boolean = false) {
@@ -43,6 +42,12 @@ internal sealed interface LinearAnswer<out T> {
 
     data class Missing(val reason: String?) : LinearAnswer<Nothing>
 }
+
+internal inline fun <T> LinearAnswer<T>.orElse(onMissing: (String?) -> T): T =
+    when (this) {
+        is LinearAnswer.Received -> value
+        is LinearAnswer.Missing -> onMissing(reason)
+    }
 
 internal class Linear(
     private val transport: HttpTransport,
@@ -77,7 +82,7 @@ internal class Linear(
         }
     }
 
-    private fun <T> ask(
+    fun <T> ask(
         type: DeserializationStrategy<T>,
         query: String,
         variables: Map<String, String>,
@@ -118,13 +123,13 @@ internal class Linear(
 
 internal fun newUuid(): String = "${UUID.randomUUID()}"
 
-private fun suffix(reason: String?) = if (reason == null) "" else ": $reason"
+internal fun suffix(reason: String?) = if (reason == null) "" else ": $reason"
 
 @Suppress("CaughtExceptionLogging") // -- text that is not the expected JSON is no answer
 private fun <T> readOrNull(read: () -> T): T? =
     try {
         read()
-    } catch (_: SerializationException) {
+    } catch (_: IllegalArgumentException) {
         null
     }
 
@@ -135,7 +140,7 @@ private data class Errors(val errors: List<Error>) {
 }
 
 @Serializable
-private data class State(val type: String) {
+internal data class State(val type: String) {
     val stateType: StateType get() = StateType.entries.find { it.name.lowercase() == type } ?: StateType.OTHER
 }
 
