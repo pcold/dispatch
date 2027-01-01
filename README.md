@@ -1006,6 +1006,15 @@ ticket only after Linear and GitHub gave every answer. It keeps no queue. A tick
 order of their priority and age, after the other ticket files, which are in the order of their number. While Linear does
 not answer, no issue counts as ready, so all ticket files are in the order of their number.
 
+It can also file [rules against recurring findings](#rules-against-recurring-findings), but no command uses this yet. It
+keeps no `findings.jsonl` and no `rules/`. Each time, it reads the findings of the latest 50 pull requests whose branch
+starts with `BRANCH_PREFIX`, with up to 50 threads and 50 comments of each. It finds the issues of a category by a line
+in their description, such as `dispatch-rule:<owner>/<repo>:naming`, so do not change that line. After Done, findings
+that are newer than the completion count. The id of an issue follows from the category and the last completion, so
+Linear refuses a second one. To decline a rule, cancel its issue. If you delete it instead, the engine asks for the same
+id again and logs each refusal. A failed request is tried again the next time, not after an hour. While the category
+still recurs and its issue has not started, the engine writes a missing or empty ticket file again.
+
 It can also install the [push guard](#files-in-dispatch_home), with its own hook files, and run as its `pre-push` hook.
 No command uses this yet, and `dispatch.sh` does not accept these hooks. Do not use them for a session yet, because they
 run no [local review](#local-review), do not read the reviews of the CI and do not apply `REVIEW_CAP`. They keep the
@@ -1013,8 +1022,8 @@ count of the pushes in `pushes` and `refused`, the files of `git-hook.sh`. Unlik
 a variable that it needs is missing, and a `CI_CAP` that is not set has its default. If the session's locale is not
 UTF-8, the project's `pre-push` hook gets `LC_ALL=C.UTF-8`.
 
-Its Linear client reads and writes only records so far. Unlike `dispatch.sh`, it ignores proxy variables such as
-`HTTPS_PROXY`. The Kotlin tests check each of its requests against `tests/linear.graphql`.
+Unlike `dispatch.sh`, its Linear client ignores proxy variables such as `HTTPS_PROXY`. The Kotlin
+tests check each of its requests against `tests/linear.graphql`.
 
 `./gradlew installDist` writes `build/install/dispatch/bin/dispatch`, which runs Java in a UTF-8 locale.
 `./gradlew check` runs the tests, lint and the checks below. It needs `origin/main`, JDK 25, and JDK 21 for

@@ -1,7 +1,11 @@
 package dev.pmcb.dispatch
 
 import dev.pmcb.dispatch.github.answering
+import dev.pmcb.dispatch.github.finding
+import dev.pmcb.dispatch.github.history
+import dev.pmcb.dispatch.github.reviewed
 import dev.pmcb.dispatch.http.HttpAnswer
+import dev.pmcb.dispatch.queue.RuleTickets
 import dev.pmcb.dispatch.queue.TicketQueue
 import dev.pmcb.dispatch.queue.engineSettings
 import io.kotest.core.spec.style.FunSpec
@@ -31,6 +35,14 @@ private class LinearTest(key: String? = "lin_secret") {
         val home = createTempDirectory("dispatch-test")
         val settings = engineSettings(home, Setting.PULL_LABEL to "ready")
         TicketQueue(linear, answering("[]").reader(), settings, log::add).pull()
+        home.toFile().deleteRecursively()
+    }
+
+    fun fileRule() {
+        val home = createTempDirectory("dispatch-test")
+        val pulls = listOf(1, 2).map { reviewed(it, listOf(finding(it, "naming"))) }
+        val gitHub = answering(history(*pulls.toTypedArray())).reader()
+        RuleTickets(linear, gitHub, engineSettings(home), log::add).fileAndListWaiting()
         home.toFile().deleteRecursively()
     }
 
@@ -294,7 +306,9 @@ class LinearSpec : FunSpec({
             linear.ownComments("ABC-1")
             server.board += BoardIssue("ABC-2")
             pull()
+            fileRule()
 
+            val rule = server.filed.single()
             server.posts.map(server::variablesOf) shouldBe
                 listOf(
                     mapOf("id" to "ABC-12"),
@@ -307,6 +321,13 @@ class LinearSpec : FunSpec({
                     mapOf("id" to "ABC-1"),
                     mapOf("team" to "ABC", "state" to "Todo", "label" to "ready"),
                     mapOf("id" to "ABC-2"),
+                    mapOf("team" to "ABC", "marker" to "dispatch-rule:example-owner/example-repo:"),
+                    mapOf(
+                        "id" to rule.id,
+                        "team" to "team-uuid",
+                        "title" to rule.title,
+                        "description" to rule.description,
+                    ),
                 )
             server.posts.forEach {
                 "${it.uri}" shouldBe "https://api.linear.app/graphql"

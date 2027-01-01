@@ -8,7 +8,7 @@ internal const val WORKER_MARK = "🤖 dispatch:"
 internal const val RECORD_HEADER = "$WORKER_MARK Record of the engine. Do not edit or delete it."
 private val writers = setOf("OWNER", "MEMBER", "COLLABORATOR")
 private val silentStates = setOf("PENDING", "APPROVED", "DISMISSED")
-private const val COMMENT_FIELDS =
+internal const val COMMENT_FIELDS =
     "author { login __typename } authorAssociation viewerDidAuthor createdAt url minimizedReason body"
 
 internal const val PULL_REQUEST_QUERY =

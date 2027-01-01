@@ -2,7 +2,7 @@ package dev.pmcb.dispatch.github
 
 private const val PULL_REQUEST = "pull request"
 private const val DEFECT = "DEFECT"
-private const val NIT = "NIT"
+internal const val NIT = "NIT"
 private val findingFormat = Regex("""(?d)^(?:`(.+?:[0-9]+)` )?\*\*(.+?)\*\* (?:\[([a-z]+)] )?""")
 private val verdictFormat = Regex("""\*\*Verdict: ([A-Z ]+)\*\* at `([0-9a-f]{7,40})`""")
 private val countFormat = Regex("""- (.+): \s*0*[1-9][0-9]*\s*""")
@@ -67,9 +67,7 @@ internal class Findings(pull: PullRequest, private val labels: List<String>, pri
     }
 
     private fun findingOf(comment: Comment, place: String?, isClosed: Boolean, answer: Comment?): Finding? {
-        val match = findingFormat.find(comment.body)?.takeIf { comment.isByReview } ?: return null
-        val (ownPlace, severity, category) = match.destructured
-        if (severity !in labels && severity != NIT) return null
+        val (ownPlace, severity, category) = comment.findingTag(labels) ?: return null
         val later = commits.filter { it.committedDate > comment.createdAt }
         val isAddressed =
             (isClosed && (severity != DEFECT || later.isNotEmpty())) ||
@@ -82,6 +80,14 @@ internal class Findings(pull: PullRequest, private val labels: List<String>, pri
         commitName.findAll(answer).any { name -> later.any { it.oid.startsWith(name.value) } } ||
             (severity != DEFECT && noChange in answer) ||
             (defersNits && severity == NIT && deferral in answer)
+}
+
+internal data class FindingTag(val place: String, val severity: String, val category: String)
+
+internal fun Comment.findingTag(labels: List<String>): FindingTag? {
+    val match = findingFormat.find(body)?.takeIf { isByReview } ?: return null
+    val (place, severity, category) = match.destructured
+    return FindingTag(place, severity, category).takeIf { severity in labels || severity == NIT }
 }
 
 private fun verdictOf(line: String, url: String): Verdict? =

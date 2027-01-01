@@ -43,6 +43,17 @@ internal data class BoardIssue(
 
 internal data class Relation(val issue: String, val state: String, val type: String = "blocks")
 
+internal data class FiledIssue(
+    val id: String,
+    val identifier: String,
+    val title: String,
+    val description: String?,
+    val team: String = "team-uuid",
+    val priority: Int = 1,
+    val state: String = "backlog",
+    val completedAt: String? = null,
+)
+
 internal data class LinearComment(val issue: String, val body: String, val isMine: Boolean?)
 
 internal class FakeLinear : HttpTransport {
@@ -59,6 +70,13 @@ internal class FakeLinear : HttpTransport {
         )
     val comments = mutableListOf<LinearComment>()
     var moveError: String? = null
+    val filed = mutableListOf<FiledIssue>()
+    val usedIds = mutableSetOf<String>()
+    var teamIds = listOf("team-uuid")
+    var nextIdentifier = "ABC-101"
+    var createError: String? = null
+    var showsFiled = true
+    var hasMoreFiled = false
     var disconnected: IOException? = null
     val fixedAnswers = ArrayDeque<HttpAnswer>()
     val posts = mutableListOf<JsonPost>()
@@ -87,9 +105,14 @@ internal class FakeLinear : HttpTransport {
     private fun wiring(): RuntimeWiring {
         val dateTime = GraphQLScalarType.newScalar().name("DateTime").coercing(Scalars.GraphQLString.coercing).build()
         return RuntimeWiring.newRuntimeWiring().scalar(dateTime)
-            .type("Query") { it.dataFetcher("issue", ::issue).dataFetcher("issues", ::issuesOf) }
+            .type("Query") {
+                it.dataFetcher("issue", ::issue).dataFetcher("issues", ::issuesOf).dataFetcher("teams", ::teams)
+            }
             .type("Issue") { it.dataFetcher("comments", ::commentsOf) }
-            .type("Mutation") { it.dataFetcher("issueUpdate", ::move).dataFetcher("commentCreate", ::comment) }
+            .type("Mutation") {
+                it.dataFetcher("issueUpdate", ::move).dataFetcher("commentCreate", ::comment)
+                    .dataFetcher("issueCreate", ::create)
+            }
             .type("Team") { it.dataFetcher("states", ::statesOfType) }
             .build()
     }
@@ -136,7 +159,35 @@ internal class FakeLinear : HttpTransport {
         return mapOf("inverseRelations" to page)
     }
 
+    private fun teams(call: DataFetchingEnvironment): Any {
+        val isKnown = call.argument("filter", "key", "eq") == "ABC"
+        return mapOf("nodes" to teamIds.filter { isKnown }.map { mapOf("id" to it) })
+    }
+
+    private fun create(call: DataFetchingEnvironment): Any {
+        createError?.let { return refusal(it) }
+        val id = call.argument("input", "id")
+        if (!usedIds.add(id)) return refusal("The id is already used")
+        val priority = call.getArgument<Map<String, Any>>("input")?.get("priority") as Int
+        val (title, description, team) = listOf("title", "description", "teamId").map { call.argument("input", it) }
+        filed += FiledIssue(id, nextIdentifier, title, description, team, priority)
+        return mapOf("success" to true, "issue" to fieldsOf(filed.last()))
+    }
+
+    private fun filedWith(text: String): Any {
+        val found = filed.filter { showsFiled && it.description?.contains(text) == true }
+        return mapOf("nodes" to found.map(::fieldsOf), "pageInfo" to mapOf("hasNextPage" to hasMoreFiled))
+    }
+
+    private fun fieldsOf(issue: FiledIssue): Map<String, Any?> =
+        issueOf(issue.identifier, issue.state) +
+            mapOf("title" to issue.title, "description" to issue.description, "completedAt" to issue.completedAt)
+
     private fun issuesOf(call: DataFetchingEnvironment): Any {
+        if ("description" in call.getArgument<Map<String, Any>>("filter").orEmpty()) {
+            check(call.getArgument<Boolean>("includeArchived") == true) { "Linear archives closed issues" }
+            return filedWith(call.argument("filter", "description", "contains"))
+        }
         val state = call.argument("filter", "state", "name", "eq")
         val label = call.argument("filter", "labels", "some", "name", "eq")
         val start = (call.arguments["after"] as String?)?.toInt() ?: 0

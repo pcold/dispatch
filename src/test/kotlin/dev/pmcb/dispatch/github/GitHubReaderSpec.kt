@@ -9,8 +9,11 @@ import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
+import kotlin.time.Instant
 
 private val unreadable = listOf("", " \n", "null", "{}", "[{}]", "[", "<html>")
+
+private const val EMPTY_THREAD = """{"comments":{"nodes":[]}}"""
 
 private fun listed(
     title: String = "x",
@@ -165,5 +168,47 @@ class GitHubReaderSpec : FunSpec({
         val reason = answering("[${listed(state = "QUEUED")}]").reader().openPullRequests().missing()
         reason shouldContain "QUEUED"
         reason shouldNotContain "headRefName"
+    }
+
+    test("findings in threads and in comments count with their category") {
+        val inThread = review("**DEFECT** [naming] It is wrong.")
+        val outside = review("`a b.sh:9` **NIT** It is unclear.", "issuecomment-12")
+        val gitHub = answering(history(reviewed(7, listOf(inThread), listOf(outside)), reviewed(8)))
+
+        gitHub.reader().reviewHistory().known() shouldBe
+            listOf(
+                PastFinding(7, "DEFECT", "naming", link("discussion_r1"), Instant.parse(REVIEWED_AT)),
+                PastFinding(7, "NIT", "", link("issuecomment-12"), Instant.parse(REVIEWED_AT)),
+            )
+    }
+
+    test("the review history is one request for the latest pull requests of the engine") {
+        val gitHub = answering(history())
+
+        gitHub.reader(Setting.BRANCH_PREFIX to "robot").reviewHistory().known().shouldBeEmpty()
+
+        gitHub.calls.single() shouldContainInOrder
+            listOf("gh", "api", "graphql", "search=repo:example-owner/example-repo is:pr head:robot/ sort:created-desc")
+    }
+
+    test("only pull requests of the engine count") {
+        val found = listOf(finding(7, "naming"))
+        val fork = reviewed(7, found, fork = true)
+        val others = listOf("other/x", "dispatcher/x", "x/dispatch/y").map { reviewed(7, found, branch = it) }
+
+        answering(history(fork, *others.toTypedArray())).reader().reviewHistory().known().shouldBeEmpty()
+    }
+
+    test("a comment that is no finding of the review does not count") {
+        val text = "**DEFECT** [naming] It is wrong."
+        val others = listOf(comment(text), comment(text, login = null), review("**PRAISE** [naming] Good."), review(""))
+        val empty = reviewed(8).replace("\"reviewThreads\":${nodes()}", "\"reviewThreads\":{\"nodes\":[$EMPTY_THREAD]}")
+
+        answering(history(reviewed(7, others, others), empty)).reader().reviewHistory().known().shouldBeEmpty()
+    }
+
+    test("a review history that cannot be read is missing") {
+        unreadable.forEach { answering(it).reader().reviewHistory().missing() shouldContain "unreadable answer" }
+        failing().reader().reviewHistory().missing() shouldBe "HTTP 502: Bad Gateway"
     }
 })
