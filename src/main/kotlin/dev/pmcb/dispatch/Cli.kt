@@ -1,9 +1,18 @@
 package dev.pmcb.dispatch
 
+import dev.pmcb.dispatch.command.Engine
+import dev.pmcb.dispatch.command.Status
+import dev.pmcb.dispatch.command.TickLock
+import dev.pmcb.dispatch.command.isScheduled
+import dev.pmcb.dispatch.command.setHold
+import dev.pmcb.dispatch.http.HttpTransport
+import dev.pmcb.dispatch.http.SystemHttpTransport
 import dev.pmcb.dispatch.process.ProcessRunner
+import dev.pmcb.dispatch.process.Processes
 import java.io.IOException
 import java.io.PrintStream
 import java.nio.file.InvalidPathException
+import java.nio.file.Path
 import java.time.Clock
 import kotlin.io.path.createDirectories
 
@@ -16,7 +25,18 @@ internal val commands = setOf("install", "run", "once", "status", "cleanup", "ho
 
 internal fun refuse(message: String): Nothing = throw Refusal(message)
 
-class Cli(runner: ProcessRunner, clock: Clock, environment: Map<String, String>, private val errors: PrintStream) {
+internal data class Console(val output: PrintStream, val errors: PrintStream)
+
+internal class Cli(
+    private val runner: ProcessRunner,
+    private val clock: Clock,
+    environment: Map<String, String>,
+    console: Console,
+    private val transport: HttpTransport = SystemHttpTransport(),
+    private val processes: Processes = Processes(),
+) {
+    private val output = console.output
+    private val errors = console.errors
     private val loader = ConfigLoader(runner, clock, environment, errors)
 
     @Suppress("CaughtExceptionLogging") // -- this prints the message for the user, as die does in dispatch.sh
@@ -42,6 +62,10 @@ class Cli(runner: ProcessRunner, clock: Clock, environment: Map<String, String>,
         val settings = loader.load(machineFile, command)
         when (command) {
             "install" -> install(settings)
+            "status", "hold", "release" ->
+                orRefuse("could not finish $command") {
+                    operate(Path.of(machineFile), settings, command, arguments.getOrElse(2) { "" })
+                }
             in commands -> refuse("not ported yet: $command")
             else -> refuse(USAGE)
         }
@@ -54,6 +78,21 @@ class Cli(runner: ProcessRunner, clock: Clock, environment: Map<String, String>,
         val all = folders.map(home::resolve) + outside
         orRefuse("could not create the state directories") { all.forEach { it.createDirectories() } }
         orRefuse("could not create $queue") { queue.toFile().appendText("") }
+    }
+
+    private fun operate(machineFile: Path, settings: Settings, command: String, ticket: String) {
+        val home = settings[Setting.DISPATCH_HOME]
+        val engine = Engine(runner, settings, transport, processes, EngineLog(home, clock, errors)::add)
+        val lock = TickLock(home, errors)
+        when (command) {
+            "hold", "release" -> lock.holding(command) { engine.setHold(ticket, isHeld = command == "hold") }
+            else -> {
+                val isScheduled = isScheduled(machineFile, Path.of(settings[Setting.HOME]))
+                output.println("tick: ${if (isScheduled) "registered" else "not registered"}")
+                output.println("last tick: ${lock.lastTick ?: "never"}")
+                Status(engine, errors).lines().forEach(output::println)
+            }
+        }
     }
 
     private fun orRefuse(message: String, action: () -> Unit) =

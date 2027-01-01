@@ -3,12 +3,9 @@ package dev.pmcb.dispatch
 import dev.pmcb.dispatch.process.Command
 import dev.pmcb.dispatch.process.Outcome
 import dev.pmcb.dispatch.process.ProcessRunner
-import java.io.IOException
 import java.io.PrintStream
 import java.nio.file.Path
 import java.time.Clock
-import java.time.temporal.ChronoUnit
-import kotlin.io.path.isDirectory
 import kotlin.io.path.isReadable
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
@@ -56,17 +53,8 @@ internal class ConfigLoader(
         if (fetched && git(repository, "remote", "set-head", "origin", "--auto").also(show).succeeded) return
         val message = "could not update $repository, so this uses $PROJECT_FILE as of its last fetch"
         errors.println("dispatch: $message")
-        if (home.isDirectory()) log(home, "$command: $message")
+        EngineLog(home, clock, errors).add("$command: $message")
     }
-
-    @Suppress("CaughtExceptionLogging") // -- as in dispatch.sh, a log that fails does not stop the command
-    private fun log(home: Path, message: String) =
-        try {
-            val time = clock.instant().truncatedTo(ChronoUnit.SECONDS)
-            home.resolve("dispatch.log").toFile().appendText("$time $message\n")
-        } catch (error: IOException) {
-            errors.println("dispatch: could not write dispatch.log: ${error.message}")
-        }
 
     private fun git(repository: String, vararg arguments: String) =
         runner.run(Command(listOf("git", "-C", repository) + arguments))
