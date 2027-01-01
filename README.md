@@ -993,6 +993,10 @@ still BLOCK after `REVIEW_CAP` reviews, the ticket gets one more fix round and o
 the count did not drop. And a damaged record of any kind parks the ticket, because nobody can tell whether it was a
 review. The caller says when a new comment or another input starts the count again.
 
+It can also decide whether a pull request passes the [ready check](#ready-check) and which action is next, but no command
+uses this yet. A typed table holds the actions, and a test compares it with the one in this file. Unlike `dispatch.sh`, it
+has no record of a local review that did not finish, so the caller says whether one has started.
+
 It can also decide two questions of a session by rule, which `dispatch.sh` parks as `awaiting-human`. No command uses this
 yet. The session reports `DISPATCH_RESULT: parked <code>` and is resumed with the answer. As with the other
 [reasons](#parked-tickets), `stuck <code>` counts the same, and text can follow the code:

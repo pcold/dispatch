@@ -12,7 +12,7 @@ import dev.pmcb.dispatch.state.ReviewReset
 import dev.pmcb.dispatch.state.StateRecord
 import dev.pmcb.dispatch.state.TicketState
 
-private val controlCharacter = Regex("\\p{Cntrl}")
+internal val controlCharacter = Regex("\\p{Cntrl}")
 
 internal sealed interface ReviewDecision {
     data class Allow(val isExtraRound: Boolean) : ReviewDecision

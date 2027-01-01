@@ -57,6 +57,7 @@ internal data class Round(
     val of: RoundKind,
     val number: Int,
     val isForCommentsOnly: Boolean,
+    val comments: List<String> = emptyList(),
 ) : StateRecord
 
 @Serializable

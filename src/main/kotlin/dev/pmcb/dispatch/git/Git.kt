@@ -1,5 +1,6 @@
 package dev.pmcb.dispatch.git
 
+import dev.pmcb.dispatch.github.Answer
 import dev.pmcb.dispatch.process.Command
 import dev.pmcb.dispatch.process.Outcome
 import dev.pmcb.dispatch.process.ProcessRunner
@@ -16,6 +17,14 @@ internal class Git(private val runner: ProcessRunner, private val directory: Pat
     fun fetch() {
         read("fetch", "-q", "--prune", "origin")
     }
+
+    fun addedLines(base: String, head: String): Answer<String> =
+        ifGitFails({ Answer.Missing(it) }) {
+            val diff = read("diff", "--no-ext-diff", "--no-textconv", "--no-color", "-a", "-M", "-l0", "$base...$head")
+            val files = "\n$diff".replace("\u0000", "").split("\ndiff ")
+            val hunks = files.flatMap { file -> file.split('\n').dropWhile { !it.startsWith("@@") } }
+            Answer.Known(hunks.filter { it.startsWith('+') }.joinToString("\n") { it.drop(1) })
+        }
 }
 
 internal fun Outcome.orThrow(command: String): Outcome =
