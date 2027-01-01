@@ -10,7 +10,7 @@ import kotlin.io.path.createDirectories
 private const val USAGE = "usage: dispatch.sh <machine file> install|run|once|status|cleanup|hold|release <ticket>"
 private val folders = listOf("tickets", "state", "logs", "events", "rules")
 
-private class Refusal(message: String, cause: Throwable? = null) : Exception(message, cause)
+internal class Refusal(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 internal val commands = setOf("install", "run", "once", "status", "cleanup", "hold", "release")
 

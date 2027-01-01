@@ -1,11 +1,13 @@
 package dev.pmcb.dispatch.process
 
 import java.io.IOException
+import java.lang.ProcessBuilder.Redirect
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.deleteRecursively
+import kotlin.io.path.exists
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 
@@ -31,6 +33,7 @@ class SystemProcessRunner(environment: Map<String, String>) : ProcessRunner {
         val errors = files.resolve("errors")
         val builder = ProcessBuilder(command.words).directory(command.directory?.toFile())
         builder.redirectInput(input.toFile()).redirectOutput(output.toFile()).redirectError(errors.toFile())
+        if (command.inheritsOutput) builder.redirectOutput(Redirect.INHERIT).redirectError(Redirect.INHERIT)
         builder.environment().apply { clear() }.putAll(inherited + command.environment)
         val process =
             try {
@@ -39,8 +42,10 @@ class SystemProcessRunner(environment: Map<String, String>) : ProcessRunner {
                 return Outcome(127, errors = "${error.message}\n")
             }
         val exitCode = exitCodeOf(process, command)
-        return Outcome(exitCode, if (command.streamTo == null) output.readText() else "", errors.readText())
+        return Outcome(exitCode, if (command.streamTo == null) textOf(output) else "", textOf(errors))
     }
+
+    private fun textOf(file: Path): String = if (file.exists()) file.readText() else ""
 
     private fun exitCodeOf(process: Process, command: Command): Int? {
         val limit = command.timeout ?: return process.waitFor()

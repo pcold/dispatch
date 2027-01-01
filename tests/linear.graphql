@@ -1,4 +1,5 @@
-# The part of Linear's public schema that dispatch.sh uses, for tests/graphql.mjs. Take new types and fields unchanged from
+# The part of Linear's public schema that dispatch.sh and the Kotlin port use, for tests/graphql.mjs and the Kotlin tests.
+# Take new types and fields unchanged from
 # https://github.com/linear/linear/blob/master/packages/sdk/src/schema.graphql
 type Query {
   issue(id: String!): Issue!
@@ -6,11 +7,25 @@ type Query {
   teams(filter: TeamFilter): TeamConnection!
 }
 type Mutation {
+  commentCreate(input: CommentCreateInput!): CommentPayload!
   issueCreate(input: IssueCreateInput!): IssuePayload!
   issueUpdate(id: String!, input: IssueUpdateInput!): IssuePayload!
 }
 scalar DateTime
+type Comment {
+  body: String!
+  url: String!
+  user: User
+}
+type CommentConnection {
+  nodes: [Comment!]!
+  pageInfo: PageInfo!
+}
+type CommentPayload {
+  success: Boolean!
+}
 type Issue {
+  comments(after: String, first: Int): CommentConnection!
   createdAt: DateTime!
   description: String
   identifier: String!
@@ -47,6 +62,9 @@ type Team {
 type TeamConnection {
   nodes: [Team!]!
 }
+type User {
+  isMe: Boolean!
+}
 type WorkflowState {
   id: ID!
   name: String!
@@ -55,6 +73,10 @@ type WorkflowState {
 }
 type WorkflowStateConnection {
   nodes: [WorkflowState!]!
+}
+input CommentCreateInput {
+  body: String
+  issueId: String
 }
 input IssueCreateInput {
   description: String
