@@ -6,7 +6,7 @@ import dev.pmcb.dispatch.state.TicketState
 
 internal class ReviewHistory(state: TicketState) {
     val reviews: List<Review> = inOrder(state.reviews)
-    val count: Int get() = countOf(reviews)
+    val count: Long get() = countOf(reviews)
     val lastDefect: String get() = if (now > 0) ", and the last one found a DEFECT" else ""
     val lackOfProgress: String?
         get() =
@@ -34,9 +34,9 @@ internal class ReviewHistory(state: TicketState) {
         return sinceCap.all { it.head == last.head } && sinceCap.count { it.ci != null } <= 1
     }
 
-    private fun countOf(some: List<Review>): Int =
+    private fun countOf(some: List<Review>): Long =
         some.count { it.ci == null } +
-            numbersIn(some).entries.sumOf { (pull, number) -> number - (pastNumbers[pull] ?: 0) }
+            numbersIn(some).entries.sumOf { (pull, number) -> number.toLong() - (pastNumbers[pull] ?: 0) }
 }
 
 private fun inOrder(reviews: List<Review>): List<Review> {

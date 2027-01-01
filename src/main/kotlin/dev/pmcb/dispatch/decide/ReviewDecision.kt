@@ -36,11 +36,10 @@ internal fun newCiReview(pull: ObservedPullRequest, state: TicketState): Review?
     ciReview(pull, state).takeIf { pull.content.ciSummary?.isFinished == true }
 
 internal fun reviewsAfterInput(pull: ObservedPullRequest?, state: TicketState): List<StateRecord> =
-    if (state.parked?.rule == PARK_RULE) {
-        listOfNotNull(pull?.let { ciReview(it, state) }, ReviewReset(pull?.content?.head))
-    } else {
-        emptyList()
-    }
+    if (state.parked?.rule == PARK_RULE) restartReviews(pull, state) else emptyList()
+
+internal fun restartReviews(pull: ObservedPullRequest?, state: TicketState): List<StateRecord> =
+    listOfNotNull(pull?.let { ciReview(it, state) }, ReviewReset(pull?.content?.head))
 
 private fun ciReview(pull: ObservedPullRequest, state: TicketState): Review? {
     val summary = pull.content.takeIf { it.state == PullRequestState.OPEN }?.ciSummary ?: return null

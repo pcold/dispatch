@@ -49,7 +49,7 @@ private fun decide(vararg records: StateRecord, pull: ObservedPullRequest? = nul
     decideReviews(stateOf(*records), pull, cap)
 
 private fun countsOf(vararg records: StateRecord) =
-    ReviewHistory(stateOf(*records)).let { history -> history.reviews.map { it.defects } to history.count }
+    ReviewHistory(stateOf(*records)).let { history -> history.reviews.map { it.defects } to history.count.toInt() }
 
 private fun reviewed(
     number: Int,
@@ -173,6 +173,10 @@ class ReviewPolicySpec : FunSpec({
         decide(*fourLocal, pull = reviewed(1, 'e', 0)) shouldBe Park(ALL_USED)
     }
 
+    test("a review number that is too large does not make the count small") {
+        decide(local('a', 0), ci(Int.MAX_VALUE, 'b', 0)) shouldBe Park(ALL_USED)
+    }
+
     test("a pull request with BLOCK gets one extra round at the cap") {
         val atCap =
             mapOf(
@@ -274,10 +278,10 @@ class ReviewPolicySpec : FunSpec({
         val records = reviewsAfterInput(reviewed(5, 'e', 1), parked)
         records.shouldContainExactly(ReviewReset(head('e')))
         val state = records.fold(parked, TicketState::plus)
-        ReviewHistory(state).count shouldBe 0
+        ReviewHistory(state).count shouldBe 0L
         decideReviews(state, reviewed(6, 'a', 2, marks = "repeated-defect"), CAP) shouldBe goOn
         val next = state + requireNotNull(newCiReview(reviewed(6, 'a', 2), state))
-        ReviewHistory(next).count shouldBe 1
+        ReviewHistory(next).count shouldBe 1L
     }
 
     test("a review that the CI finished after the park does not count after a new input") {
@@ -287,7 +291,7 @@ class ReviewPolicySpec : FunSpec({
                 val records = reviewsAfterInput(reviewed(2, 'b', 1, verdict = verdict), parked)
                 val state = records.fold(parked, TicketState::plus)
                 state.pastReviews.map { it.ci?.number }.shouldContainExactly(1, 2)
-                ReviewHistory(state).count shouldBe 0
+                ReviewHistory(state).count shouldBe 0L
                 decideReviews(state, reviewed(3, 'c', 1), CAP) shouldBe goOn
             }
         }
@@ -297,6 +301,14 @@ class ReviewPolicySpec : FunSpec({
         listOf(stateOf(*fiveOfCi), stateOf(*fiveOfCi, Parked(null, "size-limit", "", inputs = null))).forEach {
             reviewsAfterInput(reviewed(6, 'f', 1), it).shouldBeEmpty()
         }
+    }
+
+    test("a new comment can start the count again for a ticket that is not parked") {
+        val used = stateOf(*fiveOfCi)
+        val state = restartReviews(reviewed(6, 'e', 2), used).fold(used, TicketState::plus)
+        state.pastReviews.map { it.ci?.number }.shouldContainExactly(1, 2, 3, 4, 5, 6)
+        decideReviews(state, reviewed(6, 'e', 2), CAP) shouldBe goOn
+        decideReviews(state, reviewed(7, 'f', 2), CAP) shouldBe goOn
     }
 
     test("a parked ticket without a pull request starts its reviews again") {
@@ -311,7 +323,7 @@ class ReviewPolicySpec : FunSpec({
         val parked = damaged + Parked(null, "review-cap", DAMAGED, inputs = null)
         val state = reviewsAfterInput(reviewed(5, 'b', 2), parked).fold(parked, TicketState::plus)
         decideReviews(state, reviewed(6, 'c', 2), CAP) shouldBe goOn
-        ReviewHistory(state).count shouldBe 0
+        ReviewHistory(state).count shouldBe 0L
         decideReviews(state + OwnComment("https://r/2", recordComment("x")), pull = null, CAP) shouldBe
             Park("$DAMAGED, https://r/2")
     }

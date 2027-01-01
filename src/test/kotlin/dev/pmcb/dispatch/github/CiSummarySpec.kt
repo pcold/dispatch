@@ -83,7 +83,7 @@ class CiSummarySpec : FunSpec({
         lines.forEach { (line, isFinished) -> withClue(line) { summary(line)?.isFinished shouldBe isFinished } }
     }
 
-    test("the DEFECT comments have the place that the review wrote or that of their thread") {
+    test("the DEFECT comments have the place of their thread or the one that the review wrote") {
         val pull =
             pullRequest(
                 "reviewThreads" to
@@ -95,13 +95,19 @@ class CiSummarySpec : FunSpec({
                         thread(comment("**DEFECT** By a person.", "r5")),
                         thread(first = null),
                     ),
-                "comments" to nodes(review("**DEFECT** Four.", "c1"), review("A **DEFECT** in a text.", "c2")),
+                "comments" to
+                    nodes(
+                        review("**DEFECT** Four.", "c1"),
+                        review("A **DEFECT** in a text.", "c2"),
+                        review("`d.sh:3` **DEFECT** Five.", "c3"),
+                    ),
             )
         pull.defectComments.shouldContainExactly(
             DefectComment("a.sh:5", link("r1"), "**DEFECT** One."),
-            DefectComment("b c.sh:9", link("r2"), "`b c.sh:9` **DEFECT** [naming] Two."),
+            DefectComment("a.sh:5", link("r2"), "`b c.sh:9` **DEFECT** [naming] Two."),
             DefectComment("a.sh", link("r3"), "**DEFECT** Three."),
             DefectComment(null, link("c1"), "**DEFECT** Four."),
+            DefectComment("d.sh:3", link("c3"), "`d.sh:3` **DEFECT** Five."),
         )
     }
 })

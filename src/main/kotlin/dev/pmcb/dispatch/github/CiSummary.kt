@@ -39,6 +39,6 @@ private val MatchResult?.number: Int? get() = this?.let { it.groupValues.last().
 
 private fun defectIn(comment: Comment, place: String?): DefectComment? {
     val (ownPlace, severity) = findingFormat.find(comment.body)?.destructured ?: return null
-    return DefectComment(ownPlace.ifEmpty { place }, comment.url, comment.body)
+    return DefectComment(place ?: ownPlace.ifEmpty { null }, comment.url, comment.body)
         .takeIf { comment.isByReview && severity == DEFECT }
 }
