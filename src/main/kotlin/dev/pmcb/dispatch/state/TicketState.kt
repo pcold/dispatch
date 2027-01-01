@@ -47,9 +47,18 @@ internal data class TicketState(
             is Parked -> copy(lastPark = record, unpark = null)
             is Unparked -> copy(unpark = record)
             is Hold -> copy(hold = record)
+            is CleanedUp -> cleanedUp()
             is ReadyMark -> copy(readyMark = record)
             is SentEvent -> copy(events = events.with(record) { it.id })
         }.copy(sinceDamage = sinceDamage + record)
+
+    fun cleanedUp(): TicketState =
+        TicketState(
+            hold = hold,
+            events = events.filter { it.isSent || "-ready-" !in it.id },
+            damaged = damaged,
+            sinceDamage = sinceDamage,
+        )
 
     private fun withReview(review: Review): TicketState {
         val last = review.ci?.let { lastOfCi(it.pullRequest, pastReviews)?.ci?.number }

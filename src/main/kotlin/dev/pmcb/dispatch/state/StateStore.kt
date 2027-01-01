@@ -43,13 +43,23 @@ internal class StateStore(
         }.map(::ReviewHistory)
 
     fun write(ticket: String, pulls: List<Int>, records: List<StateRecord>): Answer<TicketState> =
-        if (records.any { it is ReviewReset }) {
-            pullsWithReviewsOf(ticket).flatMap { recordReviews(ticket, it, records) }
-        } else {
-            change(ticket, pulls) { Answer.Known(records) }
+        when {
+            records.any { it is ReviewReset } ->
+                pullsWithReviewsOf(ticket).flatMap { recordReviews(ticket, it, records) }
+            records.any { it is CleanedUp } ->
+                cleanUpReviews(ticket).flatMap { change(ticket, pulls) { Answer.Known(records) } }
+            else -> change(ticket, pulls) { Answer.Known(records) }
         }
 
-    private fun pullsWithReviewsOf(ticket: String): Answer<List<Int>> =
+    private fun cleanUpReviews(ticket: String): Answer<TicketState> =
+        pullsWithReviewsOf(ticket).flatMap { pulls ->
+            change(ticket, pulls) { before ->
+                val hasReviews = (before.reviews + before.pastReviews).isNotEmpty()
+                Answer.Known(listOfNotNull(CleanedUp(head = null).takeIf { hasReviews }))
+            }
+        }
+
+    fun pullsWithReviewsOf(ticket: String): Answer<List<Int>> =
         reader.unmergedPullRequestsOf(ticket).map { pulls -> pulls.map { it.number } }
 
     private fun recordReviews(ticket: String, pulls: List<Int>, more: List<StateRecord> = emptyList()) =

@@ -42,6 +42,9 @@ internal data class Review(
     val isRepeated: Boolean,
     val text: String,
     val found: List<Defect> = emptyList(),
+    val at: Instant? = null,
+    val verdict: String? = null,
+    val model: String? = null,
 ) : StateRecord {
     val id: Any get() = ci?.run { pullRequest to number } ?: head
 }
@@ -97,6 +100,10 @@ internal data class Unparked(override val head: String?, val input: ParkInput) :
 @Serializable
 @SerialName("hold")
 internal data class Hold(override val head: String?, val isHeld: Boolean) : StateRecord
+
+@Serializable
+@SerialName("cleaned-up")
+internal data class CleanedUp(override val head: String?) : StateRecord
 
 @Serializable
 @SerialName("ready")

@@ -53,7 +53,7 @@ internal class Engine(
     fun pullsOf(ticket: String): Answer<List<Int>> =
         observe(listOf(ticket)).tickets.getValue(ticket).pull.flatMap { pullsOf(ticket, it) }
 
-    private fun pullsOf(ticket: String, current: ObservedPullRequest?): Answer<List<Int>> =
+    fun pullsOf(ticket: String, current: ObservedPullRequest?): Answer<List<Int>> =
         gitHub.numbersOf(ticket).map { (it + listOfNotNull(current?.number)).distinct() }
 }
 

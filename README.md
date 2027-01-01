@@ -938,8 +938,8 @@ without `LOCAL_REVIEW`.
 ## Kotlin port
 
 `dispatch.sh` is the engine. A Kotlin version with the same commands, messages and files replaces it step by step. Only
-`install`, `status`, `hold` and `release` work so far. Every command fetches and reads the config again, so this version
-keeps no copy of it.
+`install`, `status`, `hold`, `release` and `cleanup` work so far. Every command fetches and reads the config again, so
+this version keeps no copy of it.
 
 It reads some configs differently than `dispatch.sh`:
 
@@ -949,8 +949,8 @@ It reads some configs differently than `dispatch.sh`:
 - It refuses a `GH_REPO` that is not `owner/name`.
 - A value without quotes can have only ASCII letters, and only ASCII spaces make a line blank, in every locale.
 
-`status` shows what GitHub, the worktrees and the records say now. Do not use it, `hold` or `release` for the tickets of a
-running `dispatch.sh`, because they do not see its sessions and state files.
+`status` shows what GitHub, the worktrees and the records say now. Do not use it, `hold`, `release` or `cleanup` for the
+tickets of a running `dispatch.sh`, because they do not see its sessions and state files.
 
 - `status` lists the tickets of `queue.txt`, the session records, the worktrees and the open pull requests of the engine.
   A hold on Linear does not show for any other ticket, and no hold or park on Linear shows without `LINEAR_API_KEY`. A
@@ -960,9 +960,14 @@ running `dispatch.sh`, because they do not see its sessions and state files.
 - Its first lines are `tick: registered` or `tick: not registered`, and `last tick:` with a time in UTC or `never`. It
   looks for a schedule of `launchd` or `systemd` with the name of this machine file, and does not see one in a crontab.
 - `hold` and `release` are recorded on the newest pull request of the ticket, or on the Linear issue if there is none.
-  Without a pull request they need `LINEAR_API_KEY`. The pull requests of a ticket are all with a branch of the engine
-  for it, also if they are closed or the ticket has another title now.
-- `hold` and `release` wait while a tick or another of them runs, and say so.
+  Without a pull request they and `cleanup` need `LINEAR_API_KEY`. The pull requests of a ticket are all with a branch of
+  the engine for it, also if they are closed or the ticket has another title now.
+- `hold`, `release` and `cleanup` wait while a tick or another of them runs, and say so.
+- `cleanup` keeps the hold. It refuses a ticket while the end of its session is not decided, or while a part of it cannot
+  be read or has a damaged record. The records stay in their comments, but those before the cleanup do not count.
+- `cleanup` adds the newest local review of each commit to `local-reviews.jsonl`, with the same fields as `dispatch.sh`.
+  `findings` is the text of the findings, and `time`, `verdict` and `model` are missing if the record does not have them.
+  Without `LINEAR_API_KEY`, the records on the Linear issue end too, but their reviews stay only there.
 
 It can keep the reviews, rounds, resumes, attempts, parks, holds, ready marks and sent events of a ticket on its pull
 request instead of in state files. Its account posts comments that start with "🤖 dispatch: Record of the engine" and
@@ -972,15 +977,15 @@ repairs or deletes it. The commit status `dispatch/state` shows why a ticket is 
 makes the processes of one machine write in turn, so all of them must use the same one. A long text is cut, and a
 process without `LINEAR_API_KEY` does not see records on the issue.
 
-It can also read, create and update the worktrees of tickets, but no command creates one yet. This needs `git` 2.38 or
-later. It keeps no record of a worktree. A worktree of the repository in the folder of the ticket belongs to the engine
-if the ticket has a local branch, and any other folder there makes the ticket stuck. So does a deleted worktree with
-commits that no branch or tag has. A merge of the base branch stops before it overwrites a file that git ignores.
+It can also read, create, update and remove the worktrees of tickets, but no command creates one yet. This needs `git`
+2.38 or later. It keeps no record of a worktree. A worktree of the repository in the folder of the ticket belongs to the
+engine if the ticket has a local branch, and any other folder there makes the ticket stuck. So does a deleted worktree
+with commits that no branch or tag has. A merge of the base branch stops before it overwrites a file that git ignores.
 
 It can also observe all tickets at one time and derive the status of each. A part that a reader gives no answer for
 stays unknown. For this it keeps only a record of the last session of each ticket on the computer, in
-`$DISPATCH_HOME/sessions`. The record stays after the session ends, because a resume needs it. With `SLOT_DIR`, a link in
-`$SLOT_DIR/sessions` shows these records to the other engines.
+`$DISPATCH_HOME/sessions`. The record stays after the session ends, because a resume needs it, until `cleanup` removes
+it. With `SLOT_DIR`, a link in `$SLOT_DIR/sessions` shows these records to the other engines.
 
 It can also decide what the end of a session means, when a session must stop and when a stuck ticket is retried, but no
 command uses this yet. The record of a session holds its timers and how many resumes came before it. A ticket counts as
@@ -1040,7 +1045,8 @@ deletion. It applies `REVIEW_CAP` to the local reviews and those of the CI toget
 pull requests of the ticket, which the hook finds by their branch or a title that starts with `ABC-1:`. Merged pull
 requests and those of forks do not count. Before it counts, it records each new review of the CI on the newest of these
 pull requests. If the CI starts to count again because its summary was deleted, its reviews count in addition to those
-before. The hook refuses the push if GitHub or Linear gives no complete answer, or if a record is damaged.
+before. The hook refuses the push if GitHub or Linear gives no complete answer, or if a record is damaged and the reviews
+did not start again after it. `status` shows the count and the DEFECTs of the same history, but records nothing.
 
 Its Linear client reads and writes only records so far. Unlike `dispatch.sh`, it and the webhook ignore proxy variables
 such as `HTTPS_PROXY`. The Kotlin tests check each request to Linear against `tests/linear.graphql`.
