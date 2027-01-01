@@ -12,7 +12,6 @@ import dev.pmcb.dispatch.state.ReviewReset
 import dev.pmcb.dispatch.state.StateRecord
 import dev.pmcb.dispatch.state.TicketState
 
-private const val PARK_RULE = "review-cap"
 private val controlCharacter = Regex("\\p{Cntrl}")
 
 internal sealed interface ReviewDecision {
@@ -36,7 +35,7 @@ internal fun newCiReview(pull: ObservedPullRequest, state: TicketState): Review?
     ciReview(pull, state).takeIf { pull.content.ciSummary?.isFinished == true }
 
 internal fun reviewsAfterInput(pull: ObservedPullRequest?, state: TicketState): List<StateRecord> =
-    if (state.parked?.rule == PARK_RULE) restartReviews(pull, state) else emptyList()
+    if (state.parked?.rule == REVIEW_CAP) restartReviews(pull, state) else emptyList()
 
 internal fun restartReviews(pull: ObservedPullRequest?, state: TicketState): List<StateRecord> =
     listOfNotNull(pull?.let { ciReview(it, state) }, ReviewReset(pull?.content?.head))
