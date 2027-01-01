@@ -84,14 +84,5 @@ internal class Findings(pull: PullRequest, private val labels: List<String>, pri
             (defersNits && severity == NIT && deferral in answer)
 }
 
-internal fun defectsOf(pull: PullRequest): List<String> {
-    val inThreads = pull.threads.nodes.flatMap { thread -> thread.first.nodes.map { "${thread.place}: " to it } }
-    return (inThreads + pull.comments.nodes.map { "" to it })
-        .filter { (_, comment) -> comment.isByReview && severityOf(comment) == DEFECT }
-        .map { (place, comment) -> place + comment.body }
-}
-
-private fun severityOf(comment: Comment): String? = findingFormat.find(comment.body)?.groupValues?.get(2)
-
 private fun verdictOf(line: String, url: String): Verdict? =
     verdictFormat.matchEntire(line)?.destructured?.let { (text, commit) -> Verdict(text, commit, url) }

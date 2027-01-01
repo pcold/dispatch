@@ -1,21 +1,17 @@
 package dev.pmcb.dispatch.process
 
 import java.io.IOException
+import java.lang.ProcessBuilder.Redirect
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.deleteRecursively
+import kotlin.io.path.exists
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 
 private val secrets = setOf("LINEAR_API_KEY", "DISPATCH_WEBHOOK_URL", "DISPATCH_WEBHOOK_SECRET")
-
-internal val billingVariables =
-    setOf(
-        "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK",
-        "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
-    )
 
 class SystemProcessRunner(environment: Map<String, String>) : ProcessRunner {
     private val inherited = environment - secrets + ("GIT_TERMINAL_PROMPT" to "0")
@@ -37,7 +33,8 @@ class SystemProcessRunner(environment: Map<String, String>) : ProcessRunner {
         val errors = files.resolve("errors")
         val builder = ProcessBuilder(command.words).directory(command.directory?.toFile())
         builder.redirectInput(input.toFile()).redirectOutput(output.toFile()).redirectError(errors.toFile())
-        builder.environment().apply { clear() }.putAll(inherited - command.removed + command.environment)
+        if (command.inheritsOutput) builder.redirectOutput(Redirect.INHERIT).redirectError(Redirect.INHERIT)
+        builder.environment().apply { clear() }.putAll(inherited + command.environment)
         val process =
             try {
                 builder.start()
@@ -45,8 +42,10 @@ class SystemProcessRunner(environment: Map<String, String>) : ProcessRunner {
                 return Outcome(127, errors = "${error.message}\n")
             }
         val exitCode = exitCodeOf(process, command)
-        return Outcome(exitCode, if (command.streamTo == null) output.readText() else "", errors.readText())
+        return Outcome(exitCode, if (command.streamTo == null) textOf(output) else "", textOf(errors))
     }
+
+    private fun textOf(file: Path): String = if (file.exists()) file.readText() else ""
 
     private fun exitCodeOf(process: Process, command: Command): Int? {
         val limit = command.timeout ?: return process.waitFor()

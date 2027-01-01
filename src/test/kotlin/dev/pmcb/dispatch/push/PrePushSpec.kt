@@ -1,13 +1,9 @@
 package dev.pmcb.dispatch.push
 
 import dev.pmcb.dispatch.Run
-import dev.pmcb.dispatch.git.BRANCH
-import dev.pmcb.dispatch.github.nodes
-import dev.pmcb.dispatch.github.review
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
-import io.kotest.matchers.collections.shouldNotBeEmpty
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldEndWith
@@ -19,9 +15,6 @@ private const val USED = "End with DISPATCH_RESULT: parked review-cap\n"
 
 private fun refusedBranch(name: String) =
     Run(1, "dispatch: refused to push to $name. Push to the ticket's own branch.\n")
-
-private fun summary(number: Int) =
-    nodes(review("<!-- claude-review -->\n<!-- claude-review-history: $number x -->", "issuecomment-1"))
 
 class PrePushSpec : FunSpec({
     test("a push to the base branch is refused in every form") {
@@ -47,8 +40,9 @@ class PrePushSpec : FunSpec({
 
     test("a push without refs only runs the hook of the project") {
         pushSandbox {
-            projectHook("cat >&2; echo \"hooked $1\" >&2")
-            pushRefs(url = "${git.root}/missing") shouldBe Run(0, "hooked origin\n")
+            projectHook("cat; echo \"hooked $1\"")
+            pushRefs(url = "${git.root}/missing") shouldBe Run(0, "")
+            hooked() shouldBe "hooked origin\n"
         }
     }
 
@@ -60,12 +54,10 @@ class PrePushSpec : FunSpec({
         }
     }
 
-    test("a deletion and a tag do not count and get no review") {
+    test("a deletion and a tag do not count") {
         pushSandbox {
-            val head = reviewWith()
-            pushRefs(line(GONE, local = "(delete)"), line(head, "refs/tags/x")) shouldBe Run(0, "")
+            pushRefs(line(GONE, local = "(delete)"), line(commit("x"), "refs/tags/x")) shouldBe Run(0, "")
             counted().shouldBeEmpty()
-            reviewed.shouldBeEmpty()
         }
     }
 
@@ -130,23 +122,14 @@ class PrePushSpec : FunSpec({
     test("a new head after CI_CAP is refused") {
         pushSandbox {
             environment["DISPATCH_CI_CAP"] = "1"
-            projectHook("echo hooked >&2")
+            projectHook("echo hooked")
             val one = commit("one")
-            push(one) shouldBe Run(0, "hooked\n")
+            push(one) shouldBe Run(0, "")
             push(commit("two")) shouldBe
                 Run(1, "dispatch: refused to push to origin: the ticket has used its 1 pushes (CI_CAP). $USED")
             refused.readText() shouldBe "of CI_CAP=1\n"
-            push(one) shouldBe Run(0, "hooked\n")
-        }
-    }
-
-    test("two pushes at once cannot both use the last push") {
-        pushSandbox {
-            environment["DISPATCH_CI_CAP"] = "1"
-            projectHook("echo other >> '$pushes'")
-            push(commit("one")).errors shouldContain "the ticket has used its 1 pushes (CI_CAP)"
-            counted().shouldContainExactly("other")
-            refused.readText() shouldBe "of CI_CAP=1\n"
+            push(one) shouldBe Run(0, "")
+            hooked() shouldBe "hooked\nhooked\n"
         }
     }
 
@@ -167,19 +150,18 @@ class PrePushSpec : FunSpec({
     test("a cap that is no number refuses the push") {
         pushSandbox {
             val head = commit("x")
-            environment["DISPATCH_CI_CAP"] = "many"
-            push(head) shouldBe Run(1, "dispatch: config: CI_CAP must be a positive integer\n")
-            environment["DISPATCH_CI_CAP"] = "1"
-            environment["DISPATCH_REVIEW_CAP"] = "0"
-            push(head) shouldBe Run(1, "dispatch: config: REVIEW_CAP must be a positive integer\n")
+            listOf("many", "0", "-1").forEach {
+                environment["DISPATCH_CI_CAP"] = it
+                push(head) shouldBe Run(1, "dispatch: config: CI_CAP must be a positive integer\n")
+            }
             counted().shouldBeEmpty()
         }
     }
 
-    listOf("BASE_BRANCH", "GH_REPO", "PUSH_GUARD", "REVIEWS", "ENGINE").forEach { name ->
+    listOf("BASE_BRANCH", "PUSH_GUARD").forEach { name ->
         test("a missing variable refuses the push: $name") {
             pushSandbox {
-                val head = reviewWith()
+                val head = commit("x")
                 environment["DISPATCH_$name"] = ""
                 push(head) shouldBe Run(1, "dispatch: refused to push, because DISPATCH_$name is not set\n")
                 environment -= "DISPATCH_$name"
@@ -190,11 +172,11 @@ class PrePushSpec : FunSpec({
 
     test("the hook of the project gets the push and can refuse it") {
         pushSandbox {
-            val head = reviewWith()
+            val head = commit("x")
             projectHook("echo \"$*\"; cat; pwd; exit 3")
-            push(head) shouldBe Run(3, "origin ${git.origin.folder}\n${line(head)}\n${git.folder}\n")
+            push(head) shouldBe Run(3, "")
+            hooked() shouldBe "origin ${git.origin.folder}\n${line(head)}\n${git.folder}\n"
             counted().shouldBeEmpty()
-            reviewed.shouldBeEmpty()
         }
     }
 
@@ -207,60 +189,6 @@ class PrePushSpec : FunSpec({
         }
     }
 
-    test("a push is refused while the reviews are unknown") {
-        val why = "dispatch: refused to push $BRANCH: could not read the reviews of its pull request. Push again.\n"
-        pushSandbox {
-            val head = commit("x")
-            gitHubIsDown = true
-            push(head) shouldBe Run(1, "HTTP 502\n$why")
-            gitHubIsDown = false
-            listed = "<html>"
-            push(head).errors shouldEndWith why
-            openPullRequest()
-            page = "{}"
-            push(head).errors shouldEndWith why
-            counted().shouldBeEmpty()
-        }
-    }
-
-    test("only the open pull request of the branch counts") {
-        pushSandbox {
-            listOf("MERGED" to false, "CLOSED" to false, "OPEN" to true).forEach { (state, fork) ->
-                openPullRequest(state, fork = fork, "comments" to summary(9))
-                push(commit("$state $fork")) shouldBe Run(0, "")
-            }
-            openPullRequest(fields = arrayOf("comments" to summary(9)))
-            push(commit("open")).exitCode shouldBe 1
-        }
-    }
-
-    test("REVIEW_CAP counts the reviews of the CI and the local ones") {
-        pushSandbox {
-            openPullRequest(fields = arrayOf("comments" to summary(3)))
-            push(commit("one")) shouldBe Run(0, "")
-            record("a")
-            record("a")
-            record("b", defect(), """"old":true""")
-            push(commit("two")) shouldBe Run(0, "")
-            record("c")
-            val why = "all 5 reviews are used (REVIEW_CAP)"
-            push(commit("three")) shouldBe Run(1, "dispatch: refused to push, because $why. $USED")
-            refused.readText() shouldBe "$why\n"
-            counted().size shouldBe 2
-        }
-    }
-
-    test("a damaged record of the local reviews refuses the push") {
-        pushSandbox {
-            val head = commit("x")
-            listOf("{", "null", "[]", "{}").forEach {
-                records.writeText("$it\n")
-                push(head) shouldBe
-                    Run(1, "dispatch: refused to push, because the record of the reviews is damaged: $records. $USED")
-            }
-        }
-    }
-
     test("a file of the guard that cannot be written refuses the push") {
         pushSandbox {
             val head = commit("x")
@@ -268,7 +196,6 @@ class PrePushSpec : FunSpec({
             val run = push(head)
             run.exitCode shouldBe 1
             run.errors shouldContain "dispatch: refused to push, because of a file error: "
-            commands.shouldNotBeEmpty()
         }
     }
 })

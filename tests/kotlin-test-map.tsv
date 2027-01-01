@@ -14,12 +14,19 @@ test_install_creates_only_the_folders_and_the_queue	dev.pmcb.dispatch.InstallSpe
 test_linear_gets_every_request_with_its_variables	dev.pmcb.dispatch.LinearSpec#each request goes to Linear with its variables and every call in the sources is covered
 test_missing_worktree_is_created_again	dev.pmcb.dispatch.git.PrepareWorktreeSpec#a missing worktree is created again on its branch after the title changed
 test_other_threads_and_comments_are_not_findings	dev.pmcb.dispatch.github.FindingsSpec#a text in another form is no finding,dev.pmcb.dispatch.github.FindingsSpec#only the AI review reports findings,dev.pmcb.dispatch.github.FindingsSpec#threads that are no findings are open until they are resolved
+test_project_hook_that_refuses_uses_no_push	dev.pmcb.dispatch.push.PrePushSpec#the hook of the project gets the push and can refuse it
 test_project_without_a_config_is_refused	dev.pmcb.dispatch.ConfigSpec#the default branch must have a config,dev.pmcb.dispatch.ConfigSpec#a command refuses a config that was deleted on origin
 test_pull_request_of_a_fork_does_not_count	dev.pmcb.dispatch.github.GitHubReaderSpec#a fork with a branch of the same name does not count,dev.pmcb.dispatch.github.GitHubReaderSpec#an open pull request of a branch counts before a merged one and that before a closed one
+test_push_guard_is_repaired_at_the_next_launch	dev.pmcb.dispatch.push.PushGuardSpec#each launch repairs the hooks and keeps the counts
+test_push_guard_keeps_the_hooks_of_the_project	dev.pmcb.dispatch.push.PushGuardSpec#git runs the guard and the hooks of the project in a session,dev.pmcb.dispatch.push.PrePushSpec#the hook of the project gets the push and can refuse it,dev.pmcb.dispatch.push.PushGuardSpec#a slow hook is installed only for a project that has it
+test_push_is_refused_if_the_default_branch_is_unknown	dev.pmcb.dispatch.push.PrePushSpec#a push is refused while the default branch is unknown
+test_push_to_base_and_default_branch_is_refused	dev.pmcb.dispatch.push.PrePushSpec#the default branch of the remote is refused too
+test_push_to_the_default_branch_is_refused	dev.pmcb.dispatch.push.PrePushSpec#a push to the base branch is refused in every form,dev.pmcb.dispatch.push.PrePushSpec#another ref that is named like the base branch is pushed,dev.pmcb.dispatch.push.PushGuardSpec#git runs the guard and the hooks of the project in a session
 test_pushed_branch_is_continued	dev.pmcb.dispatch.git.PrepareWorktreeSpec#a branch that is only on origin is continued
 test_ready_check_ignores_the_status_of_the_engine	dev.pmcb.dispatch.github.PullRequestSpec#the status of the engine is no check but a status
 test_reused_branch_stops_tracking_main	dev.pmcb.dispatch.git.PrepareWorktreeSpec#a branch that tracks the base branch tracks its own one after each preparation
 test_ticket_branch_pushes_to_its_own_remote_branch	dev.pmcb.dispatch.git.PrepareWorktreeSpec#a plain push goes to the own branch even if the host tracks the base branch
+test_two_pushes_at_once_cannot_both_use_the_last_push	dev.pmcb.dispatch.push.PushGuardSpec#two pushes at once cannot both use the last push
 test_unknown_command_prints_usage	dev.pmcb.dispatch.CliSpec#an unknown command prints the usage and exits 1,dev.pmcb.dispatch.CliSpec#an unknown command creates nothing
 test_update_of_the_clone_does_not_get_the_webhook	dev.pmcb.dispatch.LauncherSpec#a git hook of the clone does not get the secrets
 test_values_can_be_quoted	dev.pmcb.dispatch.ConfigSpec#quotes keep every character and a value that a variable adds is not read again,dev.pmcb.dispatch.ConfigSpec#the last line of a key counts even without a line break at the end of the file,dev.pmcb.dispatch.ConfigSpec#the config ignores comments and empty lines,dev.pmcb.dispatch.ConfigRulesSpec#each key sets its value

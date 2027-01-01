@@ -14,11 +14,15 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
+import java.util.concurrent.CompletableFuture
+import kotlin.io.path.createDirectory
 import kotlin.io.path.createParentDirectories
 import kotlin.io.path.deleteExisting
+import kotlin.io.path.exists
 import kotlin.io.path.isExecutable
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
+import kotlin.io.path.readLines
 import kotlin.io.path.readText
 import kotlin.io.path.setPosixFilePermissions
 import kotlin.io.path.writeText
@@ -35,7 +39,7 @@ private val GitSandbox.hooks: List<String> get() = guard.resolve("hooks").listDi
 
 private fun GitSandbox.install() = PushGuard(repository.runner, root.resolve("d"), "ABC-1").install(folder)
 
-private fun GitSandbox.session(vararg arguments: String): Outcome {
+private fun GitSandbox.session(vararg arguments: String, changes: Map<String, String> = emptyMap()): Outcome {
     val common = "${repository.folder}/.git"
     val launcher = Path.of(checkNotNull(System.getProperty("launcher")))
     val environment =
@@ -48,11 +52,9 @@ private fun GitSandbox.session(vararg arguments: String): Outcome {
             "DISPATCH_GIT_CONFIG_COUNT" to "0",
             "DISPATCH_ENGINE" to "${launcher.parent.parent}",
             "DISPATCH_BASE_BRANCH" to "main",
-            "DISPATCH_GH_REPO" to "example-owner/example-repo",
             "DISPATCH_PUSH_GUARD" to "$guard",
-            "DISPATCH_REVIEWS" to "$root/ABC-1.reviews",
         )
-    return repository.runner.run(Command(listOf("git", "-C", "$folder") + arguments, environment))
+    return repository.runner.run(Command(listOf("git", "-C", "$folder") + arguments, environment + changes))
 }
 
 class PushGuardSpec : FunSpec({
@@ -61,7 +63,7 @@ class PushGuardSpec : FunSpec({
             prepare()
             install()
             script(repository.folder.resolve(".git/hooks/commit-msg"), "echo hooked >> \"$1\"")
-            script(repository.folder.resolve(".git/hooks/pre-push"), "echo \"project $1\"")
+            script(repository.folder.resolve(".git/hooks/pre-push"), "echo \"project $1\" >&2")
 
             session("commit", "-q", "--allow-empty", "-m", "work") shouldBe Outcome(0)
 
@@ -73,12 +75,51 @@ class PushGuardSpec : FunSpec({
             }
             session("push", "-q", "--dry-run", "origin", "HEAD:refs/heads/$BRANCH") shouldBe
                 Outcome(0, errors = "project origin\n")
+            guard.resolve("pushes").exists() shouldBe false
+            session("push", "-q") shouldBe Outcome(0, errors = "project origin\n")
+            guard.resolve("pushes").readText() shouldBe inWorktree("rev-parse", "HEAD") + "\n"
+
+            repository.git("config", "core.hooksPath", ".hooks")
+            script(folder.resolve(".hooks/commit-msg"), "echo relative >> \"$1\"")
+            session("commit", "-q", "--allow-empty", "-m", "work") shouldBe Outcome(0)
+            inWorktree("log", "-1", "--format=%s") shouldBe "work relative"
         }
     }
 
-    test("the distribution has the script of the local review") {
-        val launcher = Path.of(checkNotNull(System.getProperty("launcher")))
-        launcher.parent.parent.resolve("local-review.mjs").readText() shouldBe Path.of("local-review.mjs").readText()
+    test("a hook that lacks its settings refuses the push") {
+        gitSandbox {
+            prepare()
+            install()
+            listOf("DISPATCH_GIT_CONFIG_COUNT" to "x", "DISPATCH_ENGINE" to "").forEach {
+                session("push", "-q", "origin", "HEAD:refs/heads/$BRANCH", changes = mapOf(it)).succeeded shouldBe false
+            }
+            origin.git("for-each-ref", "refs/heads/$BRANCH") shouldBe ""
+        }
+    }
+
+    test("two pushes at once cannot both use the last push") {
+        gitSandbox {
+            prepare()
+            install()
+            val there = root.resolve("there").createDirectory()
+            val bothAreThere = "[ \"$(ls '$there' | wc -l)\" -ge 2 ]"
+            val wait = "n=0; until $bothAreThere; do n=$((n + 1)); [ \$n -lt 300 ] || exit 1; sleep 0.1; done"
+            script(repository.folder.resolve(".git/hooks/pre-push"), ": > '$there'/$$; $wait")
+            val cap = mapOf("DISPATCH_CI_CAP" to "1")
+            val heads = listOf("one", "two").map { it to commit("file", it) }
+
+            val pushes =
+                heads.map { (name, head) ->
+                    CompletableFuture.supplyAsync {
+                        session("push", "-q", "origin", "$head:refs/heads/$name", changes = cap)
+                    }
+                }.map { it.join() }
+
+            pushes.count { it.succeeded } shouldBe 1
+            pushes.first { !it.succeeded }.errors shouldContain "the ticket has used its 1 pushes (CI_CAP)"
+            guard.resolve("pushes").readLines().size shouldBe 1
+            guard.resolve("refused").readText() shouldBe "of CI_CAP=1\n"
+        }
     }
 
     test("each launch repairs the hooks and keeps the counts") {

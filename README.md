@@ -952,6 +952,12 @@ later. It keeps no record of a worktree. A worktree of the repository in the fol
 if the ticket has a local branch, and any other folder there makes the ticket stuck. So does a deleted worktree with
 commits that no branch or tag has. A merge of the base branch stops before it overwrites a file that git ignores.
 
+It can also install the [push guard](#files-in-dispatch_home), with its own hook files, and run as its `pre-push` hook.
+No command uses this yet, and `dispatch.sh` does not accept these hooks. Do not use them for a session yet, because they
+run no [local review](#local-review) and do not apply `REVIEW_CAP`. They keep the count of the pushes in `pushes` and
+`refused`, the files of `git-hook.sh`. Unlike that one, this hook refuses a push if a variable that it needs is missing,
+and a `CI_CAP` that is not set has its default.
+
 Its Linear client is not in use yet. Unlike `dispatch.sh`, it ignores proxy variables such as `HTTPS_PROXY`. The Kotlin
 tests check each of its requests against `tests/linear.graphql`.
 
