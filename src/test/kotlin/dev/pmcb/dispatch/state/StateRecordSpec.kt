@@ -25,7 +25,9 @@ internal fun ciReview(pullRequest: Int, number: Int, head: String, defects: Int)
 
 internal val everyKind: List<StateRecord> =
     listOf(
+        CleanedUp(head = null),
         localReview(HEAD, defects = 0),
+        localReview(HEAD, defects = 1).copy(at = noon, verdict = "BLOCK", model = "opus"),
         Review(HEAD, CiNumber(7, 2), defects = 3, isRepeated = true, text = "- a.sh:5: \"x\"\n```\n{}\n$RECORD_HEADER"),
         localReview(HEAD, defects = 2)
             .copy(found = listOf(Defect("a.sh:5", "discussion_r1", isRepeated = true), Defect(null))),
@@ -51,6 +53,11 @@ private const val HELD = """{"kind":"hold","head":null,"isHeld":true}"""
 private const val RELEASED = """{"kind":"hold","head":null,"isHeld":false}"""
 
 class StateRecordSpec : FunSpec({
+    test("a review that was written without a time, a verdict and a model is read") {
+        recordOf("""{"kind":"review","head":"$HEAD","ci":null,"defects":2,"isRepeated":false,"text":""}""") shouldBe
+            localReview(HEAD, defects = 2)
+    }
+
     test("every kind of record is the same after it is written and read") {
         everyKind.map { it.javaClass }.toSet() shouldBe StateRecord::class.java.permittedSubclasses.toSet()
         everyKind.forEach { record ->

@@ -5,6 +5,9 @@ test_blocker_is_merged_by_title	dev.pmcb.dispatch.github.GitHubReaderSpec#a merg
 test_blocker_with_an_old_merge_is_found	dev.pmcb.dispatch.github.GitHubReaderSpec#an old merge is found by a search for the title and the branch,dev.pmcb.dispatch.github.GitHubReaderSpec#a failed request is no answer to whether a ticket is merged
 test_branch_deleted_on_origin_is_not_continued	dev.pmcb.dispatch.git.PrepareWorktreeSpec#a branch that was deleted on origin is not continued
 test_ceiling_of_local_reviews_parks	dev.pmcb.dispatch.decide.ReviewPolicySpec#local reviews and those of the CI have one ceiling
+test_cleanup_ends_the_parked_status	dev.pmcb.dispatch.command.CleanupSpec#cleanup removes the worktree and the branch and everything recorded about the ticket,dev.pmcb.dispatch.command.CleanupSpec#cleanup keeps a local branch with unpushed commits and the next worktree continues from it
+test_cleanup_keeps_unpushed_commits_for_requeue	dev.pmcb.dispatch.command.CleanupSpec#cleanup keeps a local branch with unpushed commits and the next worktree continues from it
+test_cleanup_withdraws_a_ready_event	dev.pmcb.dispatch.command.CleanupSpec#cleanup keeps the hold and the history that counts for other tickets
 test_committed_configs_are_accepted	dev.pmcb.dispatch.ConfigSpec#the engine accepts the configs of this repository
 test_config_comes_from_the_default_branch	dev.pmcb.dispatch.ConfigSpec#the config comes from the default branch of a real origin,dev.pmcb.dispatch.ConfigSpec#install goes on with the last fetched config after a failed fetch,dev.pmcb.dispatch.ConfigSpec#status reads the config that origin has now
 test_config_is_never_run	dev.pmcb.dispatch.ConfigSpec#a file refuses a line of bash and starts only git,dev.pmcb.dispatch.ConfigSpec#a file refuses a value that bash would run or expand
@@ -78,3 +81,4 @@ test_unreadable_blocker_blocks	dev.pmcb.dispatch.observed.TicketTextSpec#an empt
 test_unreadable_record_of_the_reviews_parks_instead_of_a_round	dev.pmcb.dispatch.decide.ReviewPolicySpec#a damaged history parks until the reviews start again
 test_update_of_the_clone_does_not_get_the_webhook	dev.pmcb.dispatch.LauncherSpec#a git hook of the clone does not get the secrets
 test_values_can_be_quoted	dev.pmcb.dispatch.ConfigSpec#quotes keep every character and a value that a variable adds is not read again,dev.pmcb.dispatch.ConfigSpec#the last line of a key counts even without a line break at the end of the file,dev.pmcb.dispatch.ConfigSpec#the config ignores comments and empty lines,dev.pmcb.dispatch.ConfigRulesSpec#each key sets its value
+test_worktree_lifecycle	dev.pmcb.dispatch.command.CleanupSpec#cleanup refuses a running ticket and changes nothing,dev.pmcb.dispatch.command.CleanupSpec#cleanup leaves a worktree with uncommitted files and all records in place,dev.pmcb.dispatch.command.CleanupSpec#cleanup removes the worktree and the branch and everything recorded about the ticket
