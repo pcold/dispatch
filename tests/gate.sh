@@ -4,7 +4,7 @@
 #        <bash> tests/gate.sh bash-changed [base]   # prints true or false; the CI asks this for its bash jobs
 set -u
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
-BASH_FILES=('*.sh' 'tests/stubs/*' 'tests/*.graphql' 'example/*') # git pathspecs, in which * also matches a slash
+BASH_FILES=('*.sh' transitions.txt 'tests/stubs/*' 'tests/*.graphql' 'example/*') # git pathspecs, in which * also matches a slash
 
 bash_changed() { # [base]; also succeeds if git cannot tell, so that no error skips the bash suite
   local base untracked

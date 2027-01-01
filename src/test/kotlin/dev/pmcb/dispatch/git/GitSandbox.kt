@@ -23,7 +23,7 @@ internal class GitSandbox : AutoCloseable {
     val origin = TestRepository(root.resolve("origin"))
     val repository = TestRepository(root.resolve("repo"))
     var beforeCommand: (List<String>) -> Unit = {}
-    private val runner =
+    val runner =
         object : ProcessRunner {
             override fun run(command: Command): Outcome {
                 beforeCommand(command.words)
@@ -47,7 +47,9 @@ internal class GitSandbox : AutoCloseable {
         texts[setting] = text
     }
 
-    private fun reader() = WorktreeReader(runner, Settings(texts))
+    val settings: Settings get() = Settings(texts.toMap())
+
+    private fun reader() = WorktreeReader(runner, settings)
 
     fun readAll(vararg tickets: Ticket): Observation = reader().read(tickets.toList())
 
@@ -55,10 +57,10 @@ internal class GitSandbox : AutoCloseable {
         (readAll(ticket) as Observation.Seen).checkouts.getValue(ticket.id)
 
     fun prepare(ticket: Ticket = this.ticket): PrepareResult =
-        WorktreeOperations(runner, Settings(texts)).prepare(ticket)
+        WorktreeOperations(runner, settings).prepare(ticket)
 
     fun merge(ticket: Ticket = this.ticket): MergeResult =
-        WorktreeOperations(runner, Settings(texts)).mergeBase(ticket)
+        WorktreeOperations(runner, settings).mergeBase(ticket)
 
     fun inWorktree(vararg arguments: String): String = repository.gitIn(folder, *arguments)
 
