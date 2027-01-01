@@ -954,6 +954,11 @@ Linear issue, and can have none without `LINEAR_API_KEY` or an issue. A record t
 example after an edit. The commit status `dispatch/state` shows why a ticket is parked. A lock file in `DISPATCH_HOME`
 makes the processes of one machine write in turn, so all records of a ticket must come from the same `DISPATCH_HOME`.
 
+It can also read, create and update the worktrees of tickets, but no command uses this yet. This needs `git` 2.38 or
+later. It keeps no record of a worktree. A worktree of the repository in the folder of the ticket belongs to the engine
+if the ticket has a local branch, and any other folder there makes the ticket stuck. So does a deleted worktree with
+commits that no branch or tag has. A merge of the base branch stops before it overwrites a file that git ignores.
+
 Its Linear client is not in use yet. Unlike `dispatch.sh`, it ignores proxy variables such as `HTTPS_PROXY`. The Kotlin
 tests check each of its requests against `tests/linear.graphql`.
 

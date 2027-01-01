@@ -29,9 +29,12 @@ class TestRepository(val folder: Path) {
         git("symbolic-ref", "HEAD", "refs/heads/main")
     }
 
-    fun git(vararg arguments: String) {
-        val outcome = runner.run(Command(listOf("git", "-C", "$folder") + arguments))
+    fun git(vararg arguments: String): String = gitIn(folder, *arguments)
+
+    fun gitIn(directory: Path, vararg arguments: String): String {
+        val outcome = runner.run(Command(listOf("git", "-C", "$directory") + arguments))
         check(outcome.succeeded) { outcome.errors }
+        return outcome.output.trim()
     }
 
     fun write(file: String, text: String?) {
