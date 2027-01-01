@@ -3,6 +3,7 @@ package dev.pmcb.dispatch.events
 import dev.pmcb.dispatch.Secret
 import dev.pmcb.dispatch.github.Answer
 import dev.pmcb.dispatch.github.flatMap
+import dev.pmcb.dispatch.http.CutAnswerException
 import dev.pmcb.dispatch.http.HttpTransport
 import dev.pmcb.dispatch.http.JsonPost
 import dev.pmcb.dispatch.http.NotSentException
@@ -71,7 +72,8 @@ internal class WebhookEvents(
     fun withdrawReady(ticket: String, pulls: List<Int>): Boolean =
         change(ticket, pulls, "could not withdraw its ready event") { state ->
             val outdated = state.events.filter { it.isWaiting && it.body?.event == EventType.READY }
-            Answer.Known(outdated.map { it.copy(body = null, retryAt = null) })
+            val withdrawn = outdated.map { it.copy(body = null, retryAt = null) }
+            if (state.damaged.isEmpty()) Answer.Known(withdrawn) else Answer.Missing(DAMAGED)
         }
 
     fun send(tickets: Map<String, List<Int>>) {
@@ -163,6 +165,8 @@ internal class WebhookEvents(
             transport.post(post).status
         } catch (_: NotSentException) {
             NO_CONNECTION
+        } catch (cut: CutAnswerException) {
+            cut.status
         } catch (_: IOException) {
             null
         }

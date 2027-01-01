@@ -1008,9 +1008,14 @@ not answer, no issue counts as ready, so all ticket files are in the order of th
 
 It can also record, withdraw and send [webhook](#webhook) events, but no command uses this yet. An event waits as a
 record on the pull request of its ticket, or on the Linear issue if there is none, so its `note` can be read there.
-Before the event leaves, a record marks it as sent. Unlike in `dispatch.sh`, each retry of a refused event waits as
-long again as the event has waited so far, because each one adds two records. While a record of a ticket is damaged,
-its events wait, because the mark of a sent one can be missing.
+Before the event leaves, a record marks it as sent. This differs from `dispatch.sh`:
+
+- Each retry of a refused event waits as long again as the event has waited so far, because each one adds two records.
+- A failure of GitHub or Linear can lose an event, because it then stays marked as sent. This happens if the webhook
+  refused the event or there was no connection, and the record for the retry cannot be written. It also happens if
+  writing the mark reports an error although the mark is there, and it cannot be taken back. `dispatch.log` has both.
+- While a record of a ticket is damaged, its events are not recorded, sent or withdrawn, because the mark of a sent
+  one can be missing.
 
 It can also install the [push guard](#files-in-dispatch_home), with its own hook files, and run as its `pre-push` hook.
 No command uses this yet, and `dispatch.sh` does not accept these hooks. Do not use them for a session yet, because they

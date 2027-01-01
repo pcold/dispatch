@@ -5,6 +5,7 @@ import dev.pmcb.dispatch.Secret
 import dev.pmcb.dispatch.TestClock
 import dev.pmcb.dispatch.github.HEAD
 import dev.pmcb.dispatch.github.known
+import dev.pmcb.dispatch.http.CutAnswerException
 import dev.pmcb.dispatch.http.HttpAnswer
 import dev.pmcb.dispatch.http.HttpTransport
 import dev.pmcb.dispatch.http.JsonPost
@@ -189,6 +190,24 @@ class WebhookEventsSpec : FunSpec({
         }
     }
 
+    test("no event is withdrawn while a record is damaged") {
+        EventTest().run {
+            queue("7-b", EventType.READY)
+            sendAgain().size shouldBe 1
+            val intact = records.onPulls.getValue(7).single()
+            records.onPulls.getValue(7)[0] = intact.replace("\"isSent\":true", "\"isSent\":tru")
+            log.clear()
+
+            events.withdrawReady("ABC-1", listOf(7)) shouldBe false
+            log.single() shouldBe "ABC-1: could not withdraw its ready event: a record is damaged"
+
+            records.onPulls.getValue(7)[0] = intact
+            events.withdrawReady("ABC-1", listOf(7)) shouldBe true
+            queue("7-b", EventType.READY) shouldBe true
+            sendAgain().shouldBeEmpty()
+        }
+    }
+
     test("a ticket without an answer does not hold up the next") {
         EventTest().run {
             queue()
@@ -279,6 +298,17 @@ class WebhookEventsSpec : FunSpec({
 
             sendAgain() shouldBe listOf("ABC-1-stuck-1", "ABC-1-stuck-2", "ABC-1-stuck-3")
             sendAgain().shouldBeEmpty()
+        }
+    }
+
+    test("the status of a cut answer decides whether an event is sent again") {
+        EventTest().run {
+            queue(key = "1")
+            queue(key = "2")
+            answers += listOf({ throw CutAnswerException(503, "cut") }, { throw CutAnswerException(200, "cut") })
+
+            sendAgain().size shouldBe 2
+            sendAgain() shouldBe listOf("ABC-1-stuck-1")
         }
     }
 

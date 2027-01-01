@@ -13,6 +13,7 @@ import java.util.concurrent.Flow
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 internal class SystemHttpTransport : HttpTransport {
     private val client = HttpClient.newHttpClient()
@@ -21,15 +22,20 @@ internal class SystemHttpTransport : HttpTransport {
         val body = SingleUseBody(BodyPublishers.ofString(request.body))
         val post = HttpRequest.newBuilder(request.uri).header("Content-Type", "application/json").POST(body)
         request.headers.forEach { (name, value) -> post.header(name, headerValueOf(value)) }
-        val exchange = client.sendAsync(post.build(), BodyHandlers.ofString())
+        val status = AtomicInteger()
+        val exchange =
+            client.sendAsync(post.build()) { answer ->
+                status.set(answer.statusCode())
+                BodyHandlers.ofString().apply(answer)
+            }
         return try {
             val response = exchange.get(request.timeout.inWholeMilliseconds, TimeUnit.MILLISECONDS)
             HttpAnswer(response.statusCode(), response.body())
         } catch (error: TimeoutException) {
             exchange.cancel(true)
-            throw body.failure("no answer in ${request.timeout}", error)
+            throw body.failure(status.get(), "no answer in ${request.timeout}", error)
         } catch (error: ExecutionException) {
-            throw body.failure("${error.cause}", error)
+            throw body.failure(status.get(), "${error.cause}", error)
         }
     }
 }
@@ -42,8 +48,14 @@ private class SingleUseBody(private val content: BodyPublisher) : BodyPublisher 
         content.subscribe(subscriber)
     }
 
-    fun failure(message: String, cause: Exception): IOException =
-        if (isUnused.getAndSet(false)) NotSentException(message, cause) else IOException(message, cause)
+    fun failure(status: Int, message: String, cause: Exception): IOException {
+        val isNotSent = isUnused.getAndSet(false)
+        return when {
+            status != 0 -> CutAnswerException(status, message, cause)
+            isNotSent -> NotSentException(message, cause)
+            else -> IOException(message, cause)
+        }
+    }
 }
 
 private fun headerValueOf(key: Secret): String =

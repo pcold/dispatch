@@ -116,6 +116,24 @@ class SystemHttpTransportSpec : FunSpec({
         withServer({ close() }) { uri -> shouldThrowExactly<IOException> { postTo(uri) } }
     }
 
+    listOf(false, true).forEach { isOpen ->
+        test("the status counts although its body is cut (still open: $isOpen)") {
+            val done = CountDownLatch(1)
+            val answer: HttpExchange.() -> Unit = {
+                requestBody.readAllBytes()
+                sendResponseHeaders(503, 100)
+                responseBody.write(1)
+                responseBody.flush()
+                if (isOpen) done.await()
+                close()
+            }
+            withServer(answer) { uri ->
+                shouldThrow<CutAnswerException> { postTo(uri, timeout = 500.milliseconds) }.status shouldBe 503
+                done.countDown()
+            }
+        }
+    }
+
     test("a post sends each of its headers") {
         val received = mutableListOf<String?>()
         val answer: HttpExchange.() -> Unit = {

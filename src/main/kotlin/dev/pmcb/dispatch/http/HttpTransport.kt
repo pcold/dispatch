@@ -13,4 +13,7 @@ internal data class JsonPost(val uri: URI, val headers: Map<String, Secret>, val
 
 internal data class HttpAnswer(val status: Int, val body: String)
 
+internal class CutAnswerException(val status: Int, message: String, cause: Throwable? = null) :
+    IOException(message, cause)
+
 internal class NotSentException(message: String, cause: Throwable? = null) : IOException(message, cause)
