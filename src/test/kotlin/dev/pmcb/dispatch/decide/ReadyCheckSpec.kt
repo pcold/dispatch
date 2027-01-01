@@ -22,7 +22,6 @@ import dev.pmcb.dispatch.github.checkRun
 import dev.pmcb.dispatch.github.checks
 import dev.pmcb.dispatch.github.comment
 import dev.pmcb.dispatch.github.json
-import dev.pmcb.dispatch.github.link
 import dev.pmcb.dispatch.github.nodes
 import dev.pmcb.dispatch.github.pullRequest
 import dev.pmcb.dispatch.github.review
@@ -30,6 +29,8 @@ import dev.pmcb.dispatch.github.status
 import dev.pmcb.dispatch.github.thread
 import dev.pmcb.dispatch.state.Round
 import dev.pmcb.dispatch.state.RoundKind
+import dev.pmcb.dispatch.state.recordOf
+import dev.pmcb.dispatch.state.toLine
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
@@ -185,15 +186,24 @@ class ReadyCheckSpec : FunSpec({
         val asked = Readiness(COMMENTED, "pull request")
         check(comments) shouldBe asked
         check(comments, last = roundFor(HEAD)) shouldBe asked
-        check(comments, last = roundFor(HEAD, link("issuecomment-8"))) shouldBe asked
-        val heard = arrayOf(link("issuecomment-8"), link("issuecomment-10"))
+        check(comments, last = roundFor(HEAD, "issuecomment-8")) shouldBe asked
+        val heard = arrayOf("issuecomment-8", "issuecomment-10")
         check(comments, last = roundFor(FIX, *heard)) shouldBe asked
         check(comments, last = roundFor(HEAD, *heard)) shouldBe Readiness(STILL_COMMENTED, "pull request")
     }
 
+    test("a round still knows its comments after it is written and read") {
+        val comment = comment("Rename it.").replace("/o/r/", "/o/flight_tracker/")
+        val comments = "comments" to nodes(comment)
+        val asked = Findings(pullRequest(comments), labels, defersNits = false).unanswered
+        asked.map { it.url } shouldBe listOf("https://github.com/o/flight_tracker/pull/7#issuecomment-8")
+        val last = recordOf(roundFor(HEAD, *asked.map { it.anchor }.toTypedArray()).toLine()) as Round
+        check(comments, last = last) shouldBe Readiness(STILL_COMMENTED, "pull request")
+    }
+
     test("another problem comes before a comment that had its round") {
         val comments = "comments" to nodes(comment("Rename it."))
-        val last = roundFor(HEAD, link("issuecomment-8"))
+        val last = roundFor(HEAD, "issuecomment-8")
         check(comments, "reviewThreads" to nodes(thread(null)), last = last) shouldBe Readiness(THREADS, "1")
         check(comments, "reviews" to nodes(total = 101), last = last).check shouldBe STILL_COMMENTED
     }

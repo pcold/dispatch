@@ -21,7 +21,6 @@ import dev.pmcb.dispatch.github.checkRun
 import dev.pmcb.dispatch.github.checks
 import dev.pmcb.dispatch.github.comment
 import dev.pmcb.dispatch.github.json
-import dev.pmcb.dispatch.github.link
 import dev.pmcb.dispatch.github.nodes
 import dev.pmcb.dispatch.github.pullRequest
 import dev.pmcb.dispatch.process.Outcome
@@ -179,18 +178,18 @@ class PullRequestDecisionSpec : FunSpec({
         val used = noProgress.toList()
         val reset = Act(ROUND, COMMENTS, capReset = listOf(ReviewReset(HEAD)))
         decide(commented, records = used, pushes = 2) shouldBe reset
-        decide(commented, records = used + roundFor(FIX, link("issuecomment-1")), pushes = 2) shouldBe reset
+        decide(commented, records = used + roundFor(FIX, "issuecomment-1"), pushes = 2) shouldBe reset
     }
 
     test("a comment that had a round at an older head keeps the used caps") {
-        val heard = listOf(roundFor(FIX, link("issuecomment-8")))
+        val heard = listOf(roundFor(FIX, "issuecomment-8"))
         decide(commented, records = heard) shouldBe Act(ROUND, COMMENTS)
         decide(commented, records = heard, pushes = 2) shouldBe
             Act(PARK, "no fix round is left because $CAP: pull request")
     }
 
     test("a comment that had its round at this head makes it a draft") {
-        decide(commented, records = listOf(roundFor(HEAD, link("issuecomment-8")))) shouldBe
+        decide(commented, records = listOf(roundFor(HEAD, "issuecomment-8"))) shouldBe
             Act(DRAFT, "comments of a person are unanswered after a fix round at this head: pull request")
     }
 

@@ -77,7 +77,8 @@ private class OpenPullRequest(
         readyCheck(pull, findings, head, settings[Setting.REVIEW_CHECKS], lastRound)
             .let { if (it.check !in beforeLocalReview && isUnreviewed()) Readiness(Check.UNREVIEWED) else it }
     private val hasNewComment =
-        checked.check == Check.COMMENTED && findings.unanswered.any { it.url !in lastRound?.comments.orEmpty() }
+        checked.check == Check.COMMENTED &&
+            findings.unanswered.any { it.anchor !in lastRound?.commentAnchors.orEmpty() }
     private val capReset = if (hasNewComment) restartReviews(observed, state) else emptyList()
     private val cap = noRoundReason()
 

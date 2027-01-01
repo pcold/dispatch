@@ -2,8 +2,11 @@ package dev.pmcb.dispatch.decide
 
 import dev.pmcb.dispatch.github.CheckResult
 import dev.pmcb.dispatch.github.Findings
+import dev.pmcb.dispatch.github.PersonComment
 import dev.pmcb.dispatch.github.PullRequest
 import dev.pmcb.dispatch.state.Round
+
+internal val PersonComment.anchor: String get() = url.substringAfterLast('#')
 
 internal data class Readiness(val check: PullRequestCheck, val detail: String = "")
 
@@ -18,8 +21,8 @@ internal fun readyCheck(
     val verdict = findings.blockingVerdict?.let { "verdict BLOCK at ${it.commit}" }
     val open = findings.all.filter { it.blocks && !it.isAddressed }.map { "${it.severity} at ${it.place}" }
     val named = (open + listOfNotNull(verdict)).joinToString()
-    val known = lastRound?.takeIf { it.head == head }?.comments.orEmpty()
-    val (heard, asked) = findings.unanswered.partition { it.url in known }
+    val known = lastRound?.takeIf { it.head == head }?.commentAnchors.orEmpty()
+    val (heard, asked) = findings.unanswered.partition { it.anchor in known }
     val (passed, others) = checks.newest.partition { it.result == CheckResult.PASSED }
     val isRunning = checks.runs.any { it.result == CheckResult.RUNNING }
     val failed = others.filter { it.result != CheckResult.NEUTRAL }.map { it.name }

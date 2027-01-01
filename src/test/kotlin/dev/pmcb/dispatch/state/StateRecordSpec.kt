@@ -31,7 +31,7 @@ internal val everyKind: List<StateRecord> =
             .copy(found = listOf(Defect("a.sh:5", "discussion_r1", isRepeated = true), Defect(null))),
         ReviewReset(HEAD),
         Round(HEAD, RoundKind.FIX, number = 1, isForCommentsOnly = true),
-        Round(HEAD, RoundKind.CONFLICT, number = 2, isForCommentsOnly = false, listOf(URL, "${URL}0")),
+        Round(HEAD, RoundKind.CONFLICT, number = 2, isForCommentsOnly = false, listOf("discussion_r1")),
         Resumes(head = null, count = 0),
         Attempt(HEAD, number = 4, isAskedForEdgeCases = true),
         Parked(HEAD, "awaiting-human", "Which key, \u0000 <!-- 🤖 --> or @b?", inputs),
