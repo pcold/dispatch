@@ -1,6 +1,5 @@
 package dev.pmcb.dispatch.command
 
-import dev.pmcb.dispatch.github.RECORD_HEADER
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContain
@@ -8,8 +7,6 @@ import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import kotlin.concurrent.thread
-
-private const val UNREADABLE = "$RECORD_HEADER\n\n```json\n{\"kind\":\n```"
 
 class HoldSpec : FunSpec({
     test("hold and release are recorded on the pull request") {
@@ -39,6 +36,50 @@ class HoldSpec : FunSpec({
             dispatch("release", "ABC-1").exitCode shouldBe 0
 
             stateOf().isHeld shouldBe false
+            status() shouldContain "held: "
+        }
+    }
+
+    test("a release without LINEAR_API_KEY is refused, because the hold can be on Linear") {
+        commandSandbox {
+            linear.issues["ABC-1"] = "started"
+            dispatch("hold", "ABC-1").exitCode shouldBe 0
+            environment -= "LINEAR_API_KEY"
+
+            dispatch("release", "ABC-1") shouldBe
+                Result(1, emptyList(), "dispatch: ABC-1: could not release: LINEAR_API_KEY is missing\n")
+
+            stateOnIssue().isHeld shouldBe true
+        }
+    }
+
+    test("a release without LINEAR_API_KEY on a pull request ends the hold on Linear") {
+        commandSandbox {
+            linear.issues["ABC-1"] = "started"
+            dispatch("hold", "ABC-1").exitCode shouldBe 0
+            pulls += FakePull()
+
+            environment -= "LINEAR_API_KEY"
+            dispatch("release", "ABC-1").exitCode shouldBe 0
+
+            environment["LINEAR_API_KEY"] = "lin_secret"
+            status() shouldContain "held: "
+        }
+    }
+
+    test("a hold lasts when another pull request follows on the branch, until it is released there") {
+        commandSandbox {
+            pulls += FakePull()
+            dispatch("hold", "ABC-1").exitCode shouldBe 0
+            pulls[0] = FakePull(state = "CLOSED")
+            pulls += FakePull(number = 8)
+            pulls += FakePull(number = 9, isFork = true)
+            status() shouldContain "held: ABC-1 "
+
+            dispatch("release", "ABC-1").exitCode shouldBe 0
+
+            stateOf(pull = 8).hold?.isHeld shouldBe false
+            comments.keys shouldBe setOf(7, 8)
             status() shouldContain "held: "
         }
     }

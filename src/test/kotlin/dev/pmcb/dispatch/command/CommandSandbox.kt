@@ -11,6 +11,7 @@ import dev.pmcb.dispatch.git.BRANCH
 import dev.pmcb.dispatch.git.GitSandbox
 import dev.pmcb.dispatch.github.HEAD
 import dev.pmcb.dispatch.github.OWN_STATUS
+import dev.pmcb.dispatch.github.RECORD_HEADER
 import dev.pmcb.dispatch.github.checks
 import dev.pmcb.dispatch.github.json
 import dev.pmcb.dispatch.github.own
@@ -33,6 +34,8 @@ import kotlin.io.path.createParentDirectories
 import kotlin.io.path.exists
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
+
+internal const val UNREADABLE = "$RECORD_HEADER\n\n```json\n{\"kind\":\n```"
 
 internal data class Result(val exitCode: Int, val output: List<String>, val errors: String)
 

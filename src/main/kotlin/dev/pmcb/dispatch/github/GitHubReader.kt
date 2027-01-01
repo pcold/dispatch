@@ -73,6 +73,9 @@ internal class GitHubReader(private val runner: ProcessRunner, private val setti
                 .firstNotNullOfOrNull { state -> listed.find { it.state == state && !it.isFork } }
         }
 
+    fun numbersOf(branch: String): Answer<List<Int>> =
+        list("--head", branch, "--state", "all") { listed -> listed.filterNot { it.isFork }.map { it.number } }
+
     fun isMerged(ticket: String): Answer<Boolean> {
         val recent = isMerged(ticket, "sort:updated-desc", limit = 200)
         if (recent == Answer.Known(true)) return recent

@@ -145,6 +145,15 @@ class GitHubReaderSpec : FunSpec({
         answering("[${listed(fork = true)}]").reader().currentOf("dispatch/abc-1-x").known() shouldBe null
     }
 
+    test("the numbers of a branch are those of its pull requests in every state, without forks") {
+        val all = listOf(listed(number = 9, fork = true), listed(number = 8, state = "OPEN"), listed(number = 7))
+        val gitHub = answering("[${all.joinToString(",")}]")
+        val reader = gitHub.reader()
+        reader.numbersOf("dispatch/abc-1-x").known() shouldBe listOf(8, 7)
+        reader.currentOf("dispatch/abc-1-x").known()?.number shouldBe 8
+        gitHub.calls.single().shouldContainInOrder("--head", "dispatch/abc-1-x", "--state", "all")
+    }
+
     test("a failed request is no answer to which pull request a branch has") {
         failing().reader().currentOf("dispatch/abc-1-x").missing() shouldBe "HTTP 502: Bad Gateway"
     }

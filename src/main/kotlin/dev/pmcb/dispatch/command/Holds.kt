@@ -12,9 +12,11 @@ internal fun Engine.setHold(argument: String, isHeld: Boolean) {
     val team = settings[Setting.LINEAR_TEAM]
     val ticket = ticketId(argument, team) ?: refuse("not a $team ticket: '$argument'")
     val failure = "$ticket: could not $command"
-    val pulls = listOfNotNull(observe(ticket).pull.orRefuse(failure)?.number)
+    val pulls = observe(ticket).pull.orRefuse(failure)?.allOfBranch.orEmpty()
+    val isLinearKnown = settings[Setting.LINEAR_API_KEY] != null
+    if (pulls.isEmpty() && !isLinearKnown) refuse("$failure: LINEAR_API_KEY is missing")
     store.read(ticket, pulls).flatMap { state ->
-        val isDone = state.isHeld == isHeld && state.damaged.isEmpty()
+        val isDone = isLinearKnown && state.isHeld == isHeld && state.damaged.isEmpty()
         if (isDone) Answer.Known(state) else store.write(ticket, pulls, listOf(Hold(head = null, isHeld = isHeld)))
     }.orRefuse(failure)
     log("$ticket: $command")

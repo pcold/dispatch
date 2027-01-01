@@ -14,7 +14,6 @@ import kotlin.io.path.exists
 import kotlin.io.path.isDirectory
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
-import kotlin.io.path.readLines
 
 private const val SHOWN_REVIEWS = 5
 private val gap = Regex("""\s+""")
@@ -24,11 +23,14 @@ internal class Status(private val engine: Engine, private val errors: PrintStrea
     private val team = settings[Setting.LINEAR_TEAM]
 
     fun lines(): List<String> {
+        if (settings[Setting.LINEAR_API_KEY] == null) {
+            errors.println("dispatch: LINEAR_API_KEY is missing, so holds and parks on Linear do not show")
+        }
         val queue = queueLines()
         val sessions = engine.sessions.read().orNull("read the sessions")
         val listed = queue.mapNotNull { ticketId(it, team) } + sessions?.own?.keys.orEmpty() + ofWorktrees() + ofPulls()
         val tickets = engine.observe(listed.distinct().sorted()).tickets
-        val held = tickets.filterValues { it.recorded.orNull()?.isHeld == true }.keys
+        val held = tickets.filter { (id, it) -> it.recorded.orNull("read the records of $id")?.isHeld == true }.keys
         val parked =
             tickets.mapNotNull { (id, ticket) ->
                 (ticket.status.orNull() as? TicketStatus.Parked)?.let { "$id (${it.reason})" }
@@ -43,7 +45,7 @@ internal class Status(private val engine: Engine, private val errors: PrintStrea
 
     private fun queueLines(): List<String> {
         val file = settings[Setting.DISPATCH_HOME].resolve("queue.txt")
-        val lines = if (file.exists()) file.readLines() else emptyList()
+        val lines = if (file.exists()) file.toFile().readLines() else emptyList()
         return lines.map { it.trim() }.filterNot { it.isEmpty() || it.startsWith("#") }
     }
 

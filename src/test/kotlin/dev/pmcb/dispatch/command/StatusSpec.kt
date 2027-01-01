@@ -19,6 +19,7 @@ import java.nio.file.attribute.FileTime
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createSymbolicLinkPointingTo
 import kotlin.io.path.deleteExisting
+import kotlin.io.path.writeBytes
 import kotlin.io.path.writeText
 import kotlin.time.Instant
 import java.time.Instant as JavaInstant
@@ -149,6 +150,52 @@ class StatusSpec : FunSpec({
 
             status() shouldContain "queued: abc-3 2 ABC-3 ABC-4 # x XYZ-5 ABC-10 "
             listedTickets() shouldContainExactly listOf("ABC-10", "ABC-2", "ABC-3")
+        }
+    }
+
+    test("status reads a queue with bytes that are not UTF-8") {
+        commandSandbox {
+            home.resolve("queue.txt").writeBytes("# sp\u00e4ter\nABC-2\n".toByteArray(Charsets.ISO_8859_1))
+
+            dispatch("status").exitCode shouldBe 0
+            status() shouldContain "queued: ABC-2 "
+        }
+    }
+
+    test("status shows the records of every pull request of the branch") {
+        commandSandbox {
+            pulls += FakePull(state = "CLOSED")
+            pulls += FakePull(number = 8)
+            recorded(attempt(2), parked("size-limit"))
+
+            statusOf() shouldBe "ABC-1 parked attempt=2 pid= branch=$BRANCH reviews=0 defects= size-limit"
+        }
+    }
+
+    test("status shows a ticket with a damaged record as unknown and names the comment") {
+        commandSandbox {
+            pulls += FakePull()
+            recorded(attempt(2), parked("size-limit"))
+            comments.getValue(7) += UNREADABLE
+
+            val result = dispatch("status")
+
+            result.errors shouldContain "could not read the records of ABC-1: damaged record: "
+            result.output.last() shouldStartWith
+                "ABC-1 unknown attempt= pid= branch=$BRANCH reviews= defects= damaged record: https://"
+            result.output.last() shouldContain "#issuecomment-7001"
+        }
+    }
+
+    test("status without LINEAR_API_KEY says that records on Linear are missing") {
+        commandSandbox {
+            queue("ABC-1")
+            environment -= "LINEAR_API_KEY"
+
+            val result = dispatch("status")
+
+            result.errors shouldBe "dispatch: LINEAR_API_KEY is missing, so holds and parks on Linear do not show\n"
+            result.output.last() shouldStartWith "ABC-1 queued "
         }
     }
 

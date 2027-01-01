@@ -6,7 +6,7 @@ import dev.pmcb.dispatch.Settings
 import dev.pmcb.dispatch.github.Answer
 import dev.pmcb.dispatch.github.GitHubReader
 import dev.pmcb.dispatch.github.GitHubWriter
-import dev.pmcb.dispatch.github.map
+import dev.pmcb.dispatch.github.flatMap
 import dev.pmcb.dispatch.http.HttpTransport
 import dev.pmcb.dispatch.observed.Observed
 import dev.pmcb.dispatch.observed.ObservedTicket
@@ -42,7 +42,7 @@ internal class Engine(
             sessions,
             issueOf = { Answer.Missing("no command needs the issue") },
             recordedOf = { ticket, pull ->
-                store.read(ticket, listOfNotNull(pull?.number)).map(TicketState::toRecordedState)
+                store.read(ticket, pull?.allOfBranch.orEmpty()).flatMap(TicketState::toRecordedState)
             },
         )
 
@@ -51,12 +51,16 @@ internal class Engine(
     fun observe(ticket: String): ObservedTicket = observe(listOf(ticket)).tickets.getValue(ticket)
 }
 
-private fun TicketState.toRecordedState() =
-    RecordedState(
-        attempts = attempt?.number ?: 0,
-        reportedHead = readyMark?.head,
-        confirmedHead = readyMark?.takeUnless { it.isByPerson }?.head,
-        parked = parked?.note,
-        isHeld = isHeld,
-        defects = reviews.map { it.defects },
+private fun TicketState.toRecordedState(): Answer<RecordedState> {
+    if (damaged.isNotEmpty()) return Answer.Missing("damaged record: ${damaged.joinToString(" ")}")
+    return Answer.Known(
+        RecordedState(
+            attempts = attempt?.number ?: 0,
+            reportedHead = readyMark?.head,
+            confirmedHead = readyMark?.takeUnless { it.isByPerson }?.head,
+            parked = parked?.note,
+            isHeld = isHeld,
+            defects = reviews.map { it.defects },
+        ),
     )
+}
