@@ -7,7 +7,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNames
 import kotlin.time.Instant
 
-private const val OWN_STATUS = "dispatch/state"
+internal const val OWN_STATUS = "dispatch/state"
 
 internal enum class CheckResult { PASSED, NEUTRAL, SKIPPED, RUNNING, FAILED }
 
@@ -34,7 +34,10 @@ internal data class Check(
 }
 
 @Serializable
-internal data class CheckedCommit(val oid: String, val statusCheckRollup: Rollup?) {
+internal data class CheckedCommit(val oid: String, val statusCheckRollup: Rollup?, val status: OwnStatus? = null) {
+    @Serializable
+    data class OwnStatus(val context: Check?)
+
     @Serializable
     data class Rollup(val contexts: Connection<Check>)
 }
@@ -42,6 +45,7 @@ internal data class CheckedCommit(val oid: String, val statusCheckRollup: Rollup
 internal class Checks(checked: CheckedCommit?) {
     private val contexts = checked?.statusCheckRollup?.contexts ?: Connection(emptyList())
     val commit: String? = checked?.oid
+    val ownStatus: Check? = checked?.status?.context
     val isComplete: Boolean = contexts.isComplete
     val statuses: List<Check> = contexts.nodes.filter { it.isStatus }
     val runs: List<Check> = contexts.nodes.filterNot { it.isStatus && it.name == OWN_STATUS }

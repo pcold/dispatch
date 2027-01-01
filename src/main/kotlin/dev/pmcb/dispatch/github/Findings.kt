@@ -29,7 +29,7 @@ internal data class Verdict(val text: String, val commit: String, val url: Strin
 
 internal class Findings(pull: PullRequest, private val labels: List<String>, private val defersNits: Boolean) {
     private val commits = pull.commits.nodes.map { it.commit }.filter { it.parents.totalCount < 2 }
-    private val workerComments = pull.comments.nodes.filter { it.isByWorker }
+    private val workerComments = pull.comments.nodes.filter { it.isByWorker && !it.isRecord }
     private val summary =
         pull.comments.nodes.filter { it.isByReview && it.body.startsWith("<!-- claude-review -->") }
             .flatMap { comment -> comment.body.split(lineBreak).map { it to comment.url } }
