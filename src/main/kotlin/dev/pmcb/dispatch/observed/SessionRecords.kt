@@ -55,7 +55,8 @@ internal class SessionRecords(settings: Settings, private val processes: Process
     fun read(): Answer<Sessions> =
         answerFrom("the session records") {
             val boot = requireNotNull(processes.bootId()) { "this computer gives no boot id" }
-            val others = link?.parent?.toFile()?.entries().orEmpty().filter { it != link?.toFile() && it.isDirectory }
+            val linked = link?.parent?.toFile()?.entries().orEmpty().map { it.canonicalFile }.toSet()
+            val others = (linked - own.toFile().canonicalFile).filter { it.isDirectory }
             Sessions(sessionsIn(own.toFile(), boot), others.flatMap { sessionsIn(it, boot).values })
         }
 

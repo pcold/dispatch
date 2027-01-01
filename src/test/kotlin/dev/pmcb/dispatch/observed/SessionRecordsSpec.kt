@@ -11,6 +11,7 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.createDirectories
+import kotlin.io.path.createSymbolicLinkPointingTo
 import kotlin.io.path.deleteRecursively
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
@@ -123,6 +124,20 @@ class SessionRecordsSpec : FunSpec({
             engine().own().keys shouldBe setOf("ABC-1")
             engine().save(record("ABC-2"))
             engine(slots = null).own().keys shouldBe setOf("ABC-1", "ABC-2")
+        }
+    }
+
+    test("a session counts once if its engine is known by two paths") {
+        folders {
+            engine("one").save(record())
+            root.resolve("alias").createSymbolicLinkPointingTo(root.resolve("one"))
+            engine("alias").save(record("ABC-2"))
+
+            listOf("one", "alias", "one/../one").forEach { home ->
+                engine(home).read().known().machineSlots shouldBe 2
+                engine(home).read().known().ownSlots shouldBe 2
+            }
+            engine("two").read().known().machineSlots shouldBe 2
         }
     }
 
