@@ -46,7 +46,7 @@ internal const val UNMERGED_QUERY =
     query($owner: String!, $repo: String!, $endCursor: String) {
       repository(owner: $owner, name: $repo) {
         pullRequests(states: [OPEN, CLOSED], first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes {
-          number title state headRefName headRefOid isDraft isCrossRepository
+          number title state headRefName baseRefName headRefOid isDraft isCrossRepository
         } }
       }
     }

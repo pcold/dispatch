@@ -1,6 +1,9 @@
 package dev.pmcb.dispatch
 
+import dev.pmcb.dispatch.github.answering
 import dev.pmcb.dispatch.http.HttpAnswer
+import dev.pmcb.dispatch.queue.TicketQueue
+import dev.pmcb.dispatch.queue.engineSettings
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
@@ -8,6 +11,7 @@ import io.kotest.matchers.string.shouldNotContain
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+import kotlin.io.path.createTempDirectory
 import kotlin.time.Duration.Companion.seconds
 
 private const val NOT_MOVED = "could not move it to In Progress in Linear"
@@ -21,6 +25,13 @@ private class LinearTest(key: String? = "lin_secret") {
 
     fun issue(ticket: String, type: String) {
         server.issues[ticket] = type
+    }
+
+    fun pull() {
+        val home = createTempDirectory("dispatch-test")
+        val settings = engineSettings(home, Setting.PULL_LABEL to "ready")
+        TicketQueue(linear, answering("[]").reader(), settings, log::add).pull()
+        home.toFile().deleteRecursively()
     }
 
     fun answers(body: String, status: Int = 200) {
@@ -281,6 +292,8 @@ class LinearSpec : FunSpec({
             linear.moveToInProgress("ABC-1")
             linear.comment("ABC-1", "x")
             linear.ownComments("ABC-1")
+            server.board += BoardIssue("ABC-2")
+            pull()
 
             server.posts.map(server::variablesOf) shouldBe
                 listOf(
@@ -292,6 +305,8 @@ class LinearSpec : FunSpec({
                     ),
                     mapOf("id" to "ABC-1", "body" to "x"),
                     mapOf("id" to "ABC-1"),
+                    mapOf("team" to "ABC", "state" to "Todo", "label" to "ready"),
+                    mapOf("id" to "ABC-2"),
                 )
             server.posts.forEach {
                 "${it.uri}" shouldBe "https://api.linear.app/graphql"

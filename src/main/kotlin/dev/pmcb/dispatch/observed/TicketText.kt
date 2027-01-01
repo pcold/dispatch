@@ -14,6 +14,8 @@ internal data class Blocker(val text: String, val ticket: String?)
 internal fun ticketId(text: String, team: String): String? =
     Regex("(?i)\\s*(?:$team-)?([1-9][0-9]*)\\s*").matchEntire(text)?.let { "$team-${it.groupValues.last()}" }
 
+internal fun isTicket(text: String, team: String): Boolean = ticketId(text, team) == text
+
 internal fun blockersOf(text: String, team: String): List<Blocker> =
     text.splitToSequence('\n').mapNotNull(::blockerLine)
         .flatMap { it.splitToSequence(',') }
@@ -25,10 +27,10 @@ private fun blockerLine(line: String): String? {
     val plain = emphasis.replace(line, " ")
     val start = marker.findAll(plain).lastOrNull()?.range?.last ?: -1
     val items = label.matchAt(plain, start + 1)?.let { plain.substring(it.range.last + 1) } ?: return null
-    return withoutParentheses(items).trimEnd { it in "$BLANKS.,;" }.replace(';', ',')
+    return withoutParentheses(items, " ").trimEnd { it in "$BLANKS.,;" }.replace(';', ',')
 }
 
-private tailrec fun withoutParentheses(text: String): String {
-    val shorter = innerParentheses.replace(text, " ")
-    return if (shorter == text) text else withoutParentheses(shorter)
+internal tailrec fun withoutParentheses(text: String, replacement: String): String {
+    val shorter = innerParentheses.replace(text, replacement)
+    return if (shorter == text) text else withoutParentheses(shorter, replacement)
 }

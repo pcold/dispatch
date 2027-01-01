@@ -18,7 +18,7 @@ internal class FakePull(
     var summaries = 0
 
     fun listed() =
-        """{"number":$number,"title":${json(title)},"state":"$state","headRefName":"$branch",""" +
+        """{"number":$number,"title":${json(title)},"state":"$state","headRefName":"$branch","baseRefName":"main",""" +
             """"headRefOid":"$HEAD","isDraft":true,"isCrossRepository":$isFork}"""
 
     fun content() = page("reviewThreads" to nodes(*threads.toTypedArray(), total = threadCount ?: threads.size))

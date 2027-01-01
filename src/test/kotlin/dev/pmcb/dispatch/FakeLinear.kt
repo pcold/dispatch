@@ -29,10 +29,28 @@ private val refusals = setOf(ErrorType.InvalidSyntax, ErrorType.ValidationError)
 
 internal data class TeamState(val id: String, val name: String, val position: Double, val type: String = "started")
 
+internal data class BoardIssue(
+    val identifier: String,
+    val title: String = "Title of $identifier",
+    val description: String? = "Text of $identifier",
+    val priority: Double = 3.0,
+    val createdAt: String = "2026-01-01T00:00:00.000Z",
+    val state: String = "Todo",
+    val label: String = "ready",
+    val relations: List<Relation>? = emptyList(),
+    val hasMoreRelations: Boolean = false,
+)
+
+internal data class Relation(val issue: String, val state: String, val type: String = "blocks")
+
 internal data class LinearComment(val issue: String, val body: String, val isMine: Boolean?)
 
 internal class FakeLinear : HttpTransport {
     val issues = mutableMapOf<String, String>()
+    val board = mutableListOf<BoardIssue>()
+    var pageSize = 100
+    var hasCursors = true
+    var beforeAnswer: (JsonPost) -> Unit = {}
     var states =
         listOf(
             TeamState("todo-uuid", "Todo", 1.0, "unstarted"),
@@ -57,6 +75,7 @@ internal class FakeLinear : HttpTransport {
         val result = server.execute(input)
         val refused = result.errors.filter { it.errorType in refusals }
         check(refused.isEmpty()) { "The schema of Linear does not allow ${request.body}: $refused" }
+        beforeAnswer(request)
         disconnected?.let { throw it }
         return fixedAnswers.removeFirstOrNull() ?: HttpAnswer(200, "${jsonOf(result.toSpecification())}")
     }
@@ -68,7 +87,7 @@ internal class FakeLinear : HttpTransport {
     private fun wiring(): RuntimeWiring {
         val dateTime = GraphQLScalarType.newScalar().name("DateTime").coercing(Scalars.GraphQLString.coercing).build()
         return RuntimeWiring.newRuntimeWiring().scalar(dateTime)
-            .type("Query") { it.dataFetcher("issue", ::issue) }
+            .type("Query") { it.dataFetcher("issue", ::issue).dataFetcher("issues", ::issuesOf) }
             .type("Issue") { it.dataFetcher("comments", ::commentsOf) }
             .type("Mutation") { it.dataFetcher("issueUpdate", ::move).dataFetcher("commentCreate", ::comment) }
             .type("Team") { it.dataFetcher("states", ::statesOfType) }
@@ -76,6 +95,8 @@ internal class FakeLinear : HttpTransport {
     }
 
     private fun issue(call: DataFetchingEnvironment): Any {
+        val asked = board.find { it.identifier == call.argument("id") }
+        if (asked != null) return relationsOf(asked)
         val type = issues[call.argument("id")] ?: return refusal("Entity not found: Issue")
         val id = call.argument("id")
         return mapOf("identifier" to id, "state" to mapOf("type" to type), "team" to emptyMap<String, Any>())
@@ -104,6 +125,41 @@ internal class FakeLinear : HttpTransport {
         comments += LinearComment(issue, call.argument("input", "body"), isMine = true)
         return mapOf("success" to true)
     }
+
+    private fun relationsOf(issue: BoardIssue): Any {
+        val relations = issue.relations ?: return refusal("No relations")
+        val nodes =
+            relations.map {
+                mapOf("type" to it.type, "issue" to issueOf(it.issue, it.state))
+            }
+        val page = mapOf("nodes" to nodes, "pageInfo" to mapOf("hasNextPage" to issue.hasMoreRelations))
+        return mapOf("inverseRelations" to page)
+    }
+
+    private fun issuesOf(call: DataFetchingEnvironment): Any {
+        val state = call.argument("filter", "state", "name", "eq")
+        val label = call.argument("filter", "labels", "some", "name", "eq")
+        val start = (call.arguments["after"] as String?)?.toInt() ?: 0
+        val ready = if (call.argument("filter", "team", "key", "eq") == "ABC") board else emptyList()
+        val rest = ready.filter { it.state == state && it.label == label }.drop(start)
+        val end = "${start + pageSize}".takeIf { hasCursors }
+        return mapOf(
+            "nodes" to rest.take(pageSize).map(::fieldsOf),
+            "pageInfo" to mapOf("hasNextPage" to (rest.size > pageSize), "endCursor" to end),
+        )
+    }
+
+    private fun issueOf(identifier: String, state: String): Map<String, Any> =
+        mapOf("identifier" to identifier, "state" to mapOf("type" to state))
+
+    private fun fieldsOf(issue: BoardIssue): Map<String, Any?> =
+        mapOf(
+            "identifier" to issue.identifier,
+            "title" to issue.title,
+            "description" to issue.description,
+            "priority" to issue.priority,
+            "createdAt" to issue.createdAt,
+        )
 
     private fun statesOfType(call: DataFetchingEnvironment): Any {
         val type = call.argument("filter", "type", "eq")

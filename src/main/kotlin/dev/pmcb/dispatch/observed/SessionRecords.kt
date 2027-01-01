@@ -2,14 +2,15 @@ package dev.pmcb.dispatch.observed
 
 import dev.pmcb.dispatch.Setting
 import dev.pmcb.dispatch.Settings
+import dev.pmcb.dispatch.entries
 import dev.pmcb.dispatch.github.Answer
 import dev.pmcb.dispatch.process.Processes
+import dev.pmcb.dispatch.replaceText
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.util.UUID
 import kotlin.io.path.createParentDirectories
 import kotlin.time.Instant
@@ -26,13 +27,19 @@ internal data class SessionRecord(
     val session: String,
     val log: String,
     val startedAt: Instant,
+    val resumes: Int = 0,
+    val timers: StopTimers = StopTimers(),
+    val stopReason: String? = null,
+    val isDecided: Boolean = false,
 )
 
-internal data class ObservedSession(val record: SessionRecord, val isRunning: Boolean)
+internal data class ObservedSession(val record: SessionRecord, val isRunning: Boolean) {
+    val isOver: Boolean get() = !isRunning && record.isDecided
+}
 
 internal data class Sessions(val own: Map<String, Answer<ObservedSession>>, val others: List<Answer<ObservedSession>>) {
-    val ownSlots: Int get() = own.values.count { it.takesSlot }
-    val machineSlots: Int get() = ownSlots + others.count { it.takesSlot }
+    val ownSlots: Int get() = own.values.count { it !is Answer.Known || !it.value.isOver }
+    val machineSlots: Int get() = ownSlots + others.count { it !is Answer.Known || it.value.isRunning }
 }
 
 internal class SessionRecords(settings: Settings, private val processes: Processes) {
@@ -44,12 +51,7 @@ internal class SessionRecords(settings: Settings, private val processes: Process
         if (link != null && !Files.isSymbolicLink(link)) {
             Files.createSymbolicLink(link.createParentDirectories(), own)
         }
-        val draft = own.resolve("${record.ticket}.json.new").createParentDirectories()
-        draft.toFile().outputStream().use { file ->
-            file.write(recordJson.encodeToString(record).toByteArray())
-            file.fd.sync()
-        }
-        Files.move(draft, own.resolve("${record.ticket}.json"), ATOMIC_MOVE)
+        own.resolve("${record.ticket}.json").replaceText(recordJson.encodeToString(record))
     }
 
     fun read(): Answer<Sessions> =
@@ -82,8 +84,3 @@ internal inline fun <T> answerFrom(source: String, read: () -> T): Answer<T> =
     } catch (damaged: IllegalArgumentException) {
         Answer.Missing("cannot read $source: ${damaged.message?.substringBefore('\n')}")
     }
-
-private val Answer<ObservedSession>.takesSlot: Boolean get() = this !is Answer.Known || value.isRunning
-
-private fun File.entries(): List<File> =
-    if (exists()) listFiles()?.toList() ?: throw IOException("cannot list $this") else emptyList()
