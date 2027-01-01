@@ -23,7 +23,13 @@ application { mainClass = "dev.pmcb.dispatch.MainKt" }
 kotlinLint { detektConfig.from("detekt.yml") }
 
 // Gradle generates the wrapper.
-diffSize { testGlobs = listOf("**/src/test/**", "tests/**", "gradlew*", "gradle/wrapper/**") }
+diffSize {
+    testGlobs = listOf("**/src/test/**", "tests/**", "gradlew*", "gradle/wrapper/**")
+    // A person approved a larger change for this branch only. CI checks out no branch, so its name is in the environment.
+    val local = providers.exec { commandLine("git", "branch", "--show-current") }.standardOutput.asText
+    val branch = providers.environmentVariable("GITHUB_HEAD_REF").orElse(local).get().trim()
+    if (branch == "disp/sca-477-dispatch-port-local-review-and-review-ca") cap = 500
+}
 
 // It would write to the git config that all worktrees of a clone share, and replace the hooks of a dispatcher.
 tasks.installGitHooks { enabled = false }
