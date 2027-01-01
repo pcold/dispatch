@@ -16,7 +16,11 @@ internal class Processes(private val proc: File = File("/proc")) {
     fun startOf(pid: Long): String? = if (bootFile.exists()) startTicksOf(pid) else startInstantOf(pid)
 
     fun ofSession(session: String): List<Long> =
-        ProcessHandle.allProcesses().toList().filter { it.isSession(session) }.map { it.pid() }
+        if (session.isBlank()) {
+            emptyList()
+        } else {
+            ProcessHandle.allProcesses().toList().filter { it.isSession(session) }.map { it.pid() }
+        }
 
     private fun startInstantOf(pid: Long): String? =
         ProcessHandle.of(pid).flatMap { it.info().startInstant() }.map { "$it" }.orElse(null)

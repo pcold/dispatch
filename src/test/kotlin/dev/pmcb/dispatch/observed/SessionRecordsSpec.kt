@@ -99,8 +99,8 @@ class SessionRecordsSpec : FunSpec({
     test("the timers and the reason of a stop are the same after they are saved and read") {
         folders {
             val timer = Timer("7", 90_061.000000001.seconds)
-            val stopped =
-                record().copy(timers = StopTimers(timer, timer, commit = null), stopReason = "x", isDecided = true)
+            val timers = StopTimers(timer, timer, commit = null)
+            val stopped = record().copy(resumes = 1, timers = timers, stopReason = "x", isDecided = true)
             engine().save(stopped)
 
             engine().own().getValue("ABC-1").known().record shouldBe stopped

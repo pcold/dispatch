@@ -953,14 +953,16 @@ if the ticket has a local branch, and any other folder there makes the ticket st
 commits that no branch or tag has. A merge of the base branch stops before it overwrites a file that git ignores.
 
 It can also observe all tickets at one time and derive the status of each, but no command uses this yet. A part that a
-reader gives no answer for stays unknown. The only state it keeps on the computer is a record of each running session, in
-`$DISPATCH_HOME/sessions`. With `SLOT_DIR`, a link in `$SLOT_DIR/sessions` shows these records to the other engines.
+reader gives no answer for stays unknown. The only state it keeps on the computer is a record of the last session of each
+ticket, in `$DISPATCH_HOME/sessions`. The record stays after the session ends, because a resume needs it. With `SLOT_DIR`,
+a link in `$SLOT_DIR/sessions` shows these records to the other engines.
 
 It can also decide what the end of a session means, when a session must stop and when a stuck ticket is retried, but no
-command uses this yet. The record of a session holds its timers. A ticket counts as running, and takes a slot, until the
-end of its last session is decided. If a session ends without an exit code, its leftover processes are stopped first.
-Unlike `dispatch.sh`, it does not give a ticket all its resumes again after a restart, and it retries a stuck ticket only
-when it is queued again.
+command uses this yet. The record of a session holds its timers and how many resumes came before it. A ticket counts as
+running, and takes a slot of its own engine, until the end of its last session is decided. Other engines count the session
+only while its process runs. If a session ends without an exit code, its leftover processes are stopped first. Unlike
+`dispatch.sh`, it does not give a ticket all its resumes again after a restart, and it retries a stuck ticket only when it
+is queued again.
 
 Its Linear client is not in use yet. Unlike `dispatch.sh`, it ignores proxy variables such as `HTTPS_PROXY`. The Kotlin
 tests check each of its requests against `tests/linear.graphql`.

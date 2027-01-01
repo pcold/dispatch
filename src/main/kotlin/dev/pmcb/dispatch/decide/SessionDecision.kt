@@ -85,7 +85,7 @@ private fun decideEnd(reading: SessionReading, recorded: RecordedState, settings
             ?: readyIn(result).takeIf { (reading.exitCode ?: 0) == 0 }
             ?: refusal?.let { Park(REVIEW_CAP, it) }
             ?: if (result.startsWith("stuck ")) MarkStuck(result.removePrefix("stuck ")) else null
-    return outcome?.let(::listOf) ?: resume(reason, recorded.resumes, settings[Setting.MAX_RESUMES])
+    return outcome?.let(::listOf) ?: resume(reason, reading.session.record.resumes, settings[Setting.MAX_RESUMES])
 }
 
 private fun parkFor(

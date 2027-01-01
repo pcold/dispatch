@@ -13,6 +13,7 @@ import dev.pmcb.dispatch.observed.RecordedState
 import dev.pmcb.dispatch.observed.record
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.shouldBe
 
 private const val NO_RESULT = "without a valid DISPATCH_RESULT"
@@ -146,16 +147,22 @@ class EndedSessionSpec : FunSpec({
 
         fun decideAfter(resumes: Int, limit: String) =
             decide(
-                ended(exitCode = 1),
-                RecordedState(resumes = resumes),
+                ended(exitCode = 1, record = record().copy(resumes = resumes)),
                 settings = Settings(limits + (Setting.MAX_RESUMES to limit)),
-            )
+            ).dropLast(1)
 
-        decideAfter(0, "") shouldBe resumed(reason)
-        decideAfter(1, "") shouldBe resumed(reason, resumes = 2)
-        decideAfter(2, "") shouldBe after(MarkStuck("$reason, after 2 resumes"))
-        decideAfter(3, "2") shouldBe after(MarkStuck("$reason, after 3 resumes"))
-        decideAfter(0, "0") shouldBe after(MarkStuck("$reason, after 0 resumes"))
+        decideAfter(0, "") shouldBe resumed(reason).dropLast(1)
+        decideAfter(1, "") shouldBe resumed(reason, resumes = 2).dropLast(1)
+        decideAfter(2, "") shouldBe listOf(MarkStuck("$reason, after 2 resumes"))
+        decideAfter(3, "2") shouldBe listOf(MarkStuck("$reason, after 3 resumes"))
+        decideAfter(0, "0") shouldBe listOf(MarkStuck("$reason, after 0 resumes"))
+    }
+
+    test("an end that is decided again after its resume was stored counts as one resume") {
+        val last = ended(exitCode = 1, record = record().copy(resumes = 1))
+        val resume = Resume(2, "exit code 1 $NO_RESULT")
+
+        listOf(1, 2).forEach { stored -> decide(last, RecordedState(resumes = stored)) shouldContain resume }
     }
 
     test("a session that is gone without an exit code is resumed") {

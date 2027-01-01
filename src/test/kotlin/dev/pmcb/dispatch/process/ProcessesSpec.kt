@@ -69,10 +69,12 @@ class ProcessesSpec : FunSpec({
                 start("claude", id, "-p"),
                 start("claude", "-p", "--resume", "${id}0"),
                 start("claude", "-p", "--resume", "${UUID.randomUUID()}"),
+                start("claude", "-p", "''"),
             )
         try {
             eventually(20.seconds) { Processes().ofSession(id) shouldContainExactlyInAnyOrder sessions }
             Processes().ofSession("${UUID.randomUUID()}").shouldBeEmpty()
+            Processes().ofSession("").shouldBeEmpty()
         } finally {
             (sessions + others).mapNotNull { ProcessHandle.of(it).getOrNull() }.forEach { process ->
                 process.descendants().forEach { it.destroyForcibly() }

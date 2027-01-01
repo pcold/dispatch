@@ -26,6 +26,7 @@ internal data class SessionRecord(
     val session: String,
     val log: String,
     val startedAt: Instant,
+    val resumes: Int = 0,
     val timers: StopTimers = StopTimers(),
     val stopReason: String? = null,
     val isDecided: Boolean = false,
