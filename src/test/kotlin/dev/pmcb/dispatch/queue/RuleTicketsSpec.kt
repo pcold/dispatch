@@ -292,6 +292,25 @@ class RuleTicketsSpec : FunSpec({
         }
     }
 
+    test("a marker counts only as a whole line") {
+        ruleTest {
+            val line = "`${MARKER}naming`"
+            val quotes = listOf("The lint of $line misses files.", "$line is wrong.", "- $line")
+            server.filed += quotes.map { FiledIssue("a", "ABC-1", "Follow-up", it, state = "backlog") }
+            found("naming", 1, 2)
+            file() shouldBe listOf("ABC-101")
+            fileOf("ABC-1").exists() shouldBe false
+        }
+        ruleTest {
+            val text = "`${MARKER}docs` is no rule.\r\n`${MARKER}naming`  \r\nMore text."
+            server.filed += FiledIssue("a", "ABC-1", TITLE, text, state = "canceled")
+            found("naming", 1, 2)
+            found("docs", 1, 2)
+            file() shouldBe listOf("ABC-101")
+            server.filed.last().title shouldBe "${TITLE}docs"
+        }
+    }
+
     test("a request that fails is tried again in the next tick") {
         ruleTest {
             found("naming", 1, 2)

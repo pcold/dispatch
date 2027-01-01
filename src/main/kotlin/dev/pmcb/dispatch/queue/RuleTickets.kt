@@ -51,15 +51,12 @@ internal class RuleTickets(
         val (teams, issues) = answer.orElse { return logNotAsked(it) }
         val teamId = teams.nodes.firstOrNull()?.id ?: return logNotAsked("it has no team $team")
         if (issues.pageInfo.hasNextPage) return logNotAsked("more issues than the engine reads")
-        val earlier = issues.nodes.groupBy { it.category }
         return recurring.toSortedMap().flatMap { (category, found) ->
-            val known = earlier[category].orEmpty()
+            val known = issues.nodes.filter { it.hasLine("`$marker$category`") }
             val issue = known.find { it.isWaiting } ?: create(category, found, known, teamId)
             listOfNotNull(issue?.identifier?.takeIf { isTicket(it, team) && hasFile(issue, category) })
         }
     }
-
-    private val RuleIssue.category: String get() = description.orEmpty().substringAfter(marker).substringBefore('`')
 
     private fun pastFindings(): List<PastFinding> =
         when (val history = gitHub.reviewHistory()) {
@@ -171,4 +168,6 @@ private data class RuleIssue(
     val state: State,
 ) {
     val isWaiting: Boolean get() = state.stateType.isBeforeStart
+
+    fun hasLine(line: String): Boolean = description.orEmpty().lines().any { it.trimEnd() == line }
 }

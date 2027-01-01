@@ -1009,11 +1009,13 @@ not answer, no issue counts as ready, so all ticket files are in the order of th
 It can also file [rules against recurring findings](#rules-against-recurring-findings), but no command uses this yet. It
 keeps no `findings.jsonl` and no `rules/`. Each time, it reads the findings of the latest 50 pull requests whose branch
 starts with `BRANCH_PREFIX`, with up to 50 threads and 50 comments of each. It finds the issues of a category by a line
-in their description, such as `dispatch-rule:<owner>/<repo>:naming`, so do not change that line. After Done, findings
-that are newer than the completion count. The id of an issue follows from the category and the last completion, so
-Linear refuses a second one. To decline a rule, cancel its issue. If you delete it instead, the engine asks for the same
-id again and logs each refusal. A failed request is tried again the next time, not after an hour. While the category
-still recurs and its issue has not started, the engine writes a missing or empty ticket file again.
+of their description that has only the marker in backticks, such as `` `dispatch-rule:<owner>/<repo>:naming` ``. Do not
+change that line. The rule issues that `dispatch.sh` filed do not have it. Before you switch a project, add the line to
+all of them, also to the canceled and completed ones. Otherwise the engine files their categories again. After Done,
+findings that are newer than the completion count. The id of an issue follows from the category and the last completion,
+so Linear refuses a second one. To decline a rule, cancel its issue. If you delete it instead, the engine asks for the
+same id again and logs each refusal. A failed request is tried again the next time, not after an hour. While the
+category still recurs and its issue has not started, the engine writes a missing or empty ticket file again.
 
 It can also install the [push guard](#files-in-dispatch_home), with its own hook files, and run as its `pre-push` hook.
 No command uses this yet, and `dispatch.sh` does not accept these hooks. Do not use them for a session yet, because they
