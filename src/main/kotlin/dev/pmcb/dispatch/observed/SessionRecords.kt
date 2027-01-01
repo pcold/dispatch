@@ -2,14 +2,15 @@ package dev.pmcb.dispatch.observed
 
 import dev.pmcb.dispatch.Setting
 import dev.pmcb.dispatch.Settings
+import dev.pmcb.dispatch.entries
 import dev.pmcb.dispatch.github.Answer
 import dev.pmcb.dispatch.process.Processes
+import dev.pmcb.dispatch.replaceText
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.util.UUID
 import kotlin.io.path.createParentDirectories
 import kotlin.time.Instant
@@ -50,12 +51,7 @@ internal class SessionRecords(settings: Settings, private val processes: Process
         if (link != null && !Files.isSymbolicLink(link)) {
             Files.createSymbolicLink(link.createParentDirectories(), own)
         }
-        val draft = own.resolve("${record.ticket}.json.new").createParentDirectories()
-        draft.toFile().outputStream().use { file ->
-            file.write(recordJson.encodeToString(record).toByteArray())
-            file.fd.sync()
-        }
-        Files.move(draft, own.resolve("${record.ticket}.json"), ATOMIC_MOVE)
+        own.resolve("${record.ticket}.json").replaceText(recordJson.encodeToString(record))
     }
 
     fun read(): Answer<Sessions> =
@@ -88,6 +84,3 @@ internal inline fun <T> answerFrom(source: String, read: () -> T): Answer<T> =
     } catch (damaged: IllegalArgumentException) {
         Answer.Missing("cannot read $source: ${damaged.message?.substringBefore('\n')}")
     }
-
-private fun File.entries(): List<File> =
-    if (exists()) listFiles()?.toList() ?: throw IOException("cannot list $this") else emptyList()

@@ -71,8 +71,8 @@ private class Tick(val git: GitSandbox) {
         val branch = words[words.indexOf("--head") + 1]
         val listed =
             pulls[branch]?.let { state ->
-                """{"number":7,"title":"x","state":"$state","headRefName":"$branch","headRefOid":"$HEAD",""" +
-                    """"isDraft":false,"isCrossRepository":false}"""
+                """{"number":7,"title":"x","state":"$state","headRefName":"$branch","baseRefName":"main",""" +
+                    """"headRefOid":"$HEAD","isDraft":false,"isCrossRepository":false}"""
             }
         return Outcome(0, "[${listed.orEmpty()}]")
     }

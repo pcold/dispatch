@@ -19,8 +19,8 @@ private fun listed(
     state: String = "MERGED",
     fork: Boolean = false,
 ): String =
-    """{"number":$number,"title":"$title","state":"$state","headRefName":"$branch","headRefOid":"$HEAD",""" +
-        """"isDraft":false,"isCrossRepository":$fork}"""
+    """{"number":$number,"title":"$title","state":"$state","headRefName":"$branch","baseRefName":"main",""" +
+        """"headRefOid":"$HEAD","isDraft":false,"isCrossRepository":$fork}"""
 
 private fun List<String>.isRecent() = "sort:updated-desc" in this
 
@@ -116,8 +116,9 @@ class GitHubReaderSpec : FunSpec({
     test("the open pull requests are those of the repository without forks") {
         val fork = listed(number = 8, state = "OPEN", fork = true)
         val gitHub = answering("[${listed(state = "OPEN")},$fork]")
+        val open = PullRequestState.OPEN
         gitHub.reader().openPullRequests().known() shouldBe
-            listOf(ListedPullRequest(7, "x", PullRequestState.OPEN, "other", HEAD, isDraft = false, isFork = false))
+            listOf(ListedPullRequest(7, "x", open, "other", "main", HEAD, isDraft = false, isFork = false))
         gitHub.calls.single().shouldContainInOrder("-R", "example-owner/example-repo")
         gitHub.calls.single().shouldContainInOrder("--state", "open", "--limit", "1000")
     }

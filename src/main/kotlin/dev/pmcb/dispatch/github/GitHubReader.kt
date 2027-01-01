@@ -13,7 +13,8 @@ import kotlinx.serialization.json.DecodeSequenceMode
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeToSequence
 
-private const val LISTED_FIELDS = "number,title,state,headRefName,headRefOid,isDraft,isCrossRepository"
+private const val LISTED_FIELDS =
+    "number,title,state,headRefName,baseRefName,headRefOid,isDraft,isCrossRepository"
 
 private val gitHubJson =
     Json {
@@ -27,6 +28,7 @@ internal data class ListedPullRequest(
     val title: String,
     val state: PullRequestState,
     @SerialName("headRefName") val branch: String,
+    @SerialName("baseRefName") val base: String,
     @SerialName("headRefOid") val head: String,
     val isDraft: Boolean,
     @SerialName("isCrossRepository") val isFork: Boolean,
