@@ -1,0 +1,210 @@
+package dev.pmcb.dispatch.state
+
+import dev.pmcb.dispatch.FakeLinear
+import dev.pmcb.dispatch.Linear
+import dev.pmcb.dispatch.LinearComment
+import dev.pmcb.dispatch.Secret
+import dev.pmcb.dispatch.github.Answer
+import dev.pmcb.dispatch.github.FIX
+import dev.pmcb.dispatch.github.FakeGitHub
+import dev.pmcb.dispatch.github.Findings
+import dev.pmcb.dispatch.github.HEAD
+import dev.pmcb.dispatch.github.OWN_STATUS
+import dev.pmcb.dispatch.github.checks
+import dev.pmcb.dispatch.github.comment
+import dev.pmcb.dispatch.github.engine
+import dev.pmcb.dispatch.github.known
+import dev.pmcb.dispatch.github.link
+import dev.pmcb.dispatch.github.missing
+import dev.pmcb.dispatch.github.nodes
+import dev.pmcb.dispatch.github.own
+import dev.pmcb.dispatch.github.pullRequest
+import dev.pmcb.dispatch.github.review
+import dev.pmcb.dispatch.github.status
+import dev.pmcb.dispatch.process.Outcome
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.shouldBe
+
+private const val TICKET = "ABC-1"
+private val held = Hold(head = null, isHeld = true)
+private val parked = Parked(HEAD, "awaiting-human", "Which key, A or ghp_secret1?", inputs = null)
+
+private class StoreTest {
+    val linear = FakeLinear()
+    val onPulls = mutableMapOf<Int, MutableList<String>>()
+    val statuses = mutableListOf<List<String>>()
+    val gitHub = FakeGitHub(::answer)
+    val store get() = StateStore(gitHub.reader(), gitHub.writer(), Linear(linear, Secret("lin_secret")) {})
+
+    init {
+        linear.issues[TICKET] = "started"
+    }
+
+    private fun answer(words: List<String>): Outcome {
+        val path = words[2]
+        when {
+            path == "view" -> return Outcome(0, comments(*onPulls[words[3].toInt()].orEmpty().toTypedArray()))
+            "/statuses/" in path -> statuses += words.drop(2)
+            else -> {
+                val number = path.removeSuffix("/comments").substringAfterLast('/').toInt()
+                val body = words.first { it.startsWith("body=") }.removePrefix("body=")
+                onPulls.getOrPut(number, ::mutableListOf) += own(body)
+            }
+        }
+        return Outcome(0)
+    }
+
+    fun read(vararg pulls: Int) = store.read(TICKET, pulls.toList()).known()
+
+    fun write(vararg records: StateRecord, pulls: List<Int> = listOf(7)) =
+        store.write(read(*pulls.toIntArray()), TICKET, pulls, records.toList())
+}
+
+private fun comments(vararg comments: String) = """{"comments":[${comments.joinToString(",")}]}"""
+
+private fun shown(state: TicketState, own: String?): List<List<String>> {
+    val status = own?.let { """{"context":$it}""" } ?: "null"
+    val commits = checks().replace("\"oid\"", "\"status\":$status,\"oid\"")
+    return StoreTest().apply { store.show(pullRequest("commits" to commits), state).known() }.statuses
+}
+
+private fun posted(state: String, description: String) =
+    listOf(
+        "repos/example-owner/example-repo/statuses/$HEAD", "--silent",
+        "-f", "context=$OWN_STATUS", "-f", "state=$state", "-f", "description=$description",
+    )
+
+class StateStoreSpec : FunSpec({
+    test("records are kept on the pull request and a later tick reads them") {
+        StoreTest().run {
+            val written = write(held, parked).known()
+            read(7) shouldBe written
+            written.parked?.detail shouldBe "Which key, A or [redacted]?"
+            onPulls.getValue(7) shouldHaveSize 1
+            linear.comments.shouldBeEmpty()
+        }
+    }
+
+    test("a repeated write adds nothing") {
+        StoreTest().run {
+            repeat(3) { write(held, parked, localReview(HEAD, 1)) }
+            onPulls.getValue(7) shouldHaveSize 1
+            repeat(3) { write(ReviewReset(HEAD)) }
+            onPulls.getValue(7) shouldHaveSize 2
+            write(Hold(head = null, isHeld = false))
+            write(held)
+            onPulls.getValue(7) shouldHaveSize 4
+            read(7).isHeld shouldBe true
+        }
+    }
+
+    test("a ticket without a pull request keeps its records on its Linear issue") {
+        StoreTest().run {
+            write(held, pulls = emptyList()).known().isHeld shouldBe true
+            write(held, pulls = emptyList())
+            linear.comments.map { it.issue } shouldBe listOf(TICKET)
+            onPulls.keys.shouldBeEmpty()
+            read().isHeld shouldBe true
+            write(held).known().isHeld shouldBe true
+            onPulls.keys.shouldBeEmpty()
+        }
+    }
+
+    test("the newest pull request gets the records and wins over the issue and the older ones") {
+        StoreTest().run {
+            write(Attempt(null, 1, isAskedForEdgeCases = false), pulls = emptyList())
+            write(Attempt(HEAD, 2, isAskedForEdgeCases = false), ciReview(7, 1, HEAD, 3))
+            write(Attempt(FIX, 3, isAskedForEdgeCases = true), ciReview(8, 1, FIX, 2), pulls = listOf(8, 7))
+            onPulls.mapValues { it.value.size } shouldBe mapOf(7 to 1, 8 to 1)
+            read(8, 7).attempt?.number shouldBe 3
+            read(7, 8).reviews.map { it.defects }.shouldContainExactly(3, 2)
+        }
+    }
+
+    test("only the comments of the account of the engine are records") {
+        StoreTest().run {
+            val body = commentOf(listOf(held))
+            onPulls[7] = mutableListOf(comment(body), comment(body, login = null), own("🤖 dispatch: x"))
+            linear.comments += LinearComment(TICKET, body, isMine = false)
+            linear.comments += LinearComment(TICKET, body, isMine = null)
+            read(7) shouldBe TicketState()
+        }
+    }
+
+    test("the records of every page of an issue count") {
+        StoreTest().run {
+            repeat(120) { write(Resumes(null, it), pulls = emptyList()) }
+            read().resumes?.count shouldBe 119
+        }
+    }
+
+    test("no answer from GitHub or Linear is no state") {
+        StoreTest().run {
+            listOf("", "{}", """{"comments":null}""", """{"comments":[{}]}""").forEach {
+                gitHub.answer = { _ -> Outcome(0, it) }
+                store.read(TICKET, listOf(7)).missing()
+            }
+            gitHub.answer = { Outcome(1, errors = "HTTP 502\n") }
+            store.read(TICKET, listOf(7)).missing() shouldBe "HTTP 502"
+            store.write(TicketState(), TICKET, listOf(7), listOf(held)).missing() shouldBe "HTTP 502"
+            store.read("ABC-2", emptyList()).missing() shouldBe "Entity not found: Issue"
+            store.write(TicketState(), "ABC-2", emptyList(), listOf(held)).missing() shouldBe "Entity not found: Issue"
+            StateStore(gitHub.reader(), gitHub.writer(), Linear(linear, key = null) {})
+                .read(TICKET, emptyList()).missing() shouldBe "Linear gave no answer"
+        }
+    }
+
+    test("a record does not answer a finding or a comment that it mentions") {
+        val finding = review("**NIT** No.", id = "issuecomment-12")
+        val question = comment("Why?", id = "issuecomment-13")
+        val text = "${link("issuecomment-12")} ${link("issuecomment-13")} ${FIX.take(7)}"
+        val record = commentOf(listOf(localReview(HEAD, 1).copy(text = text)))
+
+        fun gate(answer: String) =
+            Findings(pullRequest("comments" to nodes(finding, question, answer)), listOf("NIT"), defersNits = false)
+        gate(own(record)).run {
+            all.single().isAddressed shouldBe false
+            unanswered.map { it.url }.shouldContainExactly(link("issuecomment-13"))
+        }
+        gate(engine(text)).run { all.single().isAddressed to unanswered.size } shouldBe (true to 0)
+    }
+
+    test("the commit status shows why a ticket is parked") {
+        val note = "awaiting-human: Which key, A or [redacted]?"
+        val state = TicketState() + parked
+        shown(state, own = null) shouldBe listOf(posted("failure", note))
+        shown(state, status(OWN_STATUS, "SUCCESS", note)) shouldBe listOf(posted("failure", note))
+        shown(state, status(OWN_STATUS, "FAILURE", "other")) shouldBe listOf(posted("failure", note))
+        shown(state, status(OWN_STATUS, "FAILURE", description = null)) shouldBe listOf(posted("failure", note))
+        shown(state, status(OWN_STATUS, "FAILURE", note)).shouldBeEmpty()
+    }
+
+    test("the commit status is one short line") {
+        shown(TicketState() + parked.copy(rule = "review-cap", detail = ""), own = null) shouldBe
+            listOf(posted("failure", "review-cap"))
+        shown(TicketState() + parked.copy(rule = "x", detail = "a\r\n\u0000 b"), own = null) shouldBe
+            listOf(posted("failure", "x: a b"))
+        shown(TicketState() + parked.copy(rule = "x", detail = "a".repeat(136) + " b"), own = null) shouldBe
+            listOf(posted("failure", "x: ${"a".repeat(136)}"))
+    }
+
+    test("only a failure ends when the ticket is not parked") {
+        val unparked = TicketState() + parked + Unparked(HEAD, ParkInput.BASE)
+        listOf(TicketState(), unparked).forEach { state ->
+            shown(state, status(OWN_STATUS, "FAILURE", "x")) shouldBe listOf(posted("success", "not parked"))
+            shown(state, status(OWN_STATUS, "SUCCESS", "x")).shouldBeEmpty()
+            shown(state, own = null).shouldBeEmpty()
+            shown(state, own = "null").shouldBeEmpty()
+        }
+    }
+
+    test("a commit status that GitHub refuses is reported") {
+        StoreTest().run {
+            gitHub.answer = { Outcome(1) }
+            store.show(pullRequest(), TicketState() + parked) shouldBe Answer.Missing("gh gave no reason")
+        }
+    }
+})

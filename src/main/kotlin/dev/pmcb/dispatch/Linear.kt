@@ -22,6 +22,11 @@ private const val STATE_AND_TEAM =
         "team { states(filter: {type: {eq: \"started\"}}) { nodes { id name position } } } } }"
 private const val MOVE =
     "mutation(\$id: String!, \$state: String!) { issueUpdate(id: \$id, input: {stateId: \$state}) { success } }"
+private const val COMMENTS =
+    "query(\$id: String!, \$after: String) { issue(id: \$id) { comments(first: 100, after: \$after) { " +
+        "nodes { body url user { isMe } } pageInfo { hasNextPage endCursor } } } }"
+private const val COMMENT =
+    "mutation(\$id: String!, \$body: String!) { commentCreate(input: {issueId: \$id, body: \$body}) { success } }"
 private val endpoint = URI("https://api.linear.app/graphql")
 private val timeLimit = 10.seconds
 private val controlCharacter = Regex("\\p{Cc}")
@@ -76,6 +81,28 @@ internal class Linear(
             is LinearAnswer.Missing -> logNotMoved(ticket, answer.reason)
         }
     }
+
+    fun ownComments(ticket: String, after: String? = null): LinearAnswer<List<OwnComment>> {
+        val variables = listOfNotNull("id" to ticket, after?.let { "after" to it }).toMap()
+        val page =
+            when (val answer = ask(serializer<CommentsData>(), COMMENTS, variables)) {
+                is LinearAnswer.Received -> answer.value.issue.comments
+                is LinearAnswer.Missing -> return answer
+            }
+        val own = page.nodes.asReversed().filter { it.user?.isMe == true }.map { OwnComment(it.url, it.body) }
+        val next = page.pageInfo.endCursor?.takeIf { page.pageInfo.hasNextPage } ?: return LinearAnswer.Received(own)
+        return when (val older = ownComments(ticket, next)) {
+            is LinearAnswer.Received -> LinearAnswer.Received(older.value + own)
+            is LinearAnswer.Missing -> older
+        }
+    }
+
+    fun comment(ticket: String, body: String): LinearAnswer<Unit> =
+        when (val answer = ask(serializer<CommentData>(), COMMENT, mapOf("id" to ticket, "body" to body))) {
+            is LinearAnswer.Received ->
+                if (answer.value.commentCreate.success) LinearAnswer.Received(Unit) else LinearAnswer.Missing(null)
+            is LinearAnswer.Missing -> answer
+        }
 
     private fun <T> ask(
         type: DeserializationStrategy<T>,
@@ -161,7 +188,28 @@ private data class TeamData(val issue: Issue) {
 }
 
 @Serializable
-private data class MoveData(val issueUpdate: Result) {
+private data class MoveData(val issueUpdate: Result)
+
+@Serializable
+private data class CommentData(val commentCreate: Result)
+
+@Serializable
+private data class Result(val success: Boolean)
+
+@Serializable
+private data class CommentsData(val issue: Issue) {
     @Serializable
-    data class Result(val success: Boolean)
+    data class Issue(val comments: Comments)
+
+    @Serializable
+    data class Comments(val nodes: List<Comment>, val pageInfo: PageInfo)
+
+    @Serializable
+    data class Comment(val body: String, val url: String, val user: User?)
+
+    @Serializable
+    data class User(val isMe: Boolean)
+
+    @Serializable
+    data class PageInfo(val hasNextPage: Boolean, val endCursor: String?)
 }

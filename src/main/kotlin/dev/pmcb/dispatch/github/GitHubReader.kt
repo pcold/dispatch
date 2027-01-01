@@ -1,5 +1,6 @@
 package dev.pmcb.dispatch.github
 
+import dev.pmcb.dispatch.OwnComment
 import dev.pmcb.dispatch.Setting
 import dev.pmcb.dispatch.Settings
 import dev.pmcb.dispatch.process.Command
@@ -33,6 +34,12 @@ internal data class ListedPullRequest(
     fun isOf(ticket: String): Boolean = title.startsWith("$ticket:") || branch.contains("/$ticket-", ignoreCase = true)
 }
 
+@Serializable
+private data class Commented(val comments: List<Written>) {
+    @Serializable
+    data class Written(val viewerDidAuthor: Boolean, val url: String, val body: String)
+}
+
 internal class GitHubReader(private val runner: ProcessRunner, private val settings: Settings) {
     private val answered = mutableMapOf<List<String>, Outcome>()
 
@@ -47,6 +54,12 @@ internal class GitHubReader(private val runner: ProcessRunner, private val setti
             )
         return answerOf(listOf("api", "graphql", "--paginate") + variables, ::pullRequestOf)
     }
+
+    fun ownComments(number: Int): Answer<List<OwnComment>> =
+        answerOf(listOf("pr", "view", "$number", "-R", settings[Setting.GH_REPO], "--json", "comments")) { output ->
+            gitHubJson.decodeFromString<Commented>(output).comments
+                .filter { it.viewerDidAuthor }.map { OwnComment(it.url, it.body) }
+        }
 
     fun openPullRequests(): Answer<List<ListedPullRequest>> =
         list("--state", "open", "--limit", "1000") { listed -> listed.filterNot { it.isFork } }
@@ -80,7 +93,7 @@ internal class GitHubReader(private val runner: ProcessRunner, private val setti
     @Suppress("CaughtExceptionLogging") // -- the caller logs the reason
     private fun <T> answerOf(words: List<String>, read: (String) -> T): Answer<T> {
         val outcome = answered[words] ?: runner.run(Command(listOf("gh") + words))
-        if (!outcome.succeeded) return Answer.Missing(outcome.errors.trim().ifEmpty { "gh gave no reason" })
+        if (!outcome.succeeded) return Answer.Missing(outcome.refusal)
         answered[words] = outcome
         return try {
             Answer.Known(read(outcome.output))
@@ -89,6 +102,8 @@ internal class GitHubReader(private val runner: ProcessRunner, private val setti
         }
     }
 }
+
+internal val Outcome.refusal: String get() = errors.trim().ifEmpty { "gh gave no reason" }
 
 @OptIn(ExperimentalSerializationApi::class)
 private fun pullRequestOf(output: String): PullRequest {
