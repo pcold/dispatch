@@ -45,7 +45,7 @@ internal class GitHubReader(private val runner: ProcessRunner, private val setti
                 "-F", "pr=$number",
                 "-f", "query=$PULL_REQUEST_QUERY",
             )
-        return ask(listOf("api", "graphql", "--paginate") + variables, ::pullRequestOf)
+        return answerOf(listOf("api", "graphql", "--paginate") + variables, ::pullRequestOf)
     }
 
     fun openPullRequests(): Answer<List<ListedPullRequest>> =
@@ -74,11 +74,11 @@ internal class GitHubReader(private val runner: ProcessRunner, private val setti
 
     private fun <T> list(vararg filters: String, read: (List<ListedPullRequest>) -> T): Answer<T> {
         val words = listOf("pr", "list", "-R", settings[Setting.GH_REPO], *filters, "--json", LISTED_FIELDS)
-        return ask(words) { output -> read(gitHubJson.decodeFromString(output)) }
+        return answerOf(words) { output -> read(gitHubJson.decodeFromString(output)) }
     }
 
     @Suppress("CaughtExceptionLogging") // -- the caller logs the reason
-    private fun <T> ask(words: List<String>, read: (String) -> T): Answer<T> {
+    private fun <T> answerOf(words: List<String>, read: (String) -> T): Answer<T> {
         val outcome = answered[words] ?: runner.run(Command(listOf("gh") + words))
         if (!outcome.succeeded) return Answer.Missing(outcome.errors.trim().ifEmpty { "gh gave no reason" })
         answered[words] = outcome
