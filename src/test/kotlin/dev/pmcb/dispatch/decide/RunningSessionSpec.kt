@@ -7,7 +7,6 @@ import dev.pmcb.dispatch.decide.SessionAction.SaveRecord
 import dev.pmcb.dispatch.decide.SessionAction.StopProcesses
 import dev.pmcb.dispatch.github.HEAD
 import dev.pmcb.dispatch.observed.LIVING
-import dev.pmcb.dispatch.observed.RecordedState
 import dev.pmcb.dispatch.observed.SessionRecord
 import dev.pmcb.dispatch.observed.TicketStatus
 import dev.pmcb.dispatch.observed.TicketStatus.Plain
@@ -139,7 +138,7 @@ class RunningSessionSpec : FunSpec({
     test("a session is decided only once") {
         val decided = (decide(ended()).last() as SaveRecord).record
 
-        decide(ended(record = decided), RecordedState(resumes = 1)).shouldBeEmpty()
+        decide(ended(record = decided)).shouldBeEmpty()
     }
 
     test("a stuck ticket is retried with all resumes when it is queued again and not held") {

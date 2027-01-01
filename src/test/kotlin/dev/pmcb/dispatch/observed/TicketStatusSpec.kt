@@ -22,7 +22,7 @@ class TicketStatusSpec : FunSpec({
     val unknown = Answer.Missing("no answer")
     val running = ObservedSession(record(), isRunning = true)
     val ended = ObservedSession(record().copy(isDecided = true), isRunning = false)
-    val reported = RecordedState(attempts = 1, reportedHead = HEAD)
+    val reported = RecordedState(attempts = 1, reportedHead = HEAD, isReportChecked = true)
     val confirmed = reported.copy(confirmedHead = HEAD)
 
     fun checkout(worktree: Worktree) = Answer.Known(TicketCheckout(folder, worktree, null, null, null, 0))
@@ -50,7 +50,7 @@ class TicketStatusSpec : FunSpec({
             queued.copy(session = Answer.Known(ended)) to Plain.WAITING,
             open.copy(recorded = recorded(reported.copy(stuck = "no luck"))) to TicketStatus.Stuck("no luck"),
             open.copy(recorded = recorded(reported.copy(parked = "nit-hold"))) to TicketStatus.Parked("nit-hold"),
-            open.copy(session = Answer.Known(ended)) to Plain.DONE,
+            open.copy(recorded = recorded(reported.copy(isReportChecked = false))) to Plain.DONE,
             open to Plain.IN_REVIEW,
             open.copy(recorded = recorded(confirmed)) to Plain.READY_TO_MERGE,
             merged to Plain.MERGED,
@@ -86,6 +86,14 @@ class TicketStatusSpec : FunSpec({
         val undecided = Answer.Known(ObservedSession(record(), isRunning = false))
         listOf(queued, open, merged).forEach {
             it.copy(session = undecided).shouldBe(TicketStatus.Running(record()))
+        }
+    }
+
+    test("a ticket is done only until its report is checked although the record of its session stays") {
+        listOf(null, ended).map { open.copy(session = Answer.Known(it)) }.forEach { ticket ->
+            ticket.copy(recorded = recorded(confirmed.copy(isReportChecked = false))).shouldBe(Plain.DONE)
+            ticket.shouldBe(Plain.IN_REVIEW)
+            ticket.copy(recorded = recorded(confirmed)).shouldBe(Plain.READY_TO_MERGE)
         }
     }
 

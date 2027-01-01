@@ -30,11 +30,11 @@ internal data class ObservedPullRequest(val number: Int, val content: PullReques
 internal data class RecordedState(
     val attempts: Int = 0,
     val reportedHead: String? = null,
+    val isReportChecked: Boolean = false,
     val confirmedHead: String? = null,
     val parked: String? = null,
     val stuck: String? = null,
     val isHeld: Boolean = false,
-    val resumes: Int = 0,
     val finishedBlockers: Set<String> = emptySet(),
 )
 
@@ -67,7 +67,7 @@ internal data class ObservedTicket(
             recorded.stuck != null -> Known(TicketStatus.Stuck(recorded.stuck))
             pull == null || recorded.reportedHead == null ->
                 unreportedStatus(wasStarted = recorded.attempts > 0 || ended != null)
-            ended != null -> Known(Plain.DONE)
+            !recorded.isReportChecked -> Known(Plain.DONE)
             pull.isMergeableAt(recorded.confirmedHead) -> Known(Plain.READY_TO_MERGE)
             else -> Known(Plain.IN_REVIEW)
         }

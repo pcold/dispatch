@@ -160,9 +160,8 @@ class EndedSessionSpec : FunSpec({
 
     test("an end that is decided again after its resume was stored counts as one resume") {
         val last = ended(exitCode = 1, record = record().copy(resumes = 1))
-        val resume = Resume(2, "exit code 1 $NO_RESULT")
 
-        listOf(1, 2).forEach { stored -> decide(last, RecordedState(resumes = stored)) shouldContain resume }
+        repeat(2) { decide(last) shouldContain Resume(2, "exit code 1 $NO_RESULT") }
     }
 
     test("a session that is gone without an exit code is resumed") {

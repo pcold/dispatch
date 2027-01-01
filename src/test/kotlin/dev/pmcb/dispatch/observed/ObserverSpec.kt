@@ -32,7 +32,8 @@ private class Tick(val git: GitSandbox) {
     val issue = LinearIssue(StateType.UNSTARTED, listOf("dispatch"), "dispatch", listOf("ABC-2"))
     var pulls = emptyMap<String, String>()
     var gitHubWorks = true
-    var recorded: Answer<RecordedState> = Answer.Known(RecordedState(attempts = 1, reportedHead = HEAD))
+    var recorded: Answer<RecordedState> =
+        Answer.Known(RecordedState(attempts = 1, reportedHead = HEAD, isReportChecked = true))
     private val processes = processesIn(git.root.resolve("proc"))
     private val runner =
         object : ProcessRunner {
