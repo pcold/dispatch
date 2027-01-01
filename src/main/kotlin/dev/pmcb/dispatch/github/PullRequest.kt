@@ -1,0 +1,146 @@
+package dev.pmcb.dispatch.github
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlin.time.Instant
+
+internal const val WORKER_MARK = "🤖 dispatch:"
+private val writers = setOf("OWNER", "MEMBER", "COLLABORATOR")
+private val silentStates = setOf("PENDING", "APPROVED", "DISMISSED")
+private const val COMMENT_FIELDS =
+    "author { login __typename } authorAssociation viewerDidAuthor createdAt url minimizedReason body"
+
+internal const val PULL_REQUEST_QUERY =
+    $$"""
+    query($owner: String!, $repo: String!, $pr: Int!, $endCursor: String) {
+      repository(owner: $owner, name: $repo) { pullRequest(number: $pr) {
+        state isDraft headRefName headRefOid isCrossRepository mergeStateStatus mergeable body bodyHTML
+        labels(first: 100) { totalCount nodes { name } }
+        timelineItems(last: 1, itemTypes: [READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT]) { nodes { __typename
+          ... on ReadyForReviewEvent { createdAt actor { login __typename } }
+          ... on ConvertToDraftEvent { createdAt actor { login __typename } }
+        } }
+        reviewThreads(first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes {
+          id isResolved path line originalLine
+          first: comments(first: 1) { nodes { $${COMMENT_FIELDS} } }
+          last: comments(last: 20) { nodes { state $${COMMENT_FIELDS} } }
+        } }
+        comments(last: 100) { totalCount nodes { $${COMMENT_FIELDS} } }
+        reviews(last: 100) { totalCount nodes { state $${COMMENT_FIELDS} } }
+        fixes: commits(last: 100) { nodes { commit { oid committedDate parents { totalCount } } } }
+        commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { totalCount nodes {
+          ... on CheckRun { name status conclusion startedAt
+            checkSuite { app { slug } workflowRun { event workflow { name } } } }
+          ... on StatusContext { context state createdAt description }
+        } } } } } }
+      } }
+    }
+    """
+
+@Serializable
+internal data class Page(val data: Data) {
+    @Serializable
+    data class Data(val repository: Repository)
+
+    @Serializable
+    data class Repository(val pullRequest: PullRequest)
+}
+
+@Serializable
+internal data class Connection<out T>(val nodes: List<T>, val totalCount: Int = nodes.size) {
+    val isComplete: Boolean get() = totalCount <= nodes.size
+}
+
+internal enum class PullRequestState { OPEN, MERGED, CLOSED }
+
+internal enum class Mergeable { MERGEABLE, CONFLICTING, UNKNOWN }
+
+@Serializable
+internal data class PullRequest(
+    val state: PullRequestState,
+    val isDraft: Boolean,
+    @SerialName("headRefName") val branch: String,
+    @SerialName("headRefOid") val head: String,
+    @SerialName("isCrossRepository") val isFork: Boolean,
+    val mergeable: Mergeable = Mergeable.UNKNOWN,
+    @SerialName("mergeStateStatus") val mergeState: String,
+    @SerialName("body") val description: String,
+    @SerialName("bodyHTML") val descriptionHtml: String,
+    val labels: Connection<Label>,
+    @SerialName("timelineItems") private val marks: Connection<Mark>,
+    @SerialName("reviewThreads") val threads: Connection<ReviewThread>,
+    val comments: Connection<Comment>,
+    val reviews: Connection<Comment> = Connection(emptyList()),
+    @SerialName("fixes") val commits: Connection<CommitNode<Commit>>,
+    @SerialName("commits") private val checked: Connection<CommitNode<CheckedCommit>>,
+) {
+    val lastMark: Mark? get() = marks.nodes.lastOrNull()
+    val checks: Checks get() = Checks(checked.nodes.lastOrNull()?.commit)
+}
+
+@Serializable
+internal data class Label(val name: String)
+
+@Serializable
+internal data class Actor(
+    val login: String,
+    @SerialName("__typename") val type: String,
+) {
+    val isPerson: Boolean get() = type == "User"
+}
+
+@Serializable
+internal data class Mark(
+    @SerialName("__typename") private val type: String,
+    @SerialName("createdAt") val at: Instant,
+    val actor: Actor?,
+) {
+    val isReady: Boolean get() = type == "ReadyForReviewEvent"
+}
+
+@Serializable
+internal data class ReviewThread(
+    val id: String,
+    val isResolved: Boolean,
+    val path: String,
+    val line: Int?,
+    val originalLine: Int?,
+    val first: Connection<Comment>,
+    val last: Connection<Comment>,
+) {
+    val place: String get() = listOfNotNull(path, line ?: originalLine).joinToString(":")
+    val lastComment: Comment? get() = last.nodes.lastOrNull()
+    val isLeftToEngine: Boolean get() = lastComment?.let { it.isByWorker || it.isByReview } == true
+    val unanswered: List<Comment> get() = last.nodes.takeLastWhile { !it.isByWorker }.filter { it.isByPerson }
+}
+
+@Serializable
+internal data class Comment(
+    val author: Actor?,
+    val authorAssociation: String?,
+    val viewerDidAuthor: Boolean,
+    val createdAt: Instant,
+    val url: String,
+    val minimizedReason: String?,
+    val body: String,
+    val state: String? = null,
+) {
+    val isByReview: Boolean get() = author?.login == "github-actions"
+    val isByWorker: Boolean get() = viewerDidAuthor && body.startsWith(WORKER_MARK)
+    val isByPerson: Boolean
+        get() =
+            author?.isPerson == true && authorAssociation in writers && !isByWorker &&
+                minimizedReason.isNullOrEmpty() && body.isNotBlank() && state !in silentStates
+
+    fun linksTo(comment: Comment): Boolean =
+        Regex("""(?U)${Regex.escape(comment.url.substringAfterLast('#'))}\b""") in body
+}
+
+@Serializable
+internal data class CommitNode<out T>(val commit: T)
+
+@Serializable
+internal data class Commit(val oid: String, val committedDate: Instant, val parents: Parents) {
+    @Serializable
+    data class Parents(val totalCount: Int)
+}
