@@ -12,6 +12,10 @@ internal class Git(private val runner: ProcessRunner, private val directory: Pat
         runner.run(Command(listOf("git", "-C", "$directory") + arguments))
 
     fun read(vararg arguments: String): String = attempt(*arguments).orThrow(arguments.joinToString(" ")).output
+
+    fun fetch() {
+        read("fetch", "-q", "--prune", "origin")
+    }
 }
 
 internal fun Outcome.orThrow(command: String): Outcome =

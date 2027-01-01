@@ -80,6 +80,17 @@ internal class GitSandbox : AutoCloseable {
         return origin.git("rev-parse", "main")
     }
 
+    fun releaseBranch(name: String): String {
+        origin.git("checkout", "-q", "-b", name)
+        origin.write("release", "")
+        origin.commit()
+        val head = origin.git("rev-parse", "HEAD")
+        origin.git("checkout", "-q", "main")
+        repository.git("fetch", "-q", "origin")
+        set(Setting.BASE_BRANCH, name)
+        return head
+    }
+
     fun forgetWorktree() {
         repository.git("worktree", "remove", "--force", "$folder")
         repository.git("branch", "-D", BRANCH)

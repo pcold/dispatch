@@ -73,13 +73,16 @@ class WorktreeReaderSpec : FunSpec({
         }
     }
 
-    test("a branch that was deleted on origin is not on origin") {
+    test("a branch that was deleted on origin is not on origin and its commits are unpushed") {
         gitSandbox {
             prepare()
+            commit("a", "1")
             push()
             origin.git("branch", "-D", BRANCH)
 
-            read().originHead shouldBe null
+            val checkout = read()
+
+            listOf(checkout.originHead, checkout.unpushed) shouldBe listOf(null, 1)
         }
     }
 

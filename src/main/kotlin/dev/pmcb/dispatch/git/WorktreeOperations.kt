@@ -35,7 +35,7 @@ internal class WorktreeOperations(private val runner: ProcessRunner, private val
 
     private fun create(checkout: TicketCheckout, stale: Registration?, ready: Ready): PrepareResult {
         val folder = "${ready.folder}"
-        repository.read("fetch", "-q", "origin")
+        repository.fetch()
         if (ready.folder.exists(NOFOLLOW_LINKS)) return Stuck(StuckReason.OTHER_DIRECTORY, folder)
         val isNew = checkout.localHead == null && checkout.originHead == null
         if (isNew && !isBaseOnOrigin()) return Stuck(StuckReason.NO_WORKTREE, "$base does not exist")
@@ -86,7 +86,7 @@ internal class WorktreeOperations(private val runner: ProcessRunner, private val
         val worktree = checkout.worktree as? Worktree.Created
         if (worktree?.branch != branch) return TicketWaits("${checkout.folder} is not a worktree on $branch")
         return ifGitFails(::TemporaryFailure) {
-            repository.read("fetch", "-q", "origin")
+            repository.fetch()
             if (isBaseOnOrigin()) {
                 ifGitFails(::TicketWaits) { mergeInto(Ready(branch, checkout.folder)) }
             } else {

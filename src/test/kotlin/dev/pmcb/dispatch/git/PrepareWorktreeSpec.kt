@@ -102,13 +102,26 @@ class PrepareWorktreeSpec : FunSpec({
                 val head = commit("a", "1")
                 push()
                 folder.deleteRecursively()
-                repository.git("config", "fetch.prune", "true")
                 if (target == null) origin.git("branch", "-D", BRANCH) else origin.git("branch", "-f", BRANCH, target)
 
                 prepare() shouldBe Stuck(StuckReason.NO_WORKTREE, "only the deleted worktree has commit $head")
 
                 repository.git("worktree", "list", "--porcelain") shouldContain head
             }
+        }
+    }
+
+    test("a commit that only a deleted base branch and a deleted worktree had is kept") {
+        gitSandbox {
+            prepare()
+            val head = releaseBranch("release/1")
+            inWorktree("checkout", "-q", "--detach", head)
+            folder.deleteRecursively()
+            origin.git("branch", "-D", "release/1")
+
+            prepare() shouldBe Stuck(StuckReason.NO_WORKTREE, "only the deleted worktree has commit $head")
+
+            repository.git("worktree", "list", "--porcelain") shouldContain head
         }
     }
 

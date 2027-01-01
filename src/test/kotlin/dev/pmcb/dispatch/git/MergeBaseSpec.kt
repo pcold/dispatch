@@ -237,15 +237,23 @@ class MergeBaseSpec : FunSpec({
         gitSandbox {
             prepare()
             commit("a", "1")
-            origin.git("checkout", "-q", "-b", "release/1")
-            origin.write("release", "")
-            origin.commit()
-            repository.git("fetch", "-q", "origin")
-            origin.git("checkout", "-q", "main")
+            releaseBranch("release/1")
             origin.git("branch", "-D", "release/1")
-            set(Setting.BASE_BRANCH, "release/1")
 
             waitsUnchanged() shouldBe "origin/release/1 does not exist"
+        }
+    }
+
+    test("a merge has the base branch that replaced one with the name of its folder on origin") {
+        gitSandbox {
+            prepare()
+            val head = releaseBranch("release")
+            origin.git("branch", "-m", "release", "release/1")
+            set(Setting.BASE_BRANCH, "release/1")
+
+            merge() shouldBe Ready(BRANCH, folder)
+
+            inWorktree("rev-parse", "HEAD") shouldBe head
         }
     }
 

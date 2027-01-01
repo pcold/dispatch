@@ -42,7 +42,8 @@ internal class WorktreeReader(private val runner: ProcessRunner, private val set
             }
         val localHead = local[branch]
         val worktreeHead = registration?.head ?: localHead
-        val unpushed = worktreeHead?.let { countUnpushed(localHead ?: it, it) } ?: 0
+        val goneBranch = branch?.takeUnless(origin::containsKey).orEmpty()
+        val unpushed = worktreeHead?.let { countUnpushed(localHead ?: it, it, goneBranch) } ?: 0
         return TicketCheckout(folder, worktree, branch, localHead, origin[branch], unpushed)
     }
 
@@ -66,8 +67,11 @@ internal class WorktreeReader(private val runner: ProcessRunner, private val set
         return Worktree.Created(registration.branch, registration.head, changes)
     }
 
-    private fun countUnpushed(branchHead: String, worktreeHead: String): Int =
-        repository.read("rev-list", "--count", branchHead, worktreeHead, "--not", "--remotes").trim().toInt()
+    private fun countUnpushed(branchHead: String, worktreeHead: String, goneBranch: String): Int {
+        val gone = "--exclude=origin/$goneBranch"
+        return repository.read("rev-list", "--count", branchHead, worktreeHead, "--not", gone, "--remotes")
+            .trim().toInt()
+    }
 
     private fun registeredWorktrees(): Map<Path, Registration> =
         repository.read("worktree", "list", "--porcelain", "-z").split("\u0000\u0000").drop(1)
