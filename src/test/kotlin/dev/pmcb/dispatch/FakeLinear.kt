@@ -29,6 +29,8 @@ private val refusals = setOf(ErrorType.InvalidSyntax, ErrorType.ValidationError)
 
 internal data class TeamState(val id: String, val name: String, val position: Double, val type: String = "started")
 
+internal data class LinearComment(val issue: String, val body: String, val isMine: Boolean?)
+
 internal class FakeLinear : HttpTransport {
     val issues = mutableMapOf<String, String>()
     var states =
@@ -37,6 +39,7 @@ internal class FakeLinear : HttpTransport {
             TeamState("review-uuid", "In Review", 1002.0),
             TeamState("progress-uuid", "In Progress", 2.0),
         )
+    val comments = mutableListOf<LinearComment>()
     var moveError: String? = null
     var disconnected: IOException? = null
     val fixedAnswers = ArrayDeque<HttpAnswer>()
@@ -66,14 +69,40 @@ internal class FakeLinear : HttpTransport {
         val dateTime = GraphQLScalarType.newScalar().name("DateTime").coercing(Scalars.GraphQLString.coercing).build()
         return RuntimeWiring.newRuntimeWiring().scalar(dateTime)
             .type("Query") { it.dataFetcher("issue", ::issue) }
-            .type("Mutation") { it.dataFetcher("issueUpdate", ::move) }
+            .type("Issue") { it.dataFetcher("comments", ::commentsOf) }
+            .type("Mutation") { it.dataFetcher("issueUpdate", ::move).dataFetcher("commentCreate", ::comment) }
             .type("Team") { it.dataFetcher("states", ::statesOfType) }
             .build()
     }
 
     private fun issue(call: DataFetchingEnvironment): Any {
         val type = issues[call.argument("id")] ?: return refusal("Entity not found: Issue")
-        return mapOf("state" to mapOf("type" to type), "team" to emptyMap<String, Any>())
+        val id = call.argument("id")
+        return mapOf("identifier" to id, "state" to mapOf("type" to type), "team" to emptyMap<String, Any>())
+    }
+
+    private fun commentsOf(call: DataFetchingEnvironment): Any {
+        val issue = call.getSource<Map<String, Any>>()?.get("identifier")
+        val newestFirst = comments.filter { it.issue == issue }.asReversed()
+        val start = call.getArgument<String>("after")?.toInt() ?: 0
+        val end = start + (call.getArgument<Int>("first") ?: 50)
+        val nodes =
+            newestFirst.drop(start).take(end - start).map { comment ->
+                mapOf(
+                    "body" to comment.body,
+                    "url" to "https://linear.app/x/issue/$issue#comment-1",
+                    "user" to comment.isMine?.let { mapOf("isMe" to it) },
+                )
+            }
+        val page = mapOf("hasNextPage" to (end < newestFirst.size), "endCursor" to "$end")
+        return mapOf("nodes" to nodes, "pageInfo" to page)
+    }
+
+    private fun comment(call: DataFetchingEnvironment): Any {
+        val issue = call.argument("input", "issueId")
+        if (issue !in issues) return refusal("Entity not found: Issue")
+        comments += LinearComment(issue, call.argument("input", "body"), isMine = true)
+        return mapOf("success" to true)
     }
 
     private fun statesOfType(call: DataFetchingEnvironment): Any {

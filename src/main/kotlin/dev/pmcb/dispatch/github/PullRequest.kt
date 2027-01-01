@@ -5,6 +5,7 @@ import kotlinx.serialization.Serializable
 import kotlin.time.Instant
 
 internal const val WORKER_MARK = "🤖 dispatch:"
+internal const val RECORD_HEADER = "$WORKER_MARK Record of the engine. Do not edit or delete it."
 private val writers = setOf("OWNER", "MEMBER", "COLLABORATOR")
 private val silentStates = setOf("PENDING", "APPROVED", "DISMISSED")
 private const val COMMENT_FIELDS =
@@ -28,7 +29,9 @@ internal const val PULL_REQUEST_QUERY =
         comments(last: 100) { totalCount nodes { $${COMMENT_FIELDS} } }
         reviews(last: 100) { totalCount nodes { state $${COMMENT_FIELDS} } }
         fixes: commits(last: 100) { nodes { commit { oid committedDate parents { totalCount } } } }
-        commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { totalCount nodes {
+        commits(last: 1) { nodes { commit { oid
+          status { context(name: "$${OWN_STATUS}") { context state createdAt description } }
+          statusCheckRollup { contexts(first: 100) { totalCount nodes {
           ... on CheckRun { name status conclusion startedAt
             checkSuite { app { slug } workflowRun { event workflow { name } } } }
           ... on StatusContext { context state createdAt description }
@@ -127,6 +130,7 @@ internal data class Comment(
 ) {
     val isByReview: Boolean get() = author?.login == "github-actions"
     val isByWorker: Boolean get() = viewerDidAuthor && body.startsWith(WORKER_MARK)
+    val isRecord: Boolean get() = isByWorker && body.startsWith(RECORD_HEADER)
     val isByPerson: Boolean
         get() =
             author?.isPerson == true && authorAssociation in writers && !isByWorker &&

@@ -279,6 +279,8 @@ class LinearSpec : FunSpec({
 
             linear.stateOf("ABC-12")
             linear.moveToInProgress("ABC-1")
+            linear.comment("ABC-1", "x")
+            linear.ownComments("ABC-1")
 
             server.posts.map(server::variablesOf) shouldBe
                 listOf(
@@ -288,6 +290,8 @@ class LinearSpec : FunSpec({
                         "id" to "ABC-1",
                         "state" to "progress-uuid",
                     ),
+                    mapOf("id" to "ABC-1", "body" to "x"),
+                    mapOf("id" to "ABC-1"),
                 )
             server.posts.forEach {
                 "${it.uri}" shouldBe "https://api.linear.app/graphql"

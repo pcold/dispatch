@@ -19,6 +19,9 @@ class FakeGitHub(var answer: (List<String>) -> Outcome) {
 
     internal fun reader(vararg settings: Pair<Setting<*>, String>): GitHubReader =
         GitHubReader(runner, Settings(mapOf(Setting.GH_REPO to "example-owner/example-repo") + settings))
+
+    internal fun writer(): GitHubWriter =
+        GitHubWriter(runner, Settings(mapOf(Setting.GH_REPO to "example-owner/example-repo")))
 }
 
 fun answering(output: String) = FakeGitHub { Outcome(0, output) }
@@ -101,7 +104,10 @@ fun comment(
 fun link(id: String) = "https://github.com/o/r/pull/7#$id"
 
 fun engine(body: String, id: String = "issuecomment-9", mine: Boolean = true) =
-    comment("🤖 dispatch: $body", id, login = "owner", association = "OWNER", mine = mine)
+    own("🤖 dispatch: $body", id, mine = mine)
+
+fun own(body: String, id: String = "issuecomment-9", mine: Boolean = true) =
+    comment(body, id, login = "owner", association = "OWNER", mine = mine)
 
 fun review(body: String, id: String = "discussion_r1", minimized: String? = null) =
     comment(body, id, login = "github-actions", type = "Bot", association = "NONE", minimized = minimized)
