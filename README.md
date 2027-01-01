@@ -971,6 +971,19 @@ only while its process runs. If a session ends without an exit code, its leftove
 `dispatch.sh`, it does not give a ticket all its resumes again after a restart, and it retries a stuck ticket only when it
 is queued again.
 
+It can also decide two questions of a session by rule, which `dispatch.sh` parks as `awaiting-human`. No command uses this
+yet. The session reports `DISPATCH_RESULT: parked <code>` and is resumed with the answer. As with the other
+[reasons](#parked-tickets), `stuck <code>` counts the same, and text can follow the code:
+
+| Code | Question | Rule |
+| --- | --- | --- |
+| `superseded-pr` | An older pull request of the ticket is open. | Close each open one of the ticket that has the same base branch and a lower number than the open pull request of the ticket's branch. A newer one, for example from a person, stays open. |
+| `base-broken` | The gate also fails on the base branch itself. | Merge the base branch into the ticket's branch. If that can overwrite a file that is changed, untracked or ignored in the worktree, the session must merge instead. |
+
+Each answer uses one of `MAX_RESUMES`. After the last one, the ticket is stuck. After a refused push, the ticket is parked
+as `review-cap` instead. A code also counts if it is the whole question of `awaiting-human`. Any other question and any
+other code still park the ticket for a person.
+
 It can also [pull ready issues](#pull-ready-issues-from-linear), but no command uses this yet. It writes the file of a
 ticket only after Linear and GitHub gave every answer. It keeps no queue. A ticket is queued if its file in
 `$DISPATCH_HOME/tickets` has text, so to remove it from the queue, remove the label and the file. Ready issues are in the

@@ -74,18 +74,28 @@ private fun StopTimers.stopReason(knowsBranch: Boolean, clock: Duration, setting
 
 private fun decideEnd(reading: SessionReading, recorded: RecordedState, settings: Settings): List<SessionAction> {
     val result = resultIn(reading.output)
+    val record = reading.session.record
+    val question = routineIn(result, settings[Setting.LINEAR_TEAM])
     val refusal =
         reading.refusedPush?.trim()?.ifEmpty { "of CI_CAP=${settings[Setting.CI_CAP]}" }
             ?.let { "a push was refused because $it" }
     val reason =
-        reading.session.record.stopReason
+        record.stopReason
             ?: "exit code ${reading.exitCode ?: "unknown"} without a valid DISPATCH_RESULT"
     val outcome =
         parkFor(result, refusal, reading.reviewStop, recorded.finishedBlockers, settings[Setting.LINEAR_TEAM])
             ?: readyIn(result).takeIf { (reading.exitCode ?: 0) == 0 }
             ?: refusal?.let { Park(REVIEW_CAP, it) }
-            ?: if (result.startsWith("stuck ")) MarkStuck(result.removePrefix("stuck ")) else null
-    return outcome?.let(::listOf) ?: resume(reason, reading.session.record.resumes, settings[Setting.MAX_RESUMES])
+            ?: MarkStuck(result.removePrefix("stuck ")).takeIf { question == null && result.startsWith("stuck ") }
+    val limit = settings[Setting.MAX_RESUMES]
+    return when {
+        outcome != null -> listOf(outcome)
+        question == null -> resume(reason, record.resumes, limit)
+        else -> {
+            val ruling = question.decide(reading.routine, record.ticket, "origin/${settings[Setting.BASE_BRANCH]}")
+            resume("its session reported ${question.code}", record.resumes, limit, ruling)
+        }
+    }
 }
 
 private fun parkFor(
@@ -98,7 +108,7 @@ private fun parkFor(
     val rule = ruleIn(result, team)
     return when {
         refusal != null && "DEFECT" in refusal -> Park(REVIEW_CAP, refusal)
-        rule == null -> null
+        rule == null || routineIn(result, team) != null -> null
         rule == REVIEW_CAP -> Park(rule, refusal ?: reviewStop.orEmpty())
         rule == AWAITING_HUMAN -> Park(rule, questionIn(result))
         rule.removePrefix(BLOCKED_BY) in finishedBlockers ->
@@ -107,9 +117,13 @@ private fun parkFor(
     }
 }
 
-private fun resume(reason: String, resumes: Int, limit: Long): List<SessionAction> =
+private fun resume(reason: String, resumes: Int, limit: Long, ruling: Ruling = Ruling("")): List<SessionAction> =
     if (resumes >= limit) {
         listOf(MarkStuck("$reason, after $resumes resumes"))
     } else {
-        listOf(MakeDraft("a resume is queued: $reason"), Resume(resumes + 1, reason))
+        listOfNotNull(
+            MakeDraft("a resume is queued: $reason"),
+            ruling.action,
+            Resume(resumes + 1, reason, ruling.answer),
+        )
     }

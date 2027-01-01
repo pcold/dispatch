@@ -11,4 +11,5 @@ internal data class SessionReading(
     val output: String,
     val refusedPush: String?,
     val reviewStop: String?,
+    val routine: RoutineFacts,
 )
