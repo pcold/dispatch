@@ -1,12 +1,14 @@
 package dev.pmcb.dispatch.command
 
 import dev.pmcb.dispatch.git.BRANCH
+import dev.pmcb.dispatch.github.EARLY
 import dev.pmcb.dispatch.github.HEAD
 import dev.pmcb.dispatch.observed.record
 import dev.pmcb.dispatch.state.Attempt
 import dev.pmcb.dispatch.state.Parked
 import dev.pmcb.dispatch.state.ReadyMark
 import dev.pmcb.dispatch.state.StateRecord
+import dev.pmcb.dispatch.state.ciReview
 import dev.pmcb.dispatch.state.localReview
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContain
@@ -139,6 +141,16 @@ class StatusSpec : FunSpec({
             recorded(*reviews.toTypedArray<StateRecord>())
 
             statusOf() shouldContain " reviews=6 defects=2,3,4,5,6 "
+        }
+    }
+
+    test("status counts the reviews of the CI as the push guard does and shows them in the order of the history") {
+        commandSandbox {
+            pulls += FakePull()
+            val ofCi = ciReview(pulls.last().number, number = 5, EARLY, defects = 2)
+            recorded(localReview(EARLY, defects = 0), localReview(HEAD, defects = 1), ofCi)
+
+            statusOf() shouldContain " reviews=7 defects=0,2,1 "
         }
     }
 

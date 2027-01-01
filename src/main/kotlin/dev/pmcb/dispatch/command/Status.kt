@@ -78,10 +78,11 @@ private fun lineOf(id: String, ticket: ObservedTicket): String {
     val running = (status.orNull() as? TicketStatus.Running)?.session
     val attempt = running?.attempt ?: recorded?.attempts?.takeIf { it > 0 }
     val branch = ticket.checkout.orNull()?.let(TicketCheckout::branch) ?: ticket.pull.orNull()?.content?.branch
+    val reviews = recorded?.reviewCount
     val defects = recorded?.defects
     val (name, reason) = nameAndReason(status)
     return "$id $name attempt=${attempt ?: ""} pid=${running?.pid ?: ""} branch=${branch.orEmpty()} " +
-        "reviews=${defects?.size ?: ""} defects=${defects.orEmpty().takeLast(SHOWN_REVIEWS).joinToString(",")} " +
+        "reviews=${reviews ?: ""} defects=${defects.orEmpty().takeLast(SHOWN_REVIEWS).joinToString(",")} " +
         reason.replace(gap, " ")
 }
 
