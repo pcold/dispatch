@@ -156,7 +156,7 @@ internal class CommandSandbox : AutoCloseable {
             }
         return found.joinToString(",", "[", "]") {
             """{"number":${it.number},"title":"x","state":"${it.state}","headRefName":"${it.branch}",""" +
-                """"headRefOid":"$HEAD","isDraft":${it.isDraft},"isCrossRepository":${it.isFork}}"""
+                """"baseRefName":"main","headRefOid":"$HEAD","isDraft":${it.isDraft},"isCrossRepository":${it.isFork}}"""
         }
     }
 
