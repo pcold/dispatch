@@ -9,6 +9,7 @@ import dev.pmcb.dispatch.process.Outcome
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContain
+import io.kotest.matchers.collections.shouldContainAll
 import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -83,6 +84,19 @@ class PushGuardSpec : FunSpec({
             script(folder.resolve(".hooks/commit-msg"), "echo relative >> \"$1\"")
             session("commit", "-q", "--allow-empty", "-m", "work") shouldBe Outcome(0)
             inWorktree("log", "-1", "--format=%s") shouldBe "work relative"
+        }
+    }
+
+    test("the output of the hook of the project reaches the session") {
+        gitSandbox {
+            prepare()
+            install()
+            script(repository.folder.resolve(".git/hooks/pre-push"), "echo output; echo error >&2")
+
+            val push = session("push", "-q", "origin", "HEAD:refs/heads/$BRANCH")
+
+            push.succeeded shouldBe true
+            (push.output + push.errors).lines() shouldContainAll listOf("output", "error")
         }
     }
 
