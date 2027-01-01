@@ -129,6 +129,7 @@ internal data class Comment(
     val state: String? = null,
 ) {
     val isByReview: Boolean get() = author?.login == "github-actions"
+    val isCiSummary: Boolean get() = isByReview && body.startsWith("<!-- claude-review -->")
     val isByWorker: Boolean get() = viewerDidAuthor && body.startsWith(WORKER_MARK)
     val isRecord: Boolean get() = isByWorker && body.startsWith(RECORD_HEADER)
     val isByPerson: Boolean

@@ -1,9 +1,9 @@
 package dev.pmcb.dispatch.github
 
 private const val PULL_REQUEST = "pull request"
-private const val DEFECT = "DEFECT"
+internal const val DEFECT = "DEFECT"
 private const val NIT = "NIT"
-private val findingFormat = Regex("""(?d)^(?:`(.+?:[0-9]+)` )?\*\*(.+?)\*\* (?:\[([a-z]+)] )?""")
+internal val findingFormat = Regex("""(?d)^(?:`(.+?:[0-9]+)` )?\*\*(.+?)\*\* (?:\[([a-z]+)] )?""")
 private val verdictFormat = Regex("""\*\*Verdict: ([A-Z ]+)\*\* at `([0-9a-f]{7,40})`""")
 private val countFormat = Regex("""- (.+): \s*0*[1-9][0-9]*\s*""")
 private val historyFormat = Regex("^<!-- claude-review-history: ([0-9]+) ")
@@ -31,7 +31,7 @@ internal class Findings(pull: PullRequest, private val labels: List<String>, pri
     private val commits = pull.commits.nodes.map { it.commit }.filter { it.parents.totalCount < 2 }
     private val workerComments = pull.comments.nodes.filter { it.isByWorker && !it.isRecord }
     private val summary =
-        pull.comments.nodes.filter { it.isByReview && it.body.startsWith("<!-- claude-review -->") }
+        pull.comments.nodes.filter { it.isCiSummary }
             .flatMap { comment -> comment.body.split(lineBreak).map { it to comment.url } }
     private val lines = summary.map { (line, _) -> line }
     private val unresolved = pull.threads.nodes.filterNot { it.isResolved }
@@ -84,5 +84,5 @@ internal class Findings(pull: PullRequest, private val labels: List<String>, pri
             (defersNits && severity == NIT && deferral in answer)
 }
 
-private fun verdictOf(line: String, url: String): Verdict? =
+internal fun verdictOf(line: String, url: String): Verdict? =
     verdictFormat.matchEntire(line)?.destructured?.let { (text, commit) -> Verdict(text, commit, url) }

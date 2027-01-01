@@ -963,6 +963,12 @@ It can also observe all tickets at one time and derive the status of each, but n
 reader gives no answer for stays unknown. The only state it keeps on the computer is a record of each running session, in
 `$DISPATCH_HOME/sessions`. With `SLOT_DIR`, a link in `$SLOT_DIR/sessions` shows these records to the other engines.
 
+It can also decide whether the reviews of a ticket still make progress, but no command uses this yet. It applies the rules
+of `dispatch.sh` to the records on the pull request, with one difference: if the verdict of the review at the head is
+still BLOCK after `REVIEW_CAP` reviews, the ticket gets one more fix round and one more review. A repeated DEFECT or a
+count that did not drop parks it before that. A damaged record of any kind parks it too, because nobody can tell whether
+it was a review.
+
 It can also install the [push guard](#files-in-dispatch_home), with its own hook files, and run as its `pre-push` hook.
 No command uses this yet, and `dispatch.sh` does not accept these hooks. Do not use them for a session yet, because they
 run no [local review](#local-review), do not read the reviews of the CI and do not apply `REVIEW_CAP`. They keep the

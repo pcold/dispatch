@@ -27,6 +27,7 @@ internal val everyKind: List<StateRecord> =
     listOf(
         localReview(HEAD, defects = 0),
         Review(HEAD, CiNumber(7, 2), defects = 3, isRepeated = true, text = "- a.sh:5: \"x\"\n```\n{}\n$RECORD_HEADER"),
+        localReview(HEAD, defects = 2).copy(found = listOf(Defect("a.sh:5", URL, isRepeated = true), Defect(null))),
         ReviewReset(HEAD),
         Round(HEAD, RoundKind.FIX, number = 1, isForCommentsOnly = true),
         Round(HEAD, RoundKind.CONFLICT, number = 2, isForCommentsOnly = false),
@@ -108,6 +109,11 @@ class StateRecordSpec : FunSpec({
         recordOf("""{"kind":"hold","head":null,"isHeld":true,"later":{"a":[1]}}""") shouldBe Hold(null, isHeld = true)
     }
 
+    test("a review without its DEFECTs is read as one that lists none") {
+        val line = """{"kind":"review","head":"$HEAD","ci":null,"defects":2,"isRepeated":false,"text":""}"""
+        recordOf(line) shouldBe localReview(HEAD, defects = 2)
+    }
+
     test("tokens are redacted in every text of a record") {
         val tokens = listOf("ghp_secret1", "gho_a-b_c", "github_pat_11AB_c", "sk-ant-oat01-x_y")
         tokens.forEach { token ->
@@ -115,6 +121,7 @@ class StateRecordSpec : FunSpec({
                 listOf(
                     Parked(HEAD, "blocked-by:$token", "A or $token?", inputs = null),
                     localReview(HEAD, defects = 1).copy(text = "x\n$token\n$token"),
+                    localReview(HEAD, defects = 1).copy(found = listOf(Defect("$token:5"))),
                     SentEvent(head = null, id = token, isSent = true),
                 )
             records.forEach { it.toLine() shouldNotContain token }
