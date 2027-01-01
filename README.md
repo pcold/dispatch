@@ -971,6 +971,18 @@ only while its process runs. If a session ends without an exit code, its leftove
 `dispatch.sh`, it does not give a ticket all its resumes again after a restart, and it retries a stuck ticket only when it
 is queued again.
 
+It can also decide two questions of a session by rule, which `dispatch.sh` parks as `awaiting-human`. No command uses this
+yet. The session reports `DISPATCH_RESULT: parked <code>` and is resumed with the answer:
+
+| Code | Question | Rule |
+| --- | --- | --- |
+| `superseded-pr` | An older pull request of the ticket is open. | Close each open one of the ticket that has the same base branch and a lower number than the open pull request of the ticket's branch. A newer one, for example from a person, stays open. |
+| `base-broken` | The gate also fails on the base branch itself. | Merge the base branch into the ticket's branch. If that can overwrite a file that is changed, untracked or ignored in the worktree, the session must merge instead. |
+
+Each answer uses one of `MAX_RESUMES`. After the last one, the ticket is stuck. After a refused push, the ticket is parked
+as `review-cap` instead. A code also counts if it is the whole question of `awaiting-human`. Any other question and any
+other code still park the ticket for a person.
+
 It can also install the [push guard](#files-in-dispatch_home), with its own hook files, and run as its `pre-push` hook.
 No command uses this yet, and `dispatch.sh` does not accept these hooks. Do not use them for a session yet, because they
 run no [local review](#local-review), do not read the reviews of the CI and do not apply `REVIEW_CAP`. They keep the

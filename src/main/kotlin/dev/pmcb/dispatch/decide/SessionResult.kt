@@ -7,12 +7,14 @@ internal const val REVIEW_CAP = "review-cap"
 internal const val AWAITING_HUMAN = "awaiting-human"
 internal const val BLOCKED_BY = "blocked-by:"
 private const val SEPARATORS = "(?:[\\s:,;]|\\.(?=\\s|\\z))*+"
+private val codes = RoutineQuestion.entries.joinToString("|") { it.code }
 private val resultLine = Regex("^\\s*DISPATCH_RESULT:\\s*")
 private val readyFormat = Regex("ready ([0-9]+) ([0-9a-f]{40})")
 private val ruleFormat =
     Regex(
         "(?i)^(?:parked|stuck)[\\s:.]+" +
-            "($REVIEW_CAP|size-limit|nit-hold|$AWAITING_HUMAN|$BLOCKED_BY\\s*([a-z0-9]+-[0-9]+))\\.?(?:[\\s,;:]|\\z)",
+            "($REVIEW_CAP|size-limit|nit-hold|$codes|" +
+            "$AWAITING_HUMAN|$BLOCKED_BY\\s*([a-z0-9]+-[0-9]+))\\.?(?:[\\s,;:]|\\z)",
     )
 private val otherPark = Regex("(?i)^parked(?:[^a-z0-9]|\\z)")
 private val status = Regex("(?i)^(?:parked|stuck)$SEPARATORS")
@@ -30,6 +32,12 @@ internal fun ruleIn(result: String, team: String): String? {
     val (rule, blocker) = ruleFormat.find(result)?.destructured ?: return otherRuleIn(result)
     if (blocker.isEmpty()) return rule.lowercase()
     return ticketId(blocker, team)?.let { "$BLOCKED_BY$it" } ?: otherRuleIn(result)
+}
+
+internal fun routineIn(result: String, team: String): RoutineQuestion? {
+    val rule = ruleIn(result, team)
+    val code = if (rule == AWAITING_HUMAN) questionIn(result).trim().removeSuffix(".") else rule
+    return RoutineQuestion.entries.find { it.code.equals(code, ignoreCase = true) }
 }
 
 internal fun questionIn(result: String): String = result.replaceFirst(status, "").replaceFirst(humanRule, "")
