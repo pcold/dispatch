@@ -21,7 +21,9 @@ internal data class Finding(
     val isAddressed: Boolean,
 )
 
-internal data class PersonComment(val place: String, val url: String)
+internal data class PersonComment(val place: String, val url: String) {
+    val anchor: CommentAnchor get() = anchorOf(url)
+}
 
 internal data class NitThread(val id: String, val isAnswered: Boolean)
 

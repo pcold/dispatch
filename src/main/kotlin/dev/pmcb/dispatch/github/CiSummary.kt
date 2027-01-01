@@ -12,7 +12,7 @@ internal data class CiSummary(
 )
 
 internal data class DefectComment(val place: String?, val url: String, val body: String) {
-    val anchor: String get() = url.substringAfterLast('#')
+    val anchor: CommentAnchor get() = anchorOf(url)
 }
 
 internal val PullRequest.ciSummary: CiSummary?
