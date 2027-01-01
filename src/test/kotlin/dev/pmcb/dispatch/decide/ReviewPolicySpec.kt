@@ -3,7 +3,6 @@ package dev.pmcb.dispatch.decide
 import dev.pmcb.dispatch.OwnComment
 import dev.pmcb.dispatch.decide.ReviewDecision.Allow
 import dev.pmcb.dispatch.decide.ReviewDecision.Park
-import dev.pmcb.dispatch.github.link
 import dev.pmcb.dispatch.github.nodes
 import dev.pmcb.dispatch.github.pullRequest
 import dev.pmcb.dispatch.github.review
@@ -19,6 +18,7 @@ import dev.pmcb.dispatch.state.TicketState
 import dev.pmcb.dispatch.state.ciReview
 import dev.pmcb.dispatch.state.localReview
 import dev.pmcb.dispatch.state.recordComment
+import dev.pmcb.dispatch.state.toLine
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
@@ -146,6 +146,15 @@ class ReviewPolicySpec : FunSpec({
         decide(first, ci(2, 'b', 0), pull = reviewed(3, 'c', 1, listOf("1-0"))) shouldBe Park(IS_BACK)
     }
 
+    test("a DEFECT is still known after its record was written in a repository with a name like a token") {
+        val threads = nodes(thread(review("**DEFECT** No.", "1-0").replace("/o/r/", "/o/highs_solver/")))
+        val fields = mapOf("reviewThreads" to threads)
+        val first = requireNotNull(newCiReview(reviewed(1, 'a', 2, fields = fields), TicketState()))
+        val read = TicketState() + OwnComment("https://r/1", recordComment(first.toLine()))
+        read.reviews.single() shouldBe first
+        decideReviews(read, reviewed(2, 'b', 1, fields = fields), CAP) shouldBe Park(IS_BACK)
+    }
+
     test("a second review of a head that still has a DEFECT parks") {
         decide(ci(1, 'a', 3), pull = reviewed(2, 'a', 1)) shouldBe Park(IS_BACK)
         decide(ci(1, 'a', 0), pull = reviewed(2, 'a', 1)) shouldBe goOn
@@ -244,7 +253,7 @@ class ReviewPolicySpec : FunSpec({
     }
 
     test("the new review of the CI is recorded with its DEFECTs") {
-        val known = ci(1, 'a', 2).copy(found = listOf(Defect("a.sh:5", link("1-0"))))
+        val known = ci(1, 'a', 2).copy(found = listOf(Defect("a.sh:5", "1-0")))
         newCiReview(reviewed(2, 'b', 1, listOf("1-0", "2-0")), stateOf(known)) shouldBe
             Review(
                 head('b'),
@@ -252,7 +261,7 @@ class ReviewPolicySpec : FunSpec({
                 defects = 1,
                 isRepeated = false,
                 text = "- a.sh:5: **DEFECT** No.",
-                found = listOf(Defect("a.sh:5", link("2-0"))),
+                found = listOf(Defect("a.sh:5", "2-0")),
             )
     }
 

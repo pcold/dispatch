@@ -13,7 +13,9 @@ internal data class CiSummary(
     val isFinished: Boolean,
 )
 
-internal data class DefectComment(val place: String?, val url: String, val body: String)
+internal data class DefectComment(val place: String?, val url: String, val body: String) {
+    val anchor: String get() = url.substringAfterLast('#')
+}
 
 internal val PullRequest.ciSummary: CiSummary?
     get() {

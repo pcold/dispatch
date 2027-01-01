@@ -29,7 +29,7 @@ internal sealed interface StateRecord {
 internal data class CiNumber(val pullRequest: Int, val number: Int)
 
 @Serializable
-internal data class Defect(val place: String?, val url: String? = null, val isRepeated: Boolean = false)
+internal data class Defect(val place: String?, val comment: String? = null, val isRepeated: Boolean = false)
 
 @Serializable
 @SerialName("review")

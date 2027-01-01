@@ -46,8 +46,8 @@ private fun ciReview(pull: ObservedPullRequest, state: TicketState): Review? {
     val known = state.pastReviews + state.reviews
     val last = known.filter { it.ci?.pullRequest == pull.number }.maxByOrNull { it.ci?.number ?: 0 }
     if (summary.number <= (last?.ci?.number ?: 0)) return null
-    val urls = known.flatMap { it.found }.map { it.url }
-    val new = pull.content.defectComments.filterNot { it.url in urls }
+    val reported = known.flatMap { it.found }.map { it.comment }
+    val new = pull.content.defectComments.filterNot { it.anchor in reported }
     val isBack =
         summary.isMarkedRepeated || summary.defects > new.size ||
             (last != null && last.defects > 0 && last.head == summary.head)
@@ -57,7 +57,7 @@ private fun ciReview(pull: ObservedPullRequest, state: TicketState): Review? {
         summary.defects,
         isRepeated = summary.defects > 0 && last in state.reviews && isBack,
         text = new.joinToString("\n") { "- ${listOfNotNull(it.place, it.body).joinToString(": ")}" },
-        found = new.map { Defect(it.place, it.url) },
+        found = new.map { Defect(it.place, it.anchor) },
     )
 }
 

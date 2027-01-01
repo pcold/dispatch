@@ -27,7 +27,8 @@ internal val everyKind: List<StateRecord> =
     listOf(
         localReview(HEAD, defects = 0),
         Review(HEAD, CiNumber(7, 2), defects = 3, isRepeated = true, text = "- a.sh:5: \"x\"\n```\n{}\n$RECORD_HEADER"),
-        localReview(HEAD, defects = 2).copy(found = listOf(Defect("a.sh:5", URL, isRepeated = true), Defect(null))),
+        localReview(HEAD, defects = 2)
+            .copy(found = listOf(Defect("a.sh:5", "discussion_r1", isRepeated = true), Defect(null))),
         ReviewReset(HEAD),
         Round(HEAD, RoundKind.FIX, number = 1, isForCommentsOnly = true),
         Round(HEAD, RoundKind.CONFLICT, number = 2, isForCommentsOnly = false),
