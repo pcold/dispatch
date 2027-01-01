@@ -61,13 +61,13 @@ internal class PrePush(
         if (new != null) pushes.requireRoom()
         val exitCode = runProjectHook(push)
         if (exitCode != 0) return exitCode
-        heads.forEach { head ->
-            val reviews = Reviews(runner, settings, guard, head.branch, errors)
-            if (engine != null) {
-                LocalReview(runner, settings, variables, directory, engine, reviews, errors, head).check()
-            } else if (new != null) {
-                reviews.requireRoom(reviews.add())
+        val reviews = Reviews(runner, settings, guard, directory, push.remote, heads.map { it.branch }, errors)
+        if (engine != null) {
+            heads.forEach {
+                LocalReview(runner, settings, variables, directory, engine, reviews, errors, it).check()
             }
+        } else if (new != null) {
+            reviews.requireRoom(reviews.add())
         }
         if (new != null) pushes.count(new)
         return 0

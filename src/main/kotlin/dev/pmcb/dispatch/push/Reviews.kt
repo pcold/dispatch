@@ -3,6 +3,8 @@ package dev.pmcb.dispatch.push
 import dev.pmcb.dispatch.Linear
 import dev.pmcb.dispatch.Setting
 import dev.pmcb.dispatch.Settings
+import dev.pmcb.dispatch.git.Git
+import dev.pmcb.dispatch.git.keyOf
 import dev.pmcb.dispatch.github.Answer
 import dev.pmcb.dispatch.github.Findings
 import dev.pmcb.dispatch.github.GitHubReader
@@ -31,10 +33,12 @@ import kotlin.io.path.writeText
 private const val STOP = "End with DISPATCH_RESULT: parked review-cap"
 
 internal class Reviews(
-    runner: ProcessRunner,
+    private val runner: ProcessRunner,
     settings: Settings,
     private val guard: Path,
-    private val branch: String,
+    directory: Path,
+    private val remote: String,
+    pushed: List<String>,
     private val errors: PrintStream,
 ) {
     private val cap = settings[Setting.REVIEW_CAP]
@@ -47,11 +51,22 @@ internal class Reviews(
             guard.resolveSibling("records.lock"),
         )
     private val waiting = guard.resolve("reviews")
-    private val pulls by lazy { known(reader.allOf(branch)).filter { it.state != PullRequestState.MERGED } }
-    private val listed by lazy { pulls.find { it.state == PullRequestState.OPEN } }
-    private val open by lazy { listed?.let { known(reader.pullRequest(it.number)) } }
+    private val ofTicket by lazy {
+        val all = Git(runner, directory).attempt("for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads")
+        val own = all.output.lines().filter { it.contains("/${keyOf(guard.name)}-", ignoreCase = true) }
+        pullsOf(own.ifEmpty { refuse("refused to push to $remote: the clone has no branch of ${guard.name}") })
+    }
+    private val contents by lazy {
+        (ofTicket + pullsOf(pushed)).distinct().associateWith { known(reader.pullRequest(it)) }
+    }
 
-    val description: String get() = open?.let { "${listed?.title}\n${it.description}\n" }.orEmpty()
+    fun descriptionOf(branch: String): String {
+        val open = known(reader.currentOf(branch))?.takeIf { it.state == PullRequestState.OPEN } ?: return ""
+        return "${open.title}\n${contents.getValue(open.number).description}\n"
+    }
+
+    private fun pullsOf(branches: List<String>): List<Int> =
+        branches.flatMap { known(reader.allOf(it)) }.filter { it.state != PullRequestState.MERGED }.map { it.number }
 
     fun add(vararg news: StateRecord): TicketState {
         val state =
@@ -61,10 +76,10 @@ internal class Reviews(
                 val own = news.map { it.toLine() }
                 file.write(ByteBuffer.wrap(own.joinToString("") { "$it\n" }.toByteArray()))
                 val records = (lines.filter { it.isNotEmpty() } + own).map { recordOf(it) ?: refuseDamaged("$waiting") }
-                if (pulls.isEmpty()) {
+                if (ofTicket.isEmpty()) {
                     records.fold(TicketState(), TicketState::plus)
                 } else {
-                    known(store.write(guard.name, pulls.map { it.number }, records)).also { file.truncate(0) }
+                    known(store.write(guard.name, ofTicket, records)).also { file.truncate(0) }
                 }
             }
         state.damaged.firstOrNull()?.let(::refuseDamaged)
@@ -72,8 +87,8 @@ internal class Reviews(
     }
 
     fun requireRoom(state: TicketState) {
-        val ofCi = open?.let { Findings(it, emptyList(), defersNits = false).reviews } ?: 0
-        if (state.reviewCount(listed?.number, ofCi) < cap) return
+        val ofCi = contents.mapValues { (_, pull) -> Findings(pull, emptyList(), defersNits = false).reviews }
+        if (state.reviewCount(ofCi) < cap) return
         val found = if ((state.reviews.lastOrNull()?.defects ?: 0) > 0) ", and the last one found a DEFECT" else ""
         val why = "all $cap reviews are used (REVIEW_CAP)$found"
         guard.resolve("refused").writeText("$why\n")
@@ -81,8 +96,8 @@ internal class Reviews(
     }
 
     fun earlierDefects(state: TicketState): List<String> =
-        state.reviews.filter { it.defects > 0 && (it.ci == null || it.ci.pullRequest != listed?.number) }
-            .map { it.text } + open?.let(::defectsOf).orEmpty().map { "- $it" }
+        state.reviews.filter { it.defects > 0 && it.ci == null }.map { it.text } +
+            contents.values.flatMap(::defectsOf).map { "- $it" }
 
     private fun refuseDamaged(place: String): Nothing =
         refuse("refused to push, because the record of the reviews is damaged: $place. $STOP")
@@ -92,7 +107,7 @@ internal class Reviews(
             is Answer.Known -> answer.value
             is Answer.Missing -> {
                 errors.println(answer.reason)
-                refuse("refused to push $branch: could not read the reviews of its pull request. Push again.")
+                refuse("refused to push to $remote: could not read the reviews of its pull request. Push again.")
             }
         }
 }

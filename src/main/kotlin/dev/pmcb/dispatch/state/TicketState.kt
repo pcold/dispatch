@@ -35,16 +35,15 @@ internal data class TicketState(
 
     fun wasSent(event: String): Boolean = events.any { it.id == event && it.isSent }
 
-    fun reviewCount(openPullRequest: Int?, ofCi: Long): Long {
+    fun reviewCount(ofCi: Map<Int, Long>): Long {
         val past = lastOfCi(pastReviews)
         val current = lastOfCi(reviews)
-        val ofAllPulls =
-            (current.keys + listOfNotNull(openPullRequest)).sumOf { pull ->
-                val live = if (pull == openPullRequest) ofCi else 0
+        val sinceReset =
+            (current.keys + ofCi.keys).sumOf { pull ->
                 val before = past[pull] ?: 0
-                maxOf(live, current[pull] ?: 0, before) - before
+                maxOf(ofCi[pull] ?: 0, current[pull] ?: 0, before) - before
             }
-        return reviews.count { it.ci == null } + ofAllPulls
+        return reviews.count { it.ci == null } + sinceReset
     }
 
     private fun lastOfCi(reviews: List<Review>): Map<Int, Long> =

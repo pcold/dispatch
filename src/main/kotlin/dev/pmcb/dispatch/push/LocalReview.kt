@@ -114,7 +114,7 @@ internal class LocalReview(
         plainGit(tree, "checkout", "-q", "--detach", head.commit)
         val changes = folder.resolve("changes")
         changes.writeText(
-            reviews.description +
+            reviews.descriptionOf(head.branch) +
                 plainGit(tree, "log", "$base..${head.commit}") +
                 plainGit(tree, "diff", "--patch-with-raw", "$base...${head.commit}"),
         )

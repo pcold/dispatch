@@ -259,10 +259,46 @@ class PrePushSpec : FunSpec({
             openPullRequest(ciReviews(1), number = 9, fork = true)
             openPullRequest(ciReviews(1), number = 8, state = "MERGED")
             listOf(8, 9).forEach { record(localReview(HEAD, defects = 0), number = it) }
-            openPullRequest(ciReviews(1), number = 6, state = "CLOSED")
+            openPullRequest(number = 6, state = "CLOSED")
             push(commit("one")) shouldBe Run(0, "")
             record(localReview(HEAD, defects = 1), number = 6)
             push(commit("two")) shouldBe used(1, ", and the last one found a DEFECT")
+        }
+    }
+
+    test("the reviews of a closed pull request count with those of the next one") {
+        pushSandbox {
+            environment["DISPATCH_REVIEW_CAP"] = "5"
+            openPullRequest(ciReviews(4), number = 6, state = "CLOSED")
+            push(commit("one")) shouldBe Run(0, "")
+            openPullRequest(ciReviews(1))
+            push(commit("two")) shouldBe used(5)
+        }
+    }
+
+    test("a push to another branch does not escape the review cap") {
+        val records = Array(2) { localReview("$it", defects = 0) }
+        listOf<PushSandbox.() -> Unit>(
+            { record(*records) },
+            {
+                record(records[0])
+                openPullRequest(ciReviews(1), number = 8, branch = "other")
+            },
+        ).forEach { prepare ->
+            pushSandbox {
+                environment["DISPATCH_REVIEW_CAP"] = "2"
+                openPullRequest()
+                prepare()
+                pushRefs(line(commit("x"), "refs/heads/other")) shouldBe used(2)
+            }
+        }
+    }
+
+    test("a clone without a branch of the ticket refuses the push") {
+        pushSandbox {
+            val head = commit("x")
+            git.repository.git("branch", "-m", BRANCH, "dispatch/abc-12-other")
+            push(head) shouldBe Run(1, "dispatch: refused to push to origin: the clone has no branch of ABC-1\n")
         }
     }
 
@@ -275,7 +311,7 @@ class PrePushSpec : FunSpec({
                     run.exitCode shouldBe 1
                     run.errors shouldContain reason
                     run.errors shouldEndWith
-                        "dispatch: refused to push $BRANCH: could not read the reviews of its pull request. Push again.\n"
+                        "dispatch: refused to push to origin: could not read the reviews of its pull request. Push again.\n"
                     counted().shouldBeEmpty()
                 }
             }

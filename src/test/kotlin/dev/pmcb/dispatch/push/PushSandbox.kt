@@ -86,7 +86,10 @@ internal class PushSandbox(val git: GitSandbox) {
     private fun answer(words: List<String>, input: String): Outcome {
         val path = words[2]
         return when {
-            path == "list" -> Outcome(0, "[${pulls.values.joinToString(",")}]")
+            path == "list" -> {
+                val branch = words[words.indexOf("--head") + 1]
+                Outcome(0, pulls.values.filter { "\"$branch\"" in it }.joinToString(",", "[", "]"))
+            }
             path == "graphql" -> Outcome(0, pages.getValue(words.last { it.startsWith("pr=") }.drop(3).toInt()))
             path == "view" -> {
                 val number = words[3].toInt()
@@ -111,9 +114,10 @@ internal class PushSandbox(val git: GitSandbox) {
         number: Int = 7,
         state: String = "OPEN",
         fork: Boolean = false,
+        branch: String = BRANCH,
     ) {
         pulls[number] =
-            """{"number":$number,"title":"The title","state":"$state","headRefName":"$BRANCH",""" +
+            """{"number":$number,"title":"The title","state":"$state","headRefName":"$branch",""" +
             """"headRefOid":"$HEAD","isDraft":true,"isCrossRepository":$fork}"""
         pages[number] = page(*fields)
     }

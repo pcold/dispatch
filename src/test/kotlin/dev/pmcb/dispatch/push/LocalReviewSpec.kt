@@ -123,11 +123,23 @@ class LocalReviewSpec : FunSpec({
                 Outcome(0, result())
             }
             push(head).errors shouldEndWith
-                "dispatch: refused to push $BRANCH: could not read the reviews of its pull request. Push again.\n"
+                "dispatch: refused to push to origin: could not read the reviews of its pull request. Push again.\n"
             gitHubAnswer = null
             push(head) shouldBe Run(0, reviewed(head, "0 DEFECT"))
             reviewed.shouldContainExactly(head)
             recorded().reviews.shouldContainExactly(localReview(head, defects = 0))
+        }
+    }
+
+    test("the records of a push to another branch stay with the ticket") {
+        pushSandbox {
+            val head = reviewWith()
+            openPullRequest()
+            openPullRequest(number = 8, branch = "other")
+            pushRefs(line(head, "refs/heads/other")).exitCode shouldBe 0
+            recorded().reviews.shouldContainExactly(localReview(head, defects = 0))
+            recorded(number = 8).reviews.shouldBeEmpty()
+            push(head) shouldBe Run(0, reviewed(head, "0 DEFECT"))
         }
     }
 
@@ -216,11 +228,10 @@ class LocalReviewSpec : FunSpec({
         pushSandbox {
             val head = reviewWith()
             val old = localReview("old", defects = 1).copy(text = "- old")
-            val closed = ciReview(6, 1, HEAD, defects = 1).copy(text = "- closed")
             val known: Review = ciReview(7, 1, HEAD, defects = 1).copy(text = "- known")
-            record(old, ReviewReset(HEAD), closed, number = 6)
+            record(old, ReviewReset(HEAD), number = 6)
             record(withDefect("a"), localReview("b", defects = 0), known)
-            openPullRequest(number = 6, state = "CLOSED")
+            openPullRequest("comments" to nodes(review("**DEFECT** Closed")), number = 6, state = "CLOSED")
             openPullRequest(
                 "comments" to
                     nodes(
@@ -245,7 +256,7 @@ class LocalReviewSpec : FunSpec({
             push(head).exitCode shouldBe 0
 
             earlier shouldBe
-                "- closed\n- a.sh:5: DEFECT text\n- a.sh:5: **DEFECT** [naming] In a thread\n" +
+                "- a.sh:5: DEFECT text\n- **DEFECT** Closed\n- a.sh:5: **DEFECT** [naming] In a thread\n" +
                 "- `b.sh:9` **DEFECT** [docs] On the whole\n"
         }
     }

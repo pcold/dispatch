@@ -169,17 +169,20 @@ class StateRecordSpec : FunSpec({
     }
 
     test("the reviews of each pull request count from its last reset") {
-        fun countOf(vararg records: StateRecord, open: Int? = 7, ofCi: Long = 0) =
-            records.fold(TicketState(), TicketState::plus).reviewCount(open, ofCi)
+        fun countOf(vararg records: StateRecord, ofCi: Long = 0, closed: Long? = null) =
+            records.fold(TicketState(), TicketState::plus)
+                .reviewCount(mapOf(7 to ofCi) + listOfNotNull(closed).associateBy { 6 })
         countOf() shouldBe 0
-        countOf(open = null) shouldBe 0
+        TicketState().reviewCount(emptyMap()) shouldBe 0
+        countOf(ofCi = 1, closed = 4) shouldBe 5
+        countOf(ciReview(6, 4, HEAD, 1), ReviewReset(HEAD), closed = 6) shouldBe 2
         countOf(ofCi = 3) shouldBe 3
         countOf(localReview(HEAD, 0), localReview(FIX, 1), localReview(FIX, 1), ofCi = 1) shouldBe 3
         countOf(ciReview(7, 4, HEAD, 1), ofCi = 2) shouldBe 4
         countOf(ciReview(7, 4, HEAD, 1), ciReview(6, 2, HEAD, 1), ofCi = 5) shouldBe 7
         countOf(ciReview(7, 4, HEAD, 1), localReview(HEAD, 1), ReviewReset(HEAD), ofCi = 5) shouldBe 1
         countOf(ciReview(7, 4, HEAD, 1), ReviewReset(HEAD)) shouldBe 0
-        countOf(ciReview(6, 4, HEAD, 1), ReviewReset(HEAD), ciReview(6, 5, HEAD, 1), open = null) shouldBe 1
+        countOf(ciReview(6, 4, HEAD, 1), ReviewReset(HEAD), ciReview(6, 5, HEAD, 1)) shouldBe 1
     }
 
     test("a reset ends no damage") {
