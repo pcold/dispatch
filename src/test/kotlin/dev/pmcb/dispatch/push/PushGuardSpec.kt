@@ -4,6 +4,7 @@ import dev.pmcb.dispatch.git.BRANCH
 import dev.pmcb.dispatch.git.GitFailure
 import dev.pmcb.dispatch.git.GitSandbox
 import dev.pmcb.dispatch.git.gitSandbox
+import dev.pmcb.dispatch.github.listPage
 import dev.pmcb.dispatch.process.Command
 import dev.pmcb.dispatch.process.Outcome
 import io.kotest.assertions.throwables.shouldThrow
@@ -55,9 +56,10 @@ private fun GitSandbox.session(vararg arguments: String, changes: Map<String, St
             "DISPATCH_BASE_BRANCH" to "main",
             "DISPATCH_PUSH_GUARD" to "$guard",
             "DISPATCH_GH_REPO" to "example-owner/example-repo",
+            "LINEAR_API_KEY" to "",
             "PATH" to "$root/bin:${System.getenv("PATH")}",
         )
-    script(root.resolve("bin/gh"), "echo '[]'")
+    script(root.resolve("bin/gh"), "echo '${listPage()}'")
     return repository.runner.run(Command(listOf("git", "-C", "$folder") + arguments, environment + changes))
 }
 
@@ -129,7 +131,7 @@ class PushGuardSpec : FunSpec({
             val pushes =
                 heads.map { (name, head) ->
                     CompletableFuture.supplyAsync {
-                        session("push", "-q", "origin", "$head:refs/heads/$name", changes = cap)
+                        session("push", "-q", "origin", "$head:refs/heads/dispatch/abc-1-$name", changes = cap)
                     }
                 }.map { it.join() }
 

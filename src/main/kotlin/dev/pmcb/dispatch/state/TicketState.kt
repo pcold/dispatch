@@ -15,8 +15,6 @@ private val json =
 internal data class TicketState(
     val reviews: List<Review> = emptyList(),
     val pastReviews: List<Review> = emptyList(),
-    val reviewStart: ReviewStart? = null,
-    val pushedBranches: Set<String> = emptySet(),
     val rounds: List<Round> = emptyList(),
     val resumes: Resumes? = null,
     val attempt: Attempt? = null,
@@ -34,30 +32,41 @@ internal data class TicketState(
     fun hadRound(kind: RoundKind, head: String): Boolean =
         rounds.any { it.of == kind && it.head == head && !it.isForCommentsOnly }
 
+    val history: List<Review>
+        get() {
+            val places = reviews.withIndex().associate { (place, review) -> review.id to place }
+            return reviews.sortedWith(
+                compareBy(
+                    { places[it.head] ?: places[it.id] },
+                    { it.ci?.pullRequest ?: 0 },
+                    { it.ci?.number ?: 0 },
+                ),
+            )
+        }
+
+    val reviewCount: Long
+        get() {
+            val ofCi = reviews.mapNotNull { it.ci }.groupBy { it.pullRequest }
+            return reviews.count { it.ci == null } +
+                ofCi.entries.sumOf { (pull, all) -> all.maxOf { it.number.toLong() } - lastOf(pull, pastReviews) }
+        }
+
+    val earlierDefects: List<String> get() = history.map { it.text }.filter { it.isNotEmpty() }
+
+    fun localReviewOf(head: String): Review? = (pastReviews + history).lastOrNull { it.ci == null && it.head == head }
+
+    fun lastOfCi(pull: Int): Review? =
+        (pastReviews + reviews).filter { it.ci?.pullRequest == pull }.maxByOrNull { it.ci?.number ?: 0 }
+
+    private fun lastOf(pull: Int, reviews: List<Review>): Int =
+        reviews.mapNotNull { it.ci }.filter { it.pullRequest == pull }.maxOfOrNull { it.number } ?: 0
+
     fun wasSent(event: String): Boolean = events.any { it.id == event && it.isSent }
 
-    fun reviewCount(ofCi: Map<Int, Long>): Long {
-        val past = lastOfCi(pastReviews)
-        val current = lastOfCi(reviews)
-        val sinceReset =
-            (current.keys + ofCi.keys).sumOf { pull ->
-                val before = past[pull] ?: 0
-                maxOf(ofCi[pull] ?: 0, current[pull] ?: 0, before) - before
-            }
-        return reviews.count { it.ci == null } + sinceReset
-    }
-
-    private fun lastOfCi(reviews: List<Review>): Map<Int, Long> =
-        reviews.mapNotNull { it.ci }.groupBy { it.pullRequest }
-            .mapValues { (_, numbers) -> numbers.maxOf { it.number.toLong() } }
-
-    @Suppress("CyclomaticComplexMethod") // -- each kind of record has one line
     operator fun plus(record: StateRecord): TicketState =
         when (record) {
             is Review -> withReview(record)
             is ReviewReset -> copy(reviews = emptyList(), pastReviews = pastReviews + reviews)
-            is ReviewStart -> copy(reviewStart = record)
-            is PushedBranch -> copy(pushedBranches = pushedBranches + record.branch)
             is Round -> copy(rounds = rounds.with(record) { it.of to it.number })
             is Resumes -> copy(resumes = record)
             is Attempt -> copy(attempt = record)
@@ -69,7 +78,10 @@ internal data class TicketState(
         }.copy(sinceDamage = sinceDamage + record)
 
     private fun withReview(review: Review): TicketState {
-        val isPast = review.ci != null && pastReviews.any { it.ci == review.ci }
+        val isPast =
+            pastReviews.any {
+                it.ci != null && it.ci.pullRequest == review.ci?.pullRequest && it.ci.number >= review.ci.number
+            }
         return if (isPast) this else copy(reviews = reviews.with(review) { it.id })
     }
 

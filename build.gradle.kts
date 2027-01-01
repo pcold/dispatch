@@ -20,8 +20,6 @@ dependencies {
 
 application { mainClass = "dev.pmcb.dispatch.MainKt" }
 
-distributions.main { contents { from("local-review.mjs") } }
-
 kotlinLint { detektConfig.from("detekt.yml") }
 
 // Gradle generates the wrapper.
@@ -39,7 +37,7 @@ tasks.startScripts {
 tasks.test {
     environment("LC_ALL", "C.UTF-8")
     inputs.files(tasks.installDist, "tests/run.sh", ".dispatch/config.sh", "example/config.sh", "example/machine.sh")
-    inputs.files("tests/linear.graphql", "transitions.txt", "git-hook.sh", "local-review.mjs")
+    inputs.files("tests/linear.graphql", "transitions.txt", "git-hook.sh")
     systemProperty("launcher", tasks.installDist.get().destinationDir.resolve("bin/dispatch").path)
 }
 

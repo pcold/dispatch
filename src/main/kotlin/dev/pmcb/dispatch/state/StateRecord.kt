@@ -44,14 +44,6 @@ internal data class Review(
 @SerialName("review-reset")
 internal data class ReviewReset(override val head: String?) : StateRecord
 
-@Serializable
-@SerialName("review-start")
-internal data class ReviewStart(override val head: String) : StateRecord
-
-@Serializable
-@SerialName("pushed-branch")
-internal data class PushedBranch(override val head: String?, val branch: String) : StateRecord
-
 internal enum class RoundKind { FIX, CONFLICT }
 
 @Serializable

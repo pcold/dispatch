@@ -9,6 +9,8 @@ import dev.pmcb.dispatch.github.GitHubReader
 import dev.pmcb.dispatch.github.GitHubWriter
 import dev.pmcb.dispatch.github.PullRequest
 import dev.pmcb.dispatch.github.RECORD_HEADER
+import dev.pmcb.dispatch.github.flatMap
+import dev.pmcb.dispatch.github.map
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.file.Path
@@ -29,25 +31,43 @@ internal class StateStore(
             ?: Answer.Known(comments.fold(TicketState(), TicketState::plus))
     }
 
-    @Suppress("CaughtExceptionLogging") // -- the caller logs the reason
+    fun recordReviews(ticket: String, pulls: List<Int>): Answer<TicketState> =
+        change(ticket, pulls) { reader.newReviews(pulls, it) }
+
     fun write(ticket: String, pulls: List<Int>, records: List<StateRecord>): Answer<TicketState> =
+        change(ticket, pulls) { before ->
+            val isReset = records.any { it is ReviewReset }
+            if (isReset) reader.newReviews(pulls, before).map { it + records } else Answer.Known(records)
+        }
+
+    @Suppress("CaughtExceptionLogging") // -- the caller logs the reason
+    private fun change(
+        ticket: String,
+        pulls: List<Int>,
+        recordsAfter: (TicketState) -> Answer<List<StateRecord>>,
+    ): Answer<TicketState> =
         try {
             synchronized(StateStore::class.java) {
                 RandomAccessFile(lock.toFile(), "rw").use { file ->
                     file.channel.lock()
-                    add(ticket, pulls, records)
+                    read(ticket, pulls).flatMap { before ->
+                        recordsAfter(before).flatMap { add(ticket, pulls, before, it) }
+                    }
                 }
             }
         } catch (error: IOException) {
             Answer.Missing("cannot write the records: $error")
         }
 
-    private fun add(ticket: String, pulls: List<Int>, records: List<StateRecord>): Answer<TicketState> {
-        val before = read(ticket, pulls)
-        if (before !is Answer.Known) return before
+    private fun add(
+        ticket: String,
+        pulls: List<Int>,
+        before: TicketState,
+        records: List<StateRecord>,
+    ): Answer<TicketState> {
         val news = mutableListOf<StateRecord>()
         val after =
-            records.mapNotNull { recordOf(it.toLine()) }.fold(before.value) { known, record ->
+            records.mapNotNull { recordOf(it.toLine()) }.fold(before) { known, record ->
                 (known + record).also { if (it != known) news += record }
             }
         val newest = pulls.maxOrNull()

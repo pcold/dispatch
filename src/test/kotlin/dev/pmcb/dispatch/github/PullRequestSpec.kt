@@ -71,6 +71,12 @@ class PullRequestSpec : FunSpec({
         }
     }
 
+    test("the threads are complete only if all pages have as many as GitHub counts") {
+        val first = page("reviewThreads" to nodes(thread(null), total = 2))
+        answering(first).reader().pullRequest(7).known().threads.isComplete shouldBe false
+        answering(first + first).reader().pullRequest(7).known().threads.isComplete shouldBe true
+    }
+
     test("a failed request is no answer about a pull request") {
         failing().reader().pullRequest(7).missing() shouldBe "HTTP 502: Bad Gateway"
     }

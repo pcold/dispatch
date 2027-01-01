@@ -31,49 +31,54 @@ internal data class ListedPullRequest(
     val isDraft: Boolean,
     @SerialName("isCrossRepository") val isFork: Boolean,
 ) {
-    fun isOf(ticket: String): Boolean = title.startsWith("$ticket:") || branch.contains("/$ticket-", ignoreCase = true)
+    fun isOf(ticket: String): Boolean = title.startsWith("$ticket:") || isBranchOf(ticket, branch)
 }
 
+internal fun isBranchOf(ticket: String, branch: String): Boolean = branch.contains("/$ticket-", ignoreCase = true)
+
 @Serializable
-private data class Commented(val comments: List<Written>) {
-    @Serializable
-    data class Written(val viewerDidAuthor: Boolean, val url: String, val body: String)
-}
+private data class Commented(val comments: List<WrittenComment>)
 
 internal class GitHubReader(private val runner: ProcessRunner, private val settings: Settings) {
     private val answered = mutableMapOf<List<String>, Outcome>()
+    private val repositoryFields: List<String>
+        get() {
+            val (owner, name) = settings[Setting.GH_REPO].split('/')
+            return listOf("-f", "owner=$owner", "-f", "repo=$name")
+        }
 
     fun pullRequest(number: Int): Answer<PullRequest> {
-        val repository = settings[Setting.GH_REPO]
-        val variables =
-            listOf(
-                "-f", "owner=${repository.substringBefore('/')}",
-                "-f", "repo=${repository.substringAfter('/')}",
-                "-F", "pr=$number",
-                "-f", "query=$PULL_REQUEST_QUERY",
-            )
+        val variables = repositoryFields + listOf("-F", "pr=$number", "-f", "query=$PULL_REQUEST_QUERY")
         return answerOf(listOf("api", "graphql", "--paginate") + variables, ::pullRequestOf)
     }
 
-    fun ownComments(number: Int): Answer<List<OwnComment>> {
-        val words = listOf("pr", "view", "$number", "-R", settings[Setting.GH_REPO], "--json", "comments")
-        answered.remove(words)
+    fun unmergedPullRequestsOf(ticket: String): Answer<List<ListedPullRequest>> {
+        val words = listOf("api", "graphql", "--paginate") + repositoryFields + listOf("-f", "query=$UNMERGED_QUERY")
         return answerOf(words) { output ->
-            gitHubJson.decodeFromString<Commented>(output).comments
-                .filter { it.viewerDidAuthor }.map { OwnComment(it.url, it.body) }
+            val pages = pagesOf<ListPage>(output).map { it.data.repository.pullRequests }
+            require(pages.lastOrNull()?.pageInfo?.hasNextPage == false) { "a page of the pull requests is missing" }
+            pages.flatMap { it.nodes }.filter { !it.isFork && it.isOf(ticket) }
         }
     }
+
+    fun comments(number: Int): Answer<List<WrittenComment>> =
+        answerOf(viewOf(number)) { gitHubJson.decodeFromString<Commented>(it).comments }
+
+    fun ownComments(number: Int): Answer<List<OwnComment>> {
+        answered.keys.removeAll { it == viewOf(number) || "pr=$number" in it }
+        return comments(number).map { all -> all.filter { it.viewerDidAuthor }.map { OwnComment(it.url, it.body) } }
+    }
+
+    private fun viewOf(number: Int): List<String> =
+        listOf("pr", "view", "$number", "-R", settings[Setting.GH_REPO], "--json", "comments")
 
     fun openPullRequests(): Answer<List<ListedPullRequest>> =
         list("--state", "open", "--limit", "1000") { listed -> listed.filterNot { it.isFork } }
 
-    fun allOf(branch: String): Answer<List<ListedPullRequest>> =
-        list("--head", branch, "--state", "all") { listed -> listed.filterNot { it.isFork } }
-
     fun currentOf(branch: String): Answer<ListedPullRequest?> =
-        allOf(branch).map { listed ->
+        list("--head", branch, "--state", "all") { listed ->
             listOf(PullRequestState.OPEN, PullRequestState.MERGED, PullRequestState.CLOSED)
-                .firstNotNullOfOrNull { state -> listed.find { it.state == state } }
+                .firstNotNullOfOrNull { state -> listed.find { it.state == state && !it.isFork } }
         }
 
     fun isMerged(ticket: String): Answer<Boolean> {
@@ -111,11 +116,13 @@ internal class GitHubReader(private val runner: ProcessRunner, private val setti
 
 internal val Outcome.refusal: String get() = errors.trim().ifEmpty { "gh gave no reason" }
 
-@OptIn(ExperimentalSerializationApi::class)
 private fun pullRequestOf(output: String): PullRequest {
-    val pages =
-        gitHubJson.decodeToSequence<Page>(output.byteInputStream(), DecodeSequenceMode.WHITESPACE_SEPARATED)
-            .map { it.data.repository.pullRequest }.toList()
-    val first = requireNotNull(pages.firstOrNull()) { "no page" }
-    return first.copy(threads = Connection(pages.flatMap { it.threads.nodes }))
+    val pages = pagesOf<Page>(output).map { it.data.repository.pullRequest }
+    val last = requireNotNull(pages.lastOrNull()) { "no page" }
+    val threads = pages.flatMap { it.threads.nodes }
+    return last.copy(threads = Connection(threads, maxOf(threads.size, last.threads.totalCount)))
 }
+
+@OptIn(ExperimentalSerializationApi::class)
+private inline fun <reified T> pagesOf(output: String): List<T> =
+    gitHubJson.decodeToSequence<T>(output.byteInputStream(), DecodeSequenceMode.WHITESPACE_SEPARATED).toList()

@@ -11,11 +11,6 @@ import kotlin.io.path.exists
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 
-internal val billingVariables =
-    setOf(
-        "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
-        "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
-    )
 private val secrets = setOf("LINEAR_API_KEY", "DISPATCH_WEBHOOK_URL", "DISPATCH_WEBHOOK_SECRET")
 
 class SystemProcessRunner(environment: Map<String, String>) : ProcessRunner {
@@ -39,7 +34,7 @@ class SystemProcessRunner(environment: Map<String, String>) : ProcessRunner {
         val builder = ProcessBuilder(command.words).directory(command.directory?.toFile())
         builder.redirectInput(input.toFile()).redirectOutput(output.toFile()).redirectError(errors.toFile())
         if (command.inheritsOutput) builder.redirectOutput(Redirect.INHERIT).redirectError(Redirect.INHERIT)
-        builder.environment().apply { clear() }.putAll(inherited - command.removed + command.environment)
+        builder.environment().apply { clear() }.putAll(inherited + command.environment)
         val process =
             try {
                 builder.start()

@@ -1,6 +1,7 @@
 package dev.pmcb.dispatch.state
 
 import dev.pmcb.dispatch.OwnComment
+import dev.pmcb.dispatch.github.EARLY
 import dev.pmcb.dispatch.github.FIX
 import dev.pmcb.dispatch.github.HEAD
 import dev.pmcb.dispatch.github.RECORD_HEADER
@@ -28,8 +29,6 @@ internal val everyKind: List<StateRecord> =
         localReview(HEAD, defects = 0),
         Review(HEAD, CiNumber(7, 2), defects = 3, isRepeated = true, text = "- a.sh:5: \"x\"\n```\n{}\n$RECORD_HEADER"),
         ReviewReset(HEAD),
-        ReviewStart(HEAD),
-        PushedBranch(head = null, branch = "other"),
         Round(HEAD, RoundKind.FIX, number = 1, isForCommentsOnly = true),
         Round(HEAD, RoundKind.CONFLICT, number = 2, isForCommentsOnly = false),
         Resumes(head = null, count = 0),
@@ -170,20 +169,34 @@ class StateRecordSpec : FunSpec({
     }
 
     test("the reviews of each pull request count from its last reset") {
-        fun countOf(vararg records: StateRecord, ofCi: Long = 0, closed: Long? = null) =
-            records.fold(TicketState(), TicketState::plus)
-                .reviewCount(mapOf(7 to ofCi) + listOfNotNull(closed).associateBy { 6 })
-        countOf() shouldBe 0
-        TicketState().reviewCount(emptyMap()) shouldBe 0
-        countOf(ofCi = 1, closed = 4) shouldBe 5
-        countOf(ciReview(6, 4, HEAD, 1), ReviewReset(HEAD), closed = 6) shouldBe 2
-        countOf(ofCi = 3) shouldBe 3
-        countOf(localReview(HEAD, 0), localReview(FIX, 1), localReview(FIX, 1), ofCi = 1) shouldBe 3
-        countOf(ciReview(7, 4, HEAD, 1), ofCi = 2) shouldBe 4
-        countOf(ciReview(7, 4, HEAD, 1), ciReview(6, 2, HEAD, 1), ofCi = 5) shouldBe 7
-        countOf(ciReview(7, 4, HEAD, 1), localReview(HEAD, 1), ReviewReset(HEAD), ofCi = 5) shouldBe 1
-        countOf(ciReview(7, 4, HEAD, 1), ReviewReset(HEAD)) shouldBe 0
-        countOf(ciReview(6, 4, HEAD, 1), ReviewReset(HEAD), ciReview(6, 5, HEAD, 1)) shouldBe 1
+        val before = TicketState() + localReview(HEAD, 1) + ciReview(7, 4, HEAD, 1) + ReviewReset(HEAD)
+        before.reviewCount shouldBe 0
+        (before + ciReview(7, 6, HEAD, 0)).reviewCount shouldBe 2
+        (before + ciReview(7, 6, HEAD, 0) + ciReview(8, 1, HEAD, 0) + localReview(FIX, 0)).reviewCount shouldBe 4
+        (TicketState() + ciReview(7, Int.MAX_VALUE, HEAD, 0) + localReview(FIX, 0)).reviewCount shouldBe 2_147_483_648
+    }
+
+    test("the history has a review of the CI right after the local one of its head") {
+        val ofCi = listOf(ciReview(8, 1, HEAD, 0), ciReview(7, 2, HEAD, 0), ciReview(7, 1, HEAD, 0))
+        val unknown = ciReview(7, 3, EARLY, 0)
+        val local = listOf(localReview(HEAD, 0), localReview(FIX, 0))
+        val state = (local + unknown + ofCi).fold(TicketState(), TicketState::plus)
+        state.history shouldBe listOf(local.first()) + ofCi.reversed() + local.last() + unknown
+    }
+
+    test("the earlier defects are the texts of the history in its order") {
+        val state =
+            TicketState() + localReview(EARLY, 1).copy(text = "past") + ReviewReset(HEAD) +
+                localReview(HEAD, 1).copy(text = "one") + localReview(FIX, 1).copy(text = "three") +
+                localReview(EARLY, 0) + ciReview(7, 1, HEAD, 1).copy(text = "two")
+        state.earlierDefects.shouldContainExactly("one", "two", "three")
+    }
+
+    test("the newest local review of a head is found also after a reset") {
+        val state = TicketState() + localReview(HEAD, 1) + ReviewReset(HEAD) + ciReview(7, 1, FIX, 0)
+        state.localReviewOf(HEAD) shouldBe localReview(HEAD, 1)
+        (state + localReview(HEAD, 0)).localReviewOf(HEAD) shouldBe localReview(HEAD, 0)
+        state.localReviewOf(FIX).shouldBeNull()
     }
 
     test("a reset ends no damage") {

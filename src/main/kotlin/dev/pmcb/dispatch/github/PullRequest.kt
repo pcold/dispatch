@@ -6,6 +6,7 @@ import kotlin.time.Instant
 
 internal const val WORKER_MARK = "🤖 dispatch:"
 internal const val RECORD_HEADER = "$WORKER_MARK Record of the engine. Do not edit or delete it."
+private const val REVIEWER = "github-actions"
 private val writers = setOf("OWNER", "MEMBER", "COLLABORATOR")
 private val silentStates = setOf("PENDING", "APPROVED", "DISMISSED")
 private const val COMMENT_FIELDS =
@@ -21,7 +22,7 @@ internal const val PULL_REQUEST_QUERY =
           ... on ReadyForReviewEvent { createdAt actor { login __typename } }
           ... on ConvertToDraftEvent { createdAt actor { login __typename } }
         } }
-        reviewThreads(first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes {
+        reviewThreads(first: 100, after: $endCursor) { totalCount pageInfo { hasNextPage endCursor } nodes {
           id isResolved path line originalLine
           first: comments(first: 1) { nodes { $${COMMENT_FIELDS} } }
           last: comments(last: 20) { nodes { state $${COMMENT_FIELDS} } }
@@ -39,6 +40,45 @@ internal const val PULL_REQUEST_QUERY =
       } }
     }
     """
+
+internal const val UNMERGED_QUERY =
+    $$"""
+    query($owner: String!, $repo: String!, $endCursor: String) {
+      repository(owner: $owner, name: $repo) {
+        pullRequests(states: [OPEN, CLOSED], first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes {
+          number title state headRefName headRefOid isDraft isCrossRepository
+        } }
+      }
+    }
+    """
+
+@Serializable
+internal data class ListPage(val data: Data) {
+    @Serializable
+    data class Data(val repository: Repository)
+
+    @Serializable
+    data class Repository(val pullRequests: PullRequests)
+
+    @Serializable
+    data class PullRequests(val pageInfo: PageInfo, val nodes: List<ListedPullRequest>)
+
+    @Serializable
+    data class PageInfo(val hasNextPage: Boolean)
+}
+
+@Serializable
+internal data class WrittenComment(
+    val author: Writer?,
+    val viewerDidAuthor: Boolean,
+    val url: String,
+    val body: String,
+) {
+    val isByReview: Boolean get() = author?.login == REVIEWER
+
+    @Serializable
+    data class Writer(val login: String)
+}
 
 @Serializable
 internal data class Page(val data: Data) {
@@ -128,7 +168,7 @@ internal data class Comment(
     val body: String,
     val state: String? = null,
 ) {
-    val isByReview: Boolean get() = author?.login == "github-actions"
+    val isByReview: Boolean get() = author?.login == REVIEWER
     val isByWorker: Boolean get() = viewerDidAuthor && body.startsWith(WORKER_MARK)
     val isRecord: Boolean get() = isByWorker && body.startsWith(RECORD_HEADER)
     val isByPerson: Boolean
