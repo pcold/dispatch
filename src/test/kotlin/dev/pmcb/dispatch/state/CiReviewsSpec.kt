@@ -2,6 +2,7 @@ package dev.pmcb.dispatch.state
 
 import dev.pmcb.dispatch.FakeLinear
 import dev.pmcb.dispatch.Linear
+import dev.pmcb.dispatch.Secret
 import dev.pmcb.dispatch.github.Answer
 import dev.pmcb.dispatch.github.EARLY
 import dev.pmcb.dispatch.github.FIX
@@ -32,8 +33,9 @@ private class ReviewTest {
     val gitHub = FakePulls()
     val pull: FakePull = gitHub.pull(7)
     val fake: FakeGitHub = FakeGitHub { gitHub.answer(it, bodyOfLast()) }
+    private val linear = FakeLinear().also { it.issues[TICKET] = "started" }
     private val lock: Path = createTempDirectory("dispatch-test").resolve("records.lock")
-    val store = StateStore(fake.reader(), fake.writer(), Linear(FakeLinear(), key = null) {}, lock)
+    val store = StateStore(fake.reader(), fake.writer(), Linear(linear, Secret("lin_secret")) {}, lock)
 
     init {
         listOf(lock.parent, lock).forEach { it.toFile().deleteOnExit() }

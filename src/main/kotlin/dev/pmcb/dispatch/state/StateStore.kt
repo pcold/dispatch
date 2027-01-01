@@ -45,6 +45,7 @@ internal class StateStore(
     fun write(ticket: String, pulls: List<Int>, records: List<StateRecord>): Answer<TicketState> {
         val before = records.takeWhile { it !is ReviewReset && it !is CleanedUp }
         val end = records.getOrNull(before.size) ?: return change(ticket, pulls) { Answer.Known(records) }
+        if (end is ReviewReset && !linear.hasKey) return Answer.Missing("a reset needs LINEAR_API_KEY")
         return write(ticket, pulls, before)
             .flatMap { endReviews(ticket, end) }
             .flatMap { change(ticket, pulls) { Answer.Known(listOfNotNull(end as? CleanedUp)) } }

@@ -44,6 +44,7 @@ private val parked = Parked(HEAD, "size-limit", "", inputs = null)
 private val held = Hold(head = null, isHeld = true)
 private val done = Result(0, emptyList(), "")
 private const val UNREADABLE_SUMMARY = "<!-- claude-review -->\n**Verdict: CLEAN** at `0123456`"
+private const val STILL_COUNT = "ABC-1: reviews on Linear still count without LINEAR_API_KEY"
 private const val KEPT = "ABC-1: kept local branch $BRANCH because it has unpushed commits"
 
 private fun CommandSandbox.cleanup() = dispatch("cleanup", "ABC-1")
@@ -430,13 +431,30 @@ class CleanupSpec : FunSpec({
                 if (own.isNotEmpty()) recorded(*own.toTypedArray())
                 environment -= "LINEAR_API_KEY"
 
-                repeat(2) { cleanup() shouldBe done }
+                repeat(2) { cleanup() shouldBe Result(0, listOf(STILL_COUNT), "") }
 
                 comments.getValue(7).single().lines().filter { "cleaned-up" in it } shouldHaveSize 1
                 environment["LINEAR_API_KEY"] = "lin_secret"
                 status() shouldContain "parked: "
                 status() shouldContain "held: ABC-1 "
             }
+        }
+    }
+
+    test("cleanup without LINEAR_API_KEY says that the reviews on Linear still count, and one with it ends them") {
+        commandSandbox {
+            queue("ABC-1")
+            linear.issues["ABC-1"] = "started"
+            linear.comments += LinearComment("ABC-1", commentOf(listOf(localReview(HEAD, 2))), isMine = true)
+            pulls += FakePull(state = "MERGED")
+            environment -= "LINEAR_API_KEY"
+
+            cleanup() shouldBe Result(0, listOf(STILL_COUNT), "")
+
+            environment["LINEAR_API_KEY"] = "lin_secret"
+            statusOf() shouldContain " reviews=1 defects=2 "
+            cleanup() shouldBe done
+            statusOf() shouldContain " reviews=0 defects= "
         }
     }
 

@@ -60,6 +60,8 @@ internal class Linear(
     private val key: Secret?,
     private val log: (String) -> Unit,
 ) {
+    val hasKey: Boolean get() = key != null
+
     fun stateOf(ticket: String): LinearAnswer<StateType> =
         when (val answer = ask(serializer<StateData>(), STATE, mapOf("id" to ticket))) {
             is LinearAnswer.Received -> LinearAnswer.Received(answer.value.issue.state.stateType)
