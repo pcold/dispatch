@@ -15,6 +15,7 @@ internal class FakePull(
     val comments = mutableListOf<Pair<String, String>>()
     val threads = mutableListOf<String>()
     var threadCount: Int? = null
+    var summaries = 0
 
     fun listed() =
         """{"number":$number,"title":${json(title)},"state":"$state","headRefName":"$branch",""" +
@@ -49,9 +50,10 @@ internal class FakePulls {
         return link(id)
     }
 
-    fun summary(pull: FakePull, body: String) {
+    fun summary(pull: FakePull, body: String, startsAgain: Boolean = false) {
         pull.comments.removeAll { "<!-- claude-review -->" in it.second }
-        val id = idOf(pull)
+        if (startsAgain) pull.summaries++
+        val id = summaryId(pull.number, pull.summaries)
         pull.comments.add(0, id to review(body, id))
     }
 
@@ -89,6 +91,8 @@ internal class FakePulls {
         return ""
     }
 }
+
+internal fun summaryId(pull: Int, earlier: Int = 0) = "issuecomment-${pull}99$earlier"
 
 internal fun listPage(vararg pulls: String, hasNext: Boolean = false): String =
     """{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":$hasNext,"endCursor":null},""" +

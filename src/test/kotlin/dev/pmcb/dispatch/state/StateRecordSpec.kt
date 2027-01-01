@@ -5,6 +5,8 @@ import dev.pmcb.dispatch.github.EARLY
 import dev.pmcb.dispatch.github.FIX
 import dev.pmcb.dispatch.github.HEAD
 import dev.pmcb.dispatch.github.RECORD_HEADER
+import dev.pmcb.dispatch.github.link
+import dev.pmcb.dispatch.github.summaryId
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
@@ -22,12 +24,15 @@ internal fun localReview(head: String, defects: Int) =
     Review(head, ci = null, defects = defects, isRepeated = false, text = "")
 
 internal fun ciReview(pullRequest: Int, number: Int, head: String, defects: Int) =
-    Review(head, CiNumber(pullRequest, number), defects, isRepeated = false, text = "")
+    Review(head, ciNumber(pullRequest, number), defects, isRepeated = false, text = "")
+
+private fun ciNumber(pullRequest: Int, number: Int) =
+    CiReview(pullRequest, number.toLong(), number, link(summaryId(pullRequest)), defects = emptyList())
 
 internal val everyKind: List<StateRecord> =
     listOf(
         localReview(HEAD, defects = 0),
-        Review(HEAD, CiNumber(7, 2), defects = 3, isRepeated = true, text = "- a.sh:5: \"x\"\n```\n{}\n$RECORD_HEADER"),
+        Review(HEAD, ciNumber(7, 2), defects = 3, isRepeated = true, text = "- a.sh:5: \"x\"\n```\n{}\n$RECORD_HEADER"),
         ReviewReset(HEAD),
         Round(HEAD, RoundKind.FIX, number = 1, isForCommentsOnly = true),
         Round(HEAD, RoundKind.CONFLICT, number = 2, isForCommentsOnly = false),
@@ -94,6 +99,7 @@ class StateRecordSpec : FunSpec({
                 """{"kind":"unparked","head":null,"input":"later"}""",
                 """{"kind":"ready","head":null,"at":"noon","isByPerson":true}""",
                 """{"kind":"resumes","head":null,"count":99999999999}""",
+                ciReview(7, 1, HEAD, defects = 1).toLine().replace(Regex(""","summary":"[^"]*""""), ""),
             )
         lines.forEach { line ->
             withClue(line) {

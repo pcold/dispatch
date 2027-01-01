@@ -3,6 +3,7 @@ package dev.pmcb.dispatch.state
 import dev.pmcb.dispatch.FakeLinear
 import dev.pmcb.dispatch.Linear
 import dev.pmcb.dispatch.github.Answer
+import dev.pmcb.dispatch.github.EARLY
 import dev.pmcb.dispatch.github.FIX
 import dev.pmcb.dispatch.github.FakeGitHub
 import dev.pmcb.dispatch.github.FakePull
@@ -42,8 +43,8 @@ private class ReviewTest {
 
     fun update(): Answer<TicketState> = store.recordReviews(TICKET, gitHub.pulls.map { it.number })
 
-    fun updated(summary: String): List<Review> {
-        gitHub.summary(pull, summary)
+    fun updated(summary: String, startsAgain: Boolean = false): List<Review> {
+        gitHub.summary(pull, summary, startsAgain = startsAgain)
         return update().known().reviews
     }
 
@@ -80,7 +81,7 @@ class CiReviewsSpec : FunSpec({
             val records = pull.records()
             repeat(2) { update().known().reviews shouldBe first }
             pull.records() shouldBe records
-            updated(summaryOf(FIX, number = 3, defects = 1)).map { it.ci?.number }.shouldContainExactly(2, 3)
+            updated(summaryOf(FIX, number = 3, defects = 1)).map { it.ci?.number }.shouldContainExactly(2L, 3L)
         }
     }
 
@@ -88,7 +89,7 @@ class CiReviewsSpec : FunSpec({
         listOf("**Review running** at `aaaaaaa`", "**Review incomplete** at `aaaaaaa`").forEach { status ->
             reviewTest {
                 val records = summaryOf(HEAD, number = 2, defects = 1).lines().take(3)
-                updated((records + status).joinToString("\n")).single().run { ci?.number to defects } shouldBe (2 to 1)
+                updated((records + status).joinToString("\n")).single().run { ci?.number to defects } shouldBe (2L to 1)
             }
         }
     }
@@ -96,7 +97,7 @@ class CiReviewsSpec : FunSpec({
     test("a summary with the line breaks of Windows is read") {
         reviewTest {
             val body = summaryOf(HEAD, number = 2, defects = 1, progress = " repeated-defect").replace("\n", "\r\n")
-            updated(body).single().run { Triple(ci?.number, defects, isRepeated) } shouldBe Triple(2, 1, true)
+            updated(body).single().run { Triple(ci?.number, defects, isRepeated) } shouldBe Triple(2L, 1, true)
         }
     }
 
@@ -137,11 +138,58 @@ class CiReviewsSpec : FunSpec({
         }
     }
 
-    test("a review whose count started again is a new one") {
+    listOf("the same head" to HEAD, "a new head" to FIX).forEach { (name, head) ->
+        test("each review counts after the count of the CI started again at $name") {
+            reviewTest {
+                updated(summaryOf(HEAD, number = 3, defects = 1))
+                val first = updated(summaryOf(head, number = 1, defects = 0), startsAgain = true)
+                first.map { it.ci?.number to it.ci?.numberOfCi }.shouldContainExactly(3L to 3, 4L to 1)
+                updated(summaryOf(head, number = 1, defects = 0)) shouldBe first
+                val second = updated(summaryOf(head, number = 2, defects = 1))
+                second.last().run { Triple(ci?.number, ci?.numberOfCi, defects) } shouldBe Triple(5L, 2, 1)
+                update().known().reviewCount shouldBe 5
+            }
+        }
+    }
+
+    test("reviews that nobody saw count after the count of the CI started again") {
+        listOf(1 to 3L, 2 to 4L, 3 to 5L, 4 to 6L).forEach { (number, count) ->
+            reviewTest {
+                updated(summaryOf(HEAD, number = 2, defects = 1))
+                updated(summaryOf(HEAD, number = number, defects = 1), startsAgain = true).size shouldBe 2
+                update().known().reviewCount shouldBe count
+                updated(summaryOf(FIX, number = number + 2, defects = 0)).last().ci?.number shouldBe count + 2
+            }
+        }
+    }
+
+    test("the largest number of a review leaves room for a new count") {
         reviewTest {
-            updated(summaryOf(HEAD, number = 3, defects = 1))
-            updated(summaryOf(FIX, number = 1, defects = 0)).last() shouldBe ciReview(7, 4, FIX, defects = 0)
-            updated(summaryOf(FIX, number = 1, defects = 0)).size shouldBe 2
+            updated(summaryOf(HEAD, number = Int.MAX_VALUE, defects = 0))
+            val restarted = updated(summaryOf(FIX, number = 1, defects = 0), startsAgain = true).last()
+            restarted.ci?.number shouldBe Int.MAX_VALUE + 1L
+        }
+    }
+
+    test("a summary whose record was broken and that counts again in the same comment is a new review") {
+        reviewTest {
+            updated(summaryOf(HEAD, number = 1, defects = 0))
+            updated(summaryOf(FIX, number = 1, defects = 0)).map { it.ci?.number }.shouldContainExactly(1L, 2L)
+        }
+    }
+
+    test("defects that are longer than a text together are not new in the next review") {
+        reviewTest {
+            val ids = List(8) { "discussion_r$it" }
+            pull.threads += ids.map { thread(review("**DEFECT** ${"x".repeat(1_000)}", it)) }
+            val first = updated(summaryOf(HEAD, number = 1, defects = 8)).single()
+            first.ci?.defects shouldBe ids.map(::link)
+            update().known().reviews.single().text.length shouldBe 5_000
+            pull.threads += thread(review("**DEFECT** New.", "discussion_r9"))
+            val second = updated(summaryOf(FIX, number = 2, defects = 9)).last()
+            second.ci?.defects shouldBe listOf(link("discussion_r9"))
+            second.text shouldBe "- ${link("discussion_r9")}: a.sh:5: **DEFECT** New."
+            updated(summaryOf(EARLY, number = 3, defects = 0)).last().text shouldBe ""
         }
     }
 

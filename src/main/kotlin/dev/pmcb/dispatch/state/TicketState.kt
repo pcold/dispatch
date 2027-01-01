@@ -34,32 +34,20 @@ internal data class TicketState(
 
     val history: List<Review>
         get() {
-            val places = reviews.withIndex().associate { (place, review) -> review.id to place }
-            return reviews.sortedWith(
-                compareBy(
-                    { places[it.head] ?: places[it.id] },
-                    { it.ci?.pullRequest ?: 0 },
-                    { it.ci?.number ?: 0 },
-                ),
-            )
+            val index = reviews.withIndex().associate { (place, review) -> review.id to place }
+            val order = compareBy<Review>({ index[it.head] ?: index[it.id] }, { it.ci?.pullRequest }, { it.ci?.number })
+            return reviews.sortedWith(order)
         }
 
     val reviewCount: Long
-        get() {
-            val ofCi = reviews.mapNotNull { it.ci }.groupBy { it.pullRequest }
-            return reviews.count { it.ci == null } +
-                ofCi.entries.sumOf { (pull, all) -> all.maxOf { it.number.toLong() } - lastOf(pull, pastReviews) }
-        }
+        get() = reviews.count { it.ci == null } + lastNumbers(pastReviews + reviews) - lastNumbers(pastReviews)
 
     val earlierDefects: List<String> get() = history.map { it.text }.filter { it.isNotEmpty() }
 
     fun localReviewOf(head: String): Review? = (pastReviews + history).lastOrNull { it.ci == null && it.head == head }
 
-    fun lastOfCi(pull: Int): Review? =
-        (pastReviews + reviews).filter { it.ci?.pullRequest == pull }.maxByOrNull { it.ci?.number ?: 0 }
-
-    private fun lastOf(pull: Int, reviews: List<Review>): Int =
-        reviews.mapNotNull { it.ci }.filter { it.pullRequest == pull }.maxOfOrNull { it.number } ?: 0
+    fun lastOfCi(pull: Int, among: List<Review> = pastReviews + reviews): Review? =
+        among.filter { it.ci?.pullRequest == pull }.maxByOrNull { it.ci?.number ?: 0L }
 
     fun wasSent(event: String): Boolean = events.any { it.id == event && it.isSent }
 
@@ -78,11 +66,8 @@ internal data class TicketState(
         }.copy(sinceDamage = sinceDamage + record)
 
     private fun withReview(review: Review): TicketState {
-        val isPast =
-            pastReviews.any {
-                it.ci != null && it.ci.pullRequest == review.ci?.pullRequest && it.ci.number >= review.ci.number
-            }
-        return if (isPast) this else copy(reviews = reviews.with(review) { it.id })
+        val last = review.ci?.let { lastOfCi(it.pullRequest, pastReviews)?.ci?.number }
+        return if (last != null && review.ci.number <= last) this else copy(reviews = reviews.with(review) { it.id })
     }
 
     operator fun plus(comment: OwnComment): TicketState {
@@ -111,6 +96,9 @@ internal fun recordOf(line: String): StateRecord? =
     } catch (_: IllegalArgumentException) {
         null
     }
+
+private fun lastNumbers(reviews: List<Review>): Long =
+    reviews.mapNotNull { it.ci }.groupBy { it.pullRequest }.values.sumOf { all -> all.maxOf { it.number } }
 
 private fun <T> List<T>.with(newest: T, id: (T) -> Any): List<T> =
     if (none { id(it) == id(newest) }) this + newest else map { if (id(it) == id(newest)) newest else it }

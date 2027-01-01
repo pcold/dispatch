@@ -26,18 +26,15 @@ internal sealed interface StateRecord {
 }
 
 @Serializable
-internal data class CiNumber(val pullRequest: Int, val number: Int)
-
-@Serializable
 @SerialName("review")
 internal data class Review(
     override val head: String,
-    val ci: CiNumber?,
+    val ci: CiReview?,
     val defects: Int,
     val isRepeated: Boolean,
     val text: String,
 ) : StateRecord {
-    val id: Any get() = ci ?: head
+    val id: Any get() = ci?.run { pullRequest to number } ?: head
 }
 
 @Serializable

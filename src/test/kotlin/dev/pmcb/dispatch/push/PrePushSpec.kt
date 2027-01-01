@@ -2,6 +2,7 @@ package dev.pmcb.dispatch.push
 
 import dev.pmcb.dispatch.Run
 import dev.pmcb.dispatch.git.BRANCH
+import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
@@ -169,6 +170,18 @@ class PrePushSpec : FunSpec({
                 environment -= "DISPATCH_$name"
                 push(head) shouldBe Run(1, "dispatch: refused to push, because DISPATCH_$name is not set\n")
             }
+        }
+    }
+
+    test("a repository that is not owner/name refuses the push") {
+        pushSandbox {
+            val head = commit("x")
+            listOf("example-repo", "/example-repo", "example-owner/", "github.com/a/b", "a b/c", "a/b\n").forEach {
+                environment["DISPATCH_GH_REPO"] = it
+                withClue(it) { push(head) shouldBe Run(1, "dispatch: config: GH_REPO must be owner/name\n") }
+            }
+            environment["DISPATCH_GH_REPO"] = "A-b_c/d.e_f-1"
+            push(head) shouldBe Run(0, "")
         }
     }
 

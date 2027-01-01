@@ -69,7 +69,7 @@ internal sealed class Setting<out T>(val name: String, private val parser: Parse
                 "@@TITLE@@\n\n@@DESCRIPTION@@",
                 parser = matching("(?s)(?=.*@@TITLE@@).*@@DESCRIPTION@@.*", TEMPLATE) { it },
             )
-        val GH_REPO = Required("GH_REPO", anyText)
+        val GH_REPO = Required("GH_REPO", matching("[\\w-]+/[\\w.-]+", "must be owner/name") { it })
         val GATES = Required("GATES", anyText)
         val BASE_BRANCH = Optional("BASE_BRANCH", "main", parser = anyText)
         val BRANCH_PREFIX = Optional("BRANCH_PREFIX", "dispatch", parser = anyText)

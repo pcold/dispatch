@@ -945,6 +945,7 @@ It reads some configs differently than `dispatch.sh`:
 - It does not send [webhook](#webhook) events yet. It refuses a machine file that sets `DISPATCH_WEBHOOK_URL` or
   `DISPATCH_WEBHOOK_SECRET`, and ignores these variables in the environment.
 - It refuses a number that does not fit in 64 bits.
+- It refuses a `GH_REPO` that is not `owner/name`.
 - A value without quotes can have only ASCII letters, and only ASCII spaces make a line blank, in every locale.
 
 It can keep the reviews, rounds, resumes, attempts, parks, holds, ready marks and sent events of a ticket on its pull
@@ -976,10 +977,11 @@ The hook refuses a push to a branch that is not one of the ticket, such as `disp
 deletion. It applies `REVIEW_CAP` to the local reviews and those of the CI together. They are those of all open and closed
 pull requests of the ticket, which the hook finds by their branch or a title that starts with `ABC-1:`. Merged pull
 requests and those of forks do not count. Before it counts, it records each new review of the CI on the newest of these
-pull requests. It refuses the push if GitHub or Linear gives no complete answer, or if a record is damaged.
+pull requests. If the CI starts to count again because its summary was deleted, its reviews count in addition to those
+before. The hook refuses the push if GitHub or Linear gives no complete answer, or if a record is damaged.
 
-Its Linear client is not in use yet. Unlike `dispatch.sh`, it ignores proxy variables such as `HTTPS_PROXY`. The Kotlin
-tests check each of its requests against `tests/linear.graphql`.
+Only the `pre-push` hook uses the Linear client, to read records on the issue. Unlike `dispatch.sh`, the client ignores
+proxy variables such as `HTTPS_PROXY`. The Kotlin tests check each of its requests against `tests/linear.graphql`.
 
 `./gradlew installDist` writes `build/install/dispatch/bin/dispatch`, which runs Java in a UTF-8 locale.
 `./gradlew check` runs the tests, lint and the checks below. It needs `origin/main`, JDK 25, and JDK 21 for
