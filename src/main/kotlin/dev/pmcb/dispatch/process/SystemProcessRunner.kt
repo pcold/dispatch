@@ -11,6 +11,12 @@ import kotlin.io.path.writeText
 
 private val secrets = setOf("LINEAR_API_KEY", "DISPATCH_WEBHOOK_URL", "DISPATCH_WEBHOOK_SECRET")
 
+internal val billingVariables =
+    setOf(
+        "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+    )
+
 class SystemProcessRunner(environment: Map<String, String>) : ProcessRunner {
     private val inherited = environment - secrets + ("GIT_TERMINAL_PROMPT" to "0")
 
@@ -31,7 +37,7 @@ class SystemProcessRunner(environment: Map<String, String>) : ProcessRunner {
         val errors = files.resolve("errors")
         val builder = ProcessBuilder(command.words).directory(command.directory?.toFile())
         builder.redirectInput(input.toFile()).redirectOutput(output.toFile()).redirectError(errors.toFile())
-        builder.environment().apply { clear() }.putAll(inherited + command.environment)
+        builder.environment().apply { clear() }.putAll(inherited - command.removed + command.environment)
         val process =
             try {
                 builder.start()
