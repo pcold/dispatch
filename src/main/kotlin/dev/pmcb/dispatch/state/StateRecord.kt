@@ -14,7 +14,9 @@ private const val TEXT_LIMIT = 5_000
 private val token = Regex("(sk-ant-|gh[a-z]_|github_pat_)[A-Za-z0-9_-]+")
 
 internal fun publicText(text: String, limit: Int): String =
-    text.replace(token, "[redacted]").take(limit).encodeToByteArray().decodeToString()
+    redacted(text).take(limit).encodeToByteArray().decodeToString()
+
+internal fun redacted(text: String): String = text.replace(token, "[redacted]")
 
 internal object PublicText : KSerializer<String> by String.serializer() {
     override fun serialize(encoder: Encoder, value: String) = encoder.encodeString(publicText(value, TEXT_LIMIT))
@@ -97,5 +99,42 @@ internal data class Hold(override val head: String?, val isHeld: Boolean) : Stat
 internal data class ReadyMark(override val head: String, val at: Instant, val isByPerson: Boolean) : StateRecord
 
 @Serializable
+internal enum class EventType {
+    @SerialName("ready")
+    READY,
+
+    @SerialName("merged")
+    MERGED,
+
+    @SerialName("parked")
+    PARKED,
+
+    @SerialName("stuck")
+    STUCK,
+    ;
+
+    val label: String get() = name.lowercase()
+}
+
+@Serializable
+internal data class EventBody(
+    val id: String,
+    val time: Long,
+    val event: EventType,
+    val ticket: String,
+    val pr: String,
+    val sha: String,
+    val note: String,
+)
+
+@Serializable
 @SerialName("event")
-internal data class SentEvent(override val head: String?, val id: String, val isSent: Boolean) : StateRecord
+internal data class SentEvent(
+    override val head: String?,
+    val id: String,
+    val isSent: Boolean,
+    val body: EventBody? = null,
+    val retryAt: Long? = null,
+) : StateRecord {
+    val isWaiting: Boolean get() = !isSent && body != null
+}
