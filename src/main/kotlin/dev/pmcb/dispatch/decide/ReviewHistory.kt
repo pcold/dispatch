@@ -31,7 +31,8 @@ internal class ReviewHistory(state: TicketState) {
 
     fun hasExtraRoundAt(cap: Long): Boolean {
         val sinceCap = reviews.filterIndexed { index, _ -> countOf(reviews.take(index + 1)) >= cap }
-        return sinceCap.all { it.head == last.head } && sinceCap.count { it.ci != null } <= 1
+        val knowsAll = count - cap < sinceCap.size
+        return knowsAll && sinceCap.all { it.head == last.head } && sinceCap.count { it.ci != null } <= 1
     }
 
     private fun countOf(some: List<Review>): Long =

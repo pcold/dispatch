@@ -208,6 +208,20 @@ class ReviewPolicySpec : FunSpec({
         decide(*fiveOfCi, local('f', 0), pull = reviewed(6, 'f', 1)) shouldBe Park(USED_WITH_DEFECT)
     }
 
+    test("a review after the cap that nobody has recorded ends the extra round") {
+        decide(*fiveOfCi.take(4).toTypedArray(), pull = reviewed(6, 'f', 1)) shouldBe Park(USED_WITH_DEFECT)
+        decide(*fourLocal, pull = reviewed(2, 'e', 1)) shouldBe Park(USED_WITH_DEFECT)
+        decide(*fourLocal, local('e', 0), pull = reviewed(2, 'e', 1)) shouldBe Park(USED_WITH_DEFECT)
+        val restarted = arrayOf(*fiveOfCi, ReviewReset(null), ci(6, 'a', 3), ci(9, 'b', 2))
+        decide(*restarted, pull = reviewed(11, 'c', 1)) shouldBe Park(USED_WITH_DEFECT)
+    }
+
+    test("a review before the cap that nobody has recorded keeps the extra round") {
+        decide(*fiveOfCi.take(3).toTypedArray(), pull = reviewed(5, 'e', 1)) shouldBe extraRound
+        decide(pull = reviewed(5, 'e', 1)) shouldBe extraRound
+        decide(*fiveOfCi, ReviewReset(null), ci(6, 'a', 3), pull = reviewed(10, 'c', 1)) shouldBe extraRound
+    }
+
     test("no extra round starts without a BLOCK at the head of the pull request") {
         val other = mapOf("headRefOid" to "\"${head('f')}\"")
         listOf(

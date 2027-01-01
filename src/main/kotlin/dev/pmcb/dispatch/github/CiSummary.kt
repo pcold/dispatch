@@ -1,8 +1,6 @@
 package dev.pmcb.dispatch.github
 
-private const val HISTORY = "<!-- claude-review-history: "
 private val headFormat = Regex("^<!-- claude-review-head: ([0-9a-f]{40}) ")
-private val historyFormat = Regex("^$HISTORY([0-9]+) ")
 private val defectsFormat = Regex("- DEFECT: ([0-9]+)")
 
 internal data class CiSummary(
