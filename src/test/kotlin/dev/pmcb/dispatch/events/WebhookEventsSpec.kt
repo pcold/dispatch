@@ -269,8 +269,10 @@ class WebhookEventsSpec : FunSpec({
             shouldThrow<IllegalArgumentException> { WebhookTarget(URI(url), Secret(SECRET)) }.message shouldBe
                 "the webhook needs an https URL with a host"
         }
-        shouldThrow<IllegalArgumentException> { WebhookTarget(URI(URL), Secret("")) }.message shouldBe
-            "the webhook needs a secret"
+        listOf("", "$SECRET\n", "a\tb").forEach { secret ->
+            shouldThrow<IllegalArgumentException> { WebhookTarget(URI(URL), Secret(secret)) }.message shouldBe
+                "the webhook needs a secret of one line"
+        }
         listOf("hooks.example", SECRET).forEach {
             "${WebhookTarget(URI(URL), Secret(SECRET))}" shouldNotContain it
         }

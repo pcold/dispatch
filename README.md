@@ -1008,9 +1008,11 @@ not answer, no issue counts as ready, so all ticket files are in the order of th
 
 It can also record, withdraw and send [webhook](#webhook) events, but no command uses this yet. An event waits as a
 record on the pull request of its ticket, or on the Linear issue if there is none, so its `note` can be read there.
-Before the event leaves, a record marks it as sent. This differs from `dispatch.sh`:
+Without a pull request it needs `LINEAR_API_KEY`. Before the event leaves, a record marks it as sent. This differs from
+`dispatch.sh`:
 
-- Each retry of a refused event waits as long again as the event has waited so far, because each one adds two records.
+- If the webhook refused an event, or there was no connection, the event waits as long again as it has waited so far
+  before the next try, because each try adds two records.
 - A failure of GitHub or Linear can lose an event, because it then stays marked as sent. This happens if the webhook
   refused the event or there was no connection, and the record for the retry cannot be written. It also happens if
   writing the mark reports an error although the mark is there, and it cannot be taken back. `dispatch.log` has both.

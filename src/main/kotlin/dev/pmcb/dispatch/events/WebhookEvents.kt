@@ -42,7 +42,9 @@ internal data class TicketEvent(
 internal class WebhookTarget(private val url: URI, private val secret: Secret) {
     init {
         require(url.scheme == "https" && url.host != null) { "the webhook needs an https URL with a host" }
-        require(secret.value.isNotEmpty()) { "the webhook needs a secret" }
+        require(secret.value.isNotEmpty() && secret.value.none(Char::isISOControl)) {
+            "the webhook needs a secret of one line"
+        }
     }
 
     fun signed(body: String, now: Long): JsonPost {
