@@ -10,6 +10,7 @@ import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import kotlin.time.Instant
 
@@ -23,10 +24,17 @@ internal fun localReview(head: String, defects: Int) =
 internal fun ciReview(pullRequest: Int, number: Int, head: String, defects: Int) =
     Review(head, CiNumber(pullRequest, number), defects, isRepeated = false, text = "")
 
+private val waiting =
+    EventBody("ABC-1-stuck-9", 1_767_323_045, EventType.STUCK, "ABC-1", pr = "", sha = "", note = "\"x\"\n")
+
 internal val everyKind: List<StateRecord> =
     listOf(
+        CleanedUp(head = null),
         localReview(HEAD, defects = 0),
+        localReview(HEAD, defects = 1).copy(at = noon, verdict = "BLOCK", model = "opus"),
         Review(HEAD, CiNumber(7, 2), defects = 3, isRepeated = true, text = "- a.sh:5: \"x\"\n```\n{}\n$RECORD_HEADER"),
+        localReview(HEAD, defects = 2)
+            .copy(found = listOf(Defect("a.sh:5", "discussion_r1", isRepeated = true), Defect(null))),
         ReviewReset(HEAD),
         Round(HEAD, RoundKind.FIX, number = 1, isForCommentsOnly = true),
         Round(HEAD, RoundKind.CONFLICT, number = 2, isForCommentsOnly = false),
@@ -37,6 +45,7 @@ internal val everyKind: List<StateRecord> =
         Hold(head = null, isHeld = true),
         ReadyMark(HEAD, noon, isByPerson = true),
         SentEvent(HEAD, "ABC-1-ready-$HEAD", isSent = true),
+        SentEvent(head = null, "ABC-1-stuck-9", isSent = false, waiting, retryAt = 1_767_323_045),
     ) + ParkInput.entries.map { Unparked(HEAD, it) }
 
 internal fun commentOf(records: List<StateRecord>) = commentsOf(records).single()
@@ -49,6 +58,11 @@ private const val HELD = """{"kind":"hold","head":null,"isHeld":true}"""
 private const val RELEASED = """{"kind":"hold","head":null,"isHeld":false}"""
 
 class StateRecordSpec : FunSpec({
+    test("a review that was written without a time, a verdict and a model is read") {
+        recordOf("""{"kind":"review","head":"$HEAD","ci":null,"defects":2,"isRepeated":false,"text":""}""") shouldBe
+            localReview(HEAD, defects = 2)
+    }
+
     test("every kind of record is the same after it is written and read") {
         everyKind.map { it.javaClass }.toSet() shouldBe StateRecord::class.java.permittedSubclasses.toSet()
         everyKind.forEach { record ->
@@ -108,6 +122,11 @@ class StateRecordSpec : FunSpec({
         recordOf("""{"kind":"hold","head":null,"isHeld":true,"later":{"a":[1]}}""") shouldBe Hold(null, isHeld = true)
     }
 
+    test("a review without its DEFECTs is read as one that lists none") {
+        val line = """{"kind":"review","head":"$HEAD","ci":null,"defects":2,"isRepeated":false,"text":""}"""
+        recordOf(line) shouldBe localReview(HEAD, defects = 2)
+    }
+
     test("tokens are redacted in every text of a record") {
         val tokens = listOf("ghp_secret1", "gho_a-b_c", "github_pat_11AB_c", "sk-ant-oat01-x_y")
         tokens.forEach { token ->
@@ -115,6 +134,7 @@ class StateRecordSpec : FunSpec({
                 listOf(
                     Parked(HEAD, "blocked-by:$token", "A or $token?", inputs = null),
                     localReview(HEAD, defects = 1).copy(text = "x\n$token\n$token"),
+                    localReview(HEAD, defects = 1).copy(found = listOf(Defect("$token:5"))),
                     SentEvent(head = null, id = token, isSent = true),
                 )
             records.forEach { it.toLine() shouldNotContain token }
@@ -200,5 +220,23 @@ class StateRecordSpec : FunSpec({
         val refused = sent + SentEvent(HEAD, "a", isSent = false)
         refused.wasSent("a") shouldBe false
         refused.wasSent("b") shouldBe true
+    }
+
+    test("a record without a body is not waiting") {
+        val line = """{"kind":"event","head":null,"id":"ABC-1-stuck-9","isSent":false}"""
+        val withdrawn = SentEvent(head = null, "ABC-1-stuck-9", isSent = false)
+        recordOf(line) shouldBe withdrawn
+        withdrawn.toLine() shouldBe line
+        withdrawn.isWaiting shouldBe false
+        withdrawn.copy(body = waiting).isWaiting shouldBe true
+        withdrawn.copy(body = waiting, isSent = true).isWaiting shouldBe false
+    }
+
+    test("a waiting event that cannot be read is damaged") {
+        val line = SentEvent(head = null, "ABC-1-stuck-9", isSent = false, waiting).toLine()
+        listOf("\"event\":\"stuck\"" to "\"event\":\"later\"", "\"time\":1767323045," to "").forEach { (old, new) ->
+            line shouldContain old
+            read(recordComment(line.replace(old, new))).damaged.shouldContainExactly(URL)
+        }
     }
 })

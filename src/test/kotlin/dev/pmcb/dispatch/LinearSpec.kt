@@ -331,7 +331,7 @@ class LinearSpec : FunSpec({
                 )
             server.posts.forEach {
                 "${it.uri}" shouldBe "https://api.linear.app/graphql"
-                it.authorization shouldBe Secret("lin_secret")
+                it.headers shouldBe mapOf("Authorization" to Secret("lin_secret"))
                 it.timeout shouldBe 10.seconds
                 "$it" shouldNotContain "lin_secret"
             }
