@@ -972,7 +972,8 @@ only while its process runs. If a session ends without an exit code, its leftove
 is queued again.
 
 It can also decide two questions of a session by rule, which `dispatch.sh` parks as `awaiting-human`. No command uses this
-yet. The session reports `DISPATCH_RESULT: parked <code>` and is resumed with the answer:
+yet. The session reports `DISPATCH_RESULT: parked <code>` and is resumed with the answer. As with the other
+[reasons](#parked-tickets), `stuck <code>` counts the same, and text can follow the code:
 
 | Code | Question | Rule |
 | --- | --- | --- |

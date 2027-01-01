@@ -57,8 +57,9 @@ private fun closeOlder(answer: Answer<TicketPulls>, ticket: String): Ruling {
         Ruling("No open pull request of this ticket is older than #${own.number}. Leave the others open and go on.")
     } else {
         Ruling(
-            "The engine closed ${older.joinToString { "#$it" }}, which #${own.number} replaces. Leave the others " +
-                "open and go on.",
+            "The engine closed ${older.joinToString { "#$it" }}, which #${own.number} replaces. If one of " +
+                "these is still open, that failed, so report ${RoutineQuestion.SUPERSEDED_PR.code} again. Leave the " +
+                "others open and go on.",
             ClosePullRequests(older, own.number),
         )
     }
