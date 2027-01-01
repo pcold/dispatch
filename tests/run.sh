@@ -126,16 +126,16 @@ only_declared_transitions() {
   local found
   found="$(find "$T" -name dispatch.log -exec grep -F -e "undeclared transition" -e "undeclared pull request action" \
     -e "undeclared stop reason" {} +)"
-  [ -z "$found" ] || fail "add it to TRANSITIONS, PR_ACTIONS or STOP_REASONS in dispatch.sh: $found"
+  [ -z "$found" ] || fail "add it to transitions.txt, or to PR_ACTIONS or STOP_REASONS in dispatch.sh: $found"
 }
 finish() { release "$@"; eventually test -f "$T/d/state/ABC-$1.exit"; }
 
-workflow_problems() { # <dispatch.sh> <workflow.md>; prints each difference between TRANSITIONS and the full state machine
+workflow_problems() { # <transitions.txt> <workflow.md>; prints each difference between the table and the full state machine
+  # awk skips an empty file, and would then read the document as the table.
+  [ -s "$1" ] || { echo "found no transitions"; return; }
   LC_ALL=C awk '
-    FNR == 1 { file++; on = 0 }
-    file == 1 && $0 == "TRANSITIONS=\"" { on = 1; next }
-    file == 1 && $0 == "\"" { on = 0 }
-    file == 1 { if (on) { code[$1 " " $2]; code[$1]; code[$2] } next }
+    FNR == 1 { file++ }
+    file == 1 { code[$1]; for (i = 2; i <= NF; i++) { code[$1 " " $i]; code[$i] } next }
     /^## / { section = substr($0, 4); sections[section] }
     section == "Planned" && /^[-*+] / && !/^- SCA-[0-9]+: / { print "planned without a ticket: " $0 }
     section == "Planned" && /^ +[-*+] / && !/^ +- `[a-z_]+ -> [a-z_]+`: / { print "cannot read: " $0 }
@@ -157,30 +157,29 @@ workflow_problems() { # <dispatch.sh> <workflow.md>; prints each difference betw
       if (/:::step$/) step[id]; else drawn[id]
     }
     END {
-      for (id in code) { found = 1; if (!(id in drawn)) print "not drawn: " id }
+      for (id in code) if (!(id in drawn)) print "not drawn: " id
       for (id in drawn) {
         split(id, ends, " ") # a box has one end, a line has two
         if (!(ends[1] in step || ends[2] in step || id in code)) print "not in the code: " id
       }
       for (id in used) if (!(id in node)) print "has no node: " id
-      if (!found) print "found no TRANSITIONS"
       if (!("Planned" in sections)) print "found no section Planned"
     }' "$1" "$2"
 }
 
 test_workflow_doc_matches_the_code() {
   local engine="$ROOT/dispatch.sh" doc="$ROOT/docs/workflow.md"
-  eq "$(workflow_problems "$engine" "$doc")" ""
+  eq "$(workflow_problems "$ROOT/transitions.txt" "$doc")" ""
   # The table is only complete if set_status is the one place that writes a status.
   eq "$(grep -cE 'sset [^ ]+ status ' "$engine")" 1
   # A status that is not a literal stays in the list as it is written, so it fails the comparison.
   eq "$(grep -oE '(set_status|check_transition) +[^ ]+ +[^ ;)]+' "$engine" | grep -vxF 'check_transition "$1" "$2"' |
     awk '{ gsub(/"/, "", $3); print $3 }' | sort -u)" \
-    "$(sed -n '/^TRANSITIONS="$/,/^"$/p' "$engine" | awk 'NF == 2 && $2 != "queued" { print $2 }' | sort -u)"
+    "$(awk '{ for (i = 2; i <= NF; i++) if ($i != "queued") print $i }' "$ROOT/transitions.txt" | sort -u)"
 }
 test_workflow_check_finds_differences() {
   # Its own small table and diagram, so that a change to the real ones cannot break these cases.
-  printf '%s\n' 'TRANSITIONS="' 'queued running' 'running waiting' 'waiting running' '"' > "$T/table"
+  printf '%s\n' 'queued running' 'running waiting' 'waiting running' > "$T/table"
   cat > "$T/diagram" << 'END'
 ## Main path
 ```mermaid
@@ -213,6 +212,7 @@ END
     has "$T/out" "$1"
   }
   problem "not drawn: running parked" 's/^running waiting$/running parked/' ''
+  problem "not drawn: running parked" 's/^running waiting$/& parked/' ''
   problem "still planned: running parked" 's/^running waiting$/running parked/' ''
   problem "still planned: running waiting" '' 's/^- SCA-1: /&`a -> b`, `running -> waiting`. /'
   problem "planned without a ticket: * Parks" '' 's/^- SCA-1: /* /'
@@ -233,7 +233,8 @@ END
   problem "cannot read:   running -.->" '' 's/^  running -->(.* waiting)$/  running -.->\1/'
   problem "cannot read:   classDef" '' '/^ *classDef/s/$/; running --> removed/'
   problem "cannot read: flowchart" '' '/^flowchart/s/$/; running --> removed/'
-  problem "found no TRANSITIONS" '/^TRANSITIONS=/d' ''
+  problem "found no transitions" d ''
+  eq "$(workflow_problems "$T/missing" "$T/diagram")" "found no transitions"
 }
 
 declared_reasons() { # <dispatch.sh>; prints "<status> <text>" for each reason to stop a ticket, as the table in the doc has it
@@ -345,7 +346,7 @@ test_undeclared_stop_reason_is_logged() {
   # Each one gives the text in a form that the check of the code cannot read.
   undeclared() { # <reason> <pattern of a line> <line to add after it> <command...>
     rm -rf "${T:?}/engine"; mkdir "$T/engine"
-    cp "$REAL"/*.sh "$T/engine/"
+    cp "$REAL"/*.sh "$REAL/transitions.txt" "$T/engine/"
     LINE="$2" NEW="$3" awk '{ print } index($0, ENVIRON["LINE"]) { print ENVIRON["NEW"] }' "$REAL/dispatch.sh" > "$T/engine/dispatch.sh"
     ROOT="$T/engine"
     "${@:4}"
@@ -367,7 +368,7 @@ test_undeclared_stop_reason_is_logged() {
 test_undeclared_transition_is_logged() {
   mkdir "$T/engine"
   cp "$ROOT"/*.sh "$T/engine/"
-  sed '/^queued stuck$/d' "$ROOT/dispatch.sh" > "$T/engine/dispatch.sh"
+  sed '/^queued /s/ stuck//' "$ROOT/transitions.txt" > "$T/engine/transitions.txt"
   echo 1 >> "$T/d/queue.txt"
   "$BASH" "$T/engine/dispatch.sh" "$T/machine.sh" once
   eq "$(state 1 status)" stuck
@@ -3199,7 +3200,7 @@ test_readme_shows_the_pull_request_actions() {
 test_every_pull_request_action_is_exercised() {
   local engine="$ROOT" ROOT="$T/engine" review='{name: "review", status: "COMPLETED", conclusion: "SUCCESS"}' n loop
   # A copy of the engine that also records each row that it uses.
-  mkdir "$ROOT"; cp "$engine"/*.sh "$ROOT"
+  mkdir "$ROOT"; cp "$engine"/*.sh "$engine/transitions.txt" "$ROOT"
   workflow
   awk '{ print } /^    if \[\[ ",\$tickets,"/ { print "echo \"$tickets $prs $checks $merges\" >> \"$STUB/rows\"" }' \
     "$engine/dispatch.sh" > "$ROOT/dispatch.sh"
@@ -5188,13 +5189,14 @@ test_gate_skips_the_bash_suite_without_a_bash_change() {
   gate_runs kotlin "no change"
   gate_change src/Main.kt build.gradle.kts README.md .github/workflows/ci.yml tests/kotlin-suite.txt
   gate_runs kotlin "a Kotlin slice"
-  gate_change src/run.sh.kt src/dispatch_sh docs/example/a tests/stubs.md src/tests/stubs/a linear.graphql
+  gate_change src/run.sh.kt src/dispatch_sh docs/example/a tests/stubs.md src/tests/stubs/a linear.graphql \
+    docs/transitions.txt
   gate_runs kotlin "similar names"
 }
 test_gate_runs_the_bash_suite_after_a_bash_change() {
   local path
   gate_repo
-  for path in dispatch.sh new.sh .dispatch/config.sh src/a/b.sh tests/run.sh tests/stubs/gh tests/stubs/a/b \
+  for path in dispatch.sh transitions.txt new.sh .dispatch/config.sh src/a/b.sh tests/run.sh tests/stubs/gh tests/stubs/a/b \
     tests/linear.graphql example/prompt.md example/a/b $'src/\303\274 "a"\nb.sh'; do
     gate_change "$path"
     gate_runs all "$path"

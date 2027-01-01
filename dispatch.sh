@@ -150,42 +150,7 @@ NEEDS JUSTIFICATION}"
 
 # Every status change the engine makes, as "from to". docs/workflow.md draws the same ones, and
 # tests/run.sh compares the two. A ticket without a status is "queued". "removed" is after cleanup.
-TRANSITIONS="
-queued running
-queued merged
-queued stuck
-queued parked
-queued removed
-running done
-running waiting
-running stuck
-running parked
-waiting running
-waiting merged
-waiting stuck
-waiting parked
-waiting removed
-stuck running
-stuck waiting
-stuck merged
-stuck parked
-stuck removed
-parked waiting
-parked merged
-parked removed
-done in_review
-done merged
-done removed
-in_review ready_to_merge
-in_review waiting
-in_review parked
-in_review merged
-in_review removed
-ready_to_merge in_review
-ready_to_merge merged
-ready_to_merge removed
-merged removed
-"
+TRANSITIONS=$'\n'"$(awk '{ for (i = 2; i <= NF; i++) print $1, $i }' "$ENGINE/transitions.txt")"$'\n'
 
 # What the engine does to a pull request. The first row that matches counts. Run ./update-docs.sh after a change, because
 # the README shows this table. A cell is a list of values or a pattern. The columns are:
