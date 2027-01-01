@@ -39,7 +39,7 @@ internal data class ListedPullRequest(
 internal fun isBranchOf(ticket: String, branch: String): Boolean = branch.contains("/$ticket-", ignoreCase = true)
 
 @Serializable
-private data class Commented(val comments: List<WrittenComment>)
+private data class Commented(val comments: List<Comment>)
 
 internal class GitHubReader(private val runner: ProcessRunner, private val settings: Settings) {
     private val answered = mutableMapOf<List<String>, Outcome>()
@@ -63,7 +63,7 @@ internal class GitHubReader(private val runner: ProcessRunner, private val setti
         }
     }
 
-    fun comments(number: Int): Answer<List<WrittenComment>> =
+    fun comments(number: Int): Answer<List<Comment>> =
         answerOf(viewOf(number)) { gitHubJson.decodeFromString<Commented>(it).comments }
 
     fun ownComments(number: Int): Answer<List<OwnComment>> {

@@ -7,6 +7,7 @@ import dev.pmcb.dispatch.Secret
 import dev.pmcb.dispatch.github.Answer
 import dev.pmcb.dispatch.github.FIX
 import dev.pmcb.dispatch.github.FakeGitHub
+import dev.pmcb.dispatch.github.FakePulls
 import dev.pmcb.dispatch.github.Findings
 import dev.pmcb.dispatch.github.HEAD
 import dev.pmcb.dispatch.github.OWN_STATUS
@@ -15,9 +16,11 @@ import dev.pmcb.dispatch.github.comment
 import dev.pmcb.dispatch.github.engine
 import dev.pmcb.dispatch.github.known
 import dev.pmcb.dispatch.github.link
+import dev.pmcb.dispatch.github.listPage
 import dev.pmcb.dispatch.github.missing
 import dev.pmcb.dispatch.github.nodes
 import dev.pmcb.dispatch.github.own
+import dev.pmcb.dispatch.github.page
 import dev.pmcb.dispatch.github.pullRequest
 import dev.pmcb.dispatch.github.review
 import dev.pmcb.dispatch.github.status
@@ -42,7 +45,7 @@ private const val TICKET = "ABC-1"
 private val held = Hold(head = null, isHeld = true)
 private val parked = Parked(HEAD, "awaiting-human", "Which key, A or ghp_secret1?", inputs = null)
 
-private class StoreTest {
+internal class StoreTest {
     val linear = FakeLinear()
     val onPulls = mutableMapOf<Int, MutableList<String>>()
     val others = mutableListOf<String>()
@@ -73,6 +76,8 @@ private class StoreTest {
                     }
                 return Outcome(0, comments(*(own + others).toTypedArray()))
             }
+            path == "graphql" && words.any { it.startsWith("pr=") } -> return Outcome(0, page())
+            path == "graphql" -> return Outcome(0, listPage(FakePulls().pull(7).listed()))
             "/statuses/" in path -> statuses += words.drop(2)
             body.length > 65_536 -> return Outcome(1, errors = "Body is too long")
             "PATCH" in words -> {

@@ -35,8 +35,6 @@ internal data class RecordedState(
     val parked: String? = null,
     val stuck: String? = null,
     val isHeld: Boolean = false,
-    val reviewCount: Long = 0,
-    val defects: List<Int> = emptyList(),
     val finishedBlockers: Set<String> = emptySet(),
 )
 

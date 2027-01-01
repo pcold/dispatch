@@ -9,6 +9,7 @@ import dev.pmcb.dispatch.github.orNull
 import dev.pmcb.dispatch.observed.ObservedTicket
 import dev.pmcb.dispatch.observed.TicketStatus
 import dev.pmcb.dispatch.observed.ticketId
+import dev.pmcb.dispatch.state.ReviewHistory
 import java.io.PrintStream
 import kotlin.io.path.exists
 import kotlin.io.path.isDirectory
@@ -40,8 +41,11 @@ internal class Status(private val engine: Engine, private val errors: PrintStrea
             "queued: ${queue.toWords()}",
             "held: ${held.toWords()}",
             "parked: ${parked.toWords()}",
-        ) + tickets.map { (id, ticket) -> lineOf(id, ticket) }
+        ) + tickets.map { (id, ticket) -> lineOf(id, ticket, reviewsOf(id)) }
     }
+
+    private fun reviewsOf(id: String): ReviewHistory? =
+        engine.store.reviewsOf(id, isRecording = false).orNull("read the reviews of $id")?.takeIf { it.damage == null }
 
     private fun queueLines(): List<String> {
         val file = settings[Setting.DISPATCH_HOME].resolve("queue.txt")
@@ -72,17 +76,16 @@ internal class Status(private val engine: Engine, private val errors: PrintStrea
     }
 }
 
-private fun lineOf(id: String, ticket: ObservedTicket): String {
+private fun lineOf(id: String, ticket: ObservedTicket, history: ReviewHistory?): String {
     val recorded = ticket.recorded.orNull()
     val status = ticket.status
     val running = (status.orNull() as? TicketStatus.Running)?.session
     val attempt = running?.attempt ?: recorded?.attempts?.takeIf { it > 0 }
     val branch = ticket.checkout.orNull()?.let(TicketCheckout::branch) ?: ticket.pull.orNull()?.content?.branch
-    val reviews = recorded?.reviewCount
-    val defects = recorded?.defects
+    val defects = history?.reviews.orEmpty().takeLast(SHOWN_REVIEWS).joinToString(",") { "${it.defects}" }
     val (name, reason) = nameAndReason(status)
     return "$id $name attempt=${attempt ?: ""} pid=${running?.pid ?: ""} branch=${branch.orEmpty()} " +
-        "reviews=${reviews ?: ""} defects=${defects.orEmpty().takeLast(SHOWN_REVIEWS).joinToString(",")} " +
+        "reviews=${history?.count ?: ""} defects=$defects " +
         reason.replace(gap, " ")
 }
 

@@ -6,7 +6,6 @@ import kotlin.time.Instant
 
 internal const val WORKER_MARK = "🤖 dispatch:"
 internal const val RECORD_HEADER = "$WORKER_MARK Record of the engine. Do not edit or delete it."
-private const val REVIEWER = "github-actions"
 private val writers = setOf("OWNER", "MEMBER", "COLLABORATOR")
 private val silentStates = setOf("PENDING", "APPROVED", "DISMISSED")
 private const val COMMENT_FIELDS =
@@ -68,19 +67,6 @@ internal data class ListPage(val data: Data) {
 }
 
 @Serializable
-internal data class WrittenComment(
-    val author: Writer?,
-    val viewerDidAuthor: Boolean,
-    val url: String,
-    val body: String,
-) {
-    val isByReview: Boolean get() = author?.login == REVIEWER
-
-    @Serializable
-    data class Writer(val login: String)
-}
-
-@Serializable
 internal data class Page(val data: Data) {
     @Serializable
     data class Data(val repository: Repository)
@@ -127,7 +113,7 @@ internal data class Label(val name: String)
 @Serializable
 internal data class Actor(
     val login: String,
-    @SerialName("__typename") val type: String,
+    @SerialName("__typename") val type: String = "",
 ) {
     val isPerson: Boolean get() = type == "User"
 }
@@ -168,7 +154,8 @@ internal data class Comment(
     val body: String,
     val state: String? = null,
 ) {
-    val isByReview: Boolean get() = author?.login == REVIEWER
+    val isByReview: Boolean get() = author?.login == "github-actions"
+    val isCiSummary: Boolean get() = isByReview && body.startsWith("<!-- claude-review -->")
     val isByWorker: Boolean get() = viewerDidAuthor && body.startsWith(WORKER_MARK)
     val isRecord: Boolean get() = isByWorker && body.startsWith(RECORD_HEADER)
     val isByPerson: Boolean

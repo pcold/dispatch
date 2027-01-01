@@ -11,7 +11,6 @@ import dev.pmcb.dispatch.github.FakePulls
 import dev.pmcb.dispatch.github.HEAD
 import dev.pmcb.dispatch.github.comment
 import dev.pmcb.dispatch.github.known
-import dev.pmcb.dispatch.github.link
 import dev.pmcb.dispatch.github.missing
 import dev.pmcb.dispatch.github.review
 import dev.pmcb.dispatch.github.summaryOf
@@ -22,11 +21,12 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldStartWith
 import java.nio.file.Path
 import kotlin.io.path.createTempDirectory
 
 private const val TICKET = "ABC-1"
-private const val UNREADABLE = "the summary of the review on pull request #7 cannot be read"
+private const val UNREADABLE = "the summary of the review cannot be read: "
 
 private class ReviewTest {
     val gitHub = FakePulls()
@@ -41,7 +41,9 @@ private class ReviewTest {
 
     private fun bodyOfLast() = fake.runner.commands.last().input
 
-    fun update(): Answer<TicketState> = store.recordReviews(TICKET, gitHub.pulls.map { it.number })
+    fun update(): Answer<ReviewHistory> = store.reviewsOf(TICKET, isRecording = true)
+
+    fun state() = store.read(TICKET, gitHub.pulls.map { it.number }).known()
 
     fun updated(summary: String, startsAgain: Boolean = false): List<Review> {
         gitHub.summary(pull, summary, startsAgain = startsAgain)
@@ -129,14 +131,16 @@ class CiReviewsSpec : FunSpec({
             renameRepository()
             val second = update().known().reviews.last()
             second.ci?.number shouldBe 4
-            second.ci?.defects.orEmpty().single().substringAfter('#') shouldBe "discussion_r2"
+            second.found.single().comment shouldBe "discussion_r2"
         }
     }
 
     test("a summary with the line breaks of Windows is read") {
         reviewTest {
+            write(localReview(EARLY, defects = 1), ciReview(7, 1, EARLY, defects = 1))
+            pull.threads += thread(review("**DEFECT** New.", "discussion_r1"))
             val body = summaryOf(HEAD, number = 2, defects = 1, progress = " repeated-defect").replace("\n", "\r\n")
-            updated(body).single().run { Triple(ci?.number, defects, isRepeated) } shouldBe Triple(2L, 1, true)
+            updated(body).last().run { Triple(ci?.number, defects, isRepeated) } shouldBe Triple(2L, 1, true)
         }
     }
 
@@ -170,7 +174,7 @@ class CiReviewsSpec : FunSpec({
             withClue(it) {
                 reviewTest {
                     gitHub.summary(pull, it)
-                    update().missing() shouldBe UNREADABLE
+                    update().missing() shouldStartWith UNREADABLE
                     pull.records().shouldBeEmpty()
                 }
             }
@@ -182,11 +186,11 @@ class CiReviewsSpec : FunSpec({
             reviewTest {
                 updated(summaryOf(HEAD, number = 3, defects = 1))
                 val first = updated(summaryOf(head, number = 1, defects = 0), startsAgain = true)
-                first.map { it.ci?.number to it.ci?.numberOfCi }.shouldContainExactly(3L to 3, 4L to 1)
+                first.map { it.ci?.number to it.ci?.numberInSummary }.shouldContainExactly(3L to 3, 4L to 1)
                 updated(summaryOf(head, number = 1, defects = 0)) shouldBe first
                 val second = updated(summaryOf(head, number = 2, defects = 1))
-                second.last().run { Triple(ci?.number, ci?.numberOfCi, defects) } shouldBe Triple(5L, 2, 1)
-                update().known().reviewCount shouldBe 5
+                second.last().run { Triple(ci?.number, ci?.numberInSummary, defects) } shouldBe Triple(5L, 2, 1)
+                update().known().count shouldBe 5
             }
         }
     }
@@ -196,7 +200,7 @@ class CiReviewsSpec : FunSpec({
             reviewTest {
                 updated(summaryOf(HEAD, number = 2, defects = 1))
                 updated(summaryOf(HEAD, number = number, defects = 1), startsAgain = true).size shouldBe 2
-                update().known().reviewCount shouldBe count
+                update().known().count shouldBe count
                 updated(summaryOf(FIX, number = number + 2, defects = 0)).last().ci?.number shouldBe count + 2
             }
         }
@@ -222,23 +226,29 @@ class CiReviewsSpec : FunSpec({
             val ids = List(8) { "discussion_r$it" }
             pull.threads += ids.map { thread(review("**DEFECT** ${"x".repeat(1_000)}", it)) }
             val first = updated(summaryOf(HEAD, number = 1, defects = 8)).single()
-            first.ci?.defects shouldBe ids.map(::link)
+            first.found.map { it.comment } shouldBe ids
             update().known().reviews.single().text.length shouldBe 5_000
             pull.threads += thread(review("**DEFECT** New.", "discussion_r9"))
             val second = updated(summaryOf(FIX, number = 2, defects = 9)).last()
-            second.ci?.defects shouldBe listOf(link("discussion_r9"))
-            second.text shouldBe "- ${link("discussion_r9")}: a.sh:5: **DEFECT** New."
+            second.found shouldBe listOf(Defect("a.sh:5", "discussion_r9"))
+            second.text shouldBe "- a.sh:5: **DEFECT** New."
             updated(summaryOf(EARLY, number = 3, defects = 0)).last().text shouldBe ""
         }
     }
 
-    test("a repeated defect is recorded only if one is open") {
-        listOf(1 to true, 0 to false).forEach { (defects, isRepeated) ->
-            reviewTest {
-                val body = summaryOf(HEAD, number = 2, defects = defects, progress = " repeated-defect")
-                updated(body).single().isRepeated shouldBe isRepeated
+    test("a repeated defect is recorded only if one is open and a review before it counts") {
+        val first = ciReview(7, 1, EARLY, defects = 1)
+        listOf(listOf(first) to 1, listOf(first) to 0, emptyList<Review>() to 1, listOf(first, ReviewReset(HEAD)) to 1)
+            .forEachIndexed { index, (before, defects) ->
+                withClue(index) {
+                    reviewTest {
+                        write(*before.toTypedArray())
+                        pull.threads += thread(review("**DEFECT** New.", "discussion_r1"))
+                        val body = summaryOf(HEAD, number = 2, defects = defects, progress = " repeated-defect")
+                        updated(body).last().isRepeated shouldBe (index == 0)
+                    }
+                }
             }
-        }
     }
 
     test("a review records each of its new defects and no other finding") {
@@ -248,13 +258,12 @@ class CiReviewsSpec : FunSpec({
             pull.threads += thread(comment("**DEFECT** Of a person.", "discussion_r3"))
             pull.threads += thread(null)
             pull.threads += thread(review("**DEFECT** Old line.", "discussion_r4"), line = null, resolved = true)
-            val url = gitHub.comment(pull) { review("`b.sh:3` **DEFECT** Two.", it) }
+            gitHub.comment(pull) { review("`b.sh:3` **DEFECT** Two.", it) }
             updated(summaryOf(HEAD, number = 1, defects = 3)).single().text shouldBe
-                "- ${link("discussion_r1")}: a.sh:5: **DEFECT** One.\nMore.\n" +
-                "- ${link("discussion_r4")}: a.sh:4: **DEFECT** Old line.\n- $url: `b.sh:3` **DEFECT** Two."
+                "- a.sh:5: **DEFECT** One.\nMore.\n- a.sh:4: **DEFECT** Old line.\n- b.sh:3: `b.sh:3` **DEFECT** Two."
             pull.threads += thread(review("**DEFECT** Three.", "discussion_r5"))
             updated(summaryOf(FIX, number = 2, defects = 4)).last().text shouldBe
-                "- ${link("discussion_r5")}: a.sh:5: **DEFECT** Three."
+                "- a.sh:5: **DEFECT** Three."
         }
     }
 
@@ -284,16 +293,17 @@ class CiReviewsSpec : FunSpec({
             write(localReview(HEAD, defects = 1))
             gitHub.summary(pull, summaryOf(HEAD, number = 2, defects = 1))
             write(ReviewReset(HEAD)).run { reviews.size to pastReviews.size } shouldBe (0 to 2)
-            update().known().run { reviewCount to pastReviews.size } shouldBe (0L to 2)
+            update().known().count shouldBe 0
+            state().pastReviews.size shouldBe 2
             gitHub.summary(pull, summaryOf(FIX, number = 3, defects = 0))
-            update().known().run { reviewCount to history } shouldBe (1L to listOf(ciReview(7, 3, FIX, defects = 0)))
+            update().known().run { count to reviews } shouldBe (1L to listOf(ciReview(7, 3, FIX, defects = 0)))
         }
     }
 
     test("a reset is not written while the reviews cannot be read") {
         reviewTest {
             gitHub.summary(pull, "<!-- claude-review -->\n**Verdict: CLEAN** at `0123456`")
-            store.write(TICKET, listOf(7), listOf(ReviewReset(HEAD))).missing() shouldBe UNREADABLE
+            store.write(TICKET, listOf(7), listOf(ReviewReset(HEAD))).missing() shouldStartWith UNREADABLE
             store.write(TICKET, listOf(7), listOf(localReview(HEAD, defects = 0))).known().reviews.size shouldBe 1
         }
     }

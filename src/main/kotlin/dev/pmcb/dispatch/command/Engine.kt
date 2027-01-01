@@ -67,8 +67,6 @@ private fun TicketState.toRecordedState(): Answer<RecordedState> {
             confirmedHead = readyMark?.takeUnless { it.isByPerson }?.head,
             parked = parked?.note,
             isHeld = isHeld,
-            reviewCount = reviewCount,
-            defects = history.map { it.defects },
         ),
     )
 }

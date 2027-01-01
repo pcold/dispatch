@@ -31,14 +31,29 @@ internal class StateStore(
             ?: Answer.Known(comments.fold(TicketState(), TicketState::plus))
     }
 
-    fun recordReviews(ticket: String, pulls: List<Int>): Answer<TicketState> =
-        change(ticket, pulls) { reader.newReviews(pulls, it) }
+    fun reviewsOf(ticket: String, isRecording: Boolean): Answer<ReviewHistory> =
+        pullsWithReviewsOf(ticket).flatMap { pulls ->
+            if (isRecording) {
+                recordReviews(ticket, pulls)
+            } else {
+                read(ticket, pulls).flatMap { state ->
+                    reader.newReviews(pulls, state).map { it.fold(state, TicketState::plus) }
+                }
+            }
+        }.map(::ReviewHistory)
 
     fun write(ticket: String, pulls: List<Int>, records: List<StateRecord>): Answer<TicketState> =
-        change(ticket, pulls) { before ->
-            val isReset = records.any { it is ReviewReset }
-            if (isReset) reader.newReviews(pulls, before).map { it + records } else Answer.Known(records)
+        if (records.any { it is ReviewReset }) {
+            pullsWithReviewsOf(ticket).flatMap { recordReviews(ticket, it, records) }
+        } else {
+            change(ticket, pulls) { Answer.Known(records) }
         }
+
+    private fun pullsWithReviewsOf(ticket: String): Answer<List<Int>> =
+        reader.unmergedPullRequestsOf(ticket).map { pulls -> pulls.map { it.number } }
+
+    private fun recordReviews(ticket: String, pulls: List<Int>, more: List<StateRecord> = emptyList()) =
+        change(ticket, pulls) { before -> reader.newReviews(pulls, before).map { it + more } }
 
     @Suppress("CaughtExceptionLogging") // -- the caller logs the reason
     private fun change(

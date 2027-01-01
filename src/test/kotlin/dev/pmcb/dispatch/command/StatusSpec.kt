@@ -1,18 +1,24 @@
 package dev.pmcb.dispatch.command
 
+import dev.pmcb.dispatch.Run
 import dev.pmcb.dispatch.git.BRANCH
 import dev.pmcb.dispatch.github.EARLY
+import dev.pmcb.dispatch.github.FIX
 import dev.pmcb.dispatch.github.HEAD
+import dev.pmcb.dispatch.github.summaryOf
 import dev.pmcb.dispatch.observed.record
 import dev.pmcb.dispatch.state.Attempt
 import dev.pmcb.dispatch.state.Parked
 import dev.pmcb.dispatch.state.ReadyMark
+import dev.pmcb.dispatch.state.ReviewReset
 import dev.pmcb.dispatch.state.StateRecord
 import dev.pmcb.dispatch.state.ciReview
 import dev.pmcb.dispatch.state.localReview
+import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldStartWith
@@ -34,6 +40,11 @@ private fun attempt(number: Int) = Attempt(HEAD, number, isAskedForEdgeCases = f
 private fun parked(rule: String, detail: String = "") = Parked(HEAD, rule, detail, inputs = null)
 
 private fun CommandSandbox.listedTickets() = status().filter { "attempt=" in it }.map { it.substringBefore(' ') }
+
+private fun CommandSandbox.shownReviews(): Pair<Int, List<Int>> {
+    val (count, defects) = Regex("reviews=(\\d+) defects=([\\d,]+) ").find(statusOf()).shouldNotBeNull().destructured
+    return count.toInt() to defects.split(",").map { it.toInt() }
+}
 
 class StatusSpec : FunSpec({
     test("status of an engine without tickets shows that nothing runs") {
@@ -151,6 +162,110 @@ class StatusSpec : FunSpec({
             recorded(localReview(EARLY, defects = 0), localReview(HEAD, defects = 1), ofCi)
 
             statusOf() shouldContain " reviews=7 defects=0,2,1 "
+        }
+    }
+
+    test("status does not count the reviews of a merged pull request") {
+        commandSandbox {
+            pulls += FakePull(state = "MERGED")
+            recorded(attempt(2), localReview(EARLY, defects = 3), ciReview(7, number = 4, HEAD, defects = 2))
+            comments.getValue(7) += summaryOf(FIX, number = 5, defects = 1)
+            pulls += FakePull(number = 8)
+            recorded(localReview(HEAD, defects = 1), pull = 8)
+
+            statusOf() shouldContain " attempt=2 "
+            statusOf() shouldContain " reviews=1 defects=1 "
+        }
+    }
+
+    test("status counts the reviews of a pull request that only its title links to the ticket") {
+        commandSandbox {
+            git.prepare()
+            pulls += FakePull(branch = "other", title = "ABC-1: x")
+            recorded(localReview(EARLY, defects = 2))
+            comments.getValue(7) += summaryOf(HEAD, number = 2, defects = 1)
+            pulls += FakePull(number = 8, branch = "other", title = "ABC-12: x")
+            recorded(localReview(HEAD, defects = 9), pull = 8)
+
+            statusOf() shouldContain " reviews=3 defects=2,1 "
+        }
+    }
+
+    test("status shows a review of the CI that no push has recorded and does not record it") {
+        commandSandbox {
+            git.prepare()
+            pulls += FakePull(state = "CLOSED")
+            comments[7] = mutableListOf(summaryOf(HEAD, number = 2, defects = 1))
+
+            repeat(2) { statusOf() shouldContain " reviews=2 defects=1 " }
+            comments.getValue(7).size shouldBe 1
+        }
+    }
+
+    test("status does not show the reviews while the summary of one cannot be read") {
+        commandSandbox {
+            pulls += FakePull()
+            recorded(attempt(2), localReview(HEAD, defects = 1))
+            comments.getValue(7) += "<!-- claude-review -->\n**Verdict: CLEAN** at `0123456`"
+
+            val result = dispatch("status")
+
+            result.errors shouldContain "the reviews of ABC-1: the summary of the review cannot be read: https://"
+            result.output.last() shouldContain " attempt=2 "
+            result.output.last() shouldContain " reviews= defects= "
+        }
+    }
+
+    test("status and the push guard agree about the reviews of a ticket") {
+        val ofCi = ciReview(7, number = 2, HEAD, defects = 2)
+        val cases =
+            mapOf<String, CommandSandbox.() -> Unit>(
+                "a merged pull request" to {
+                    pulls += FakePull(number = 6, state = "MERGED")
+                    recorded(localReview(EARLY, defects = 3), localReview(FIX, defects = 2), pull = 6)
+                    pulls += FakePull()
+                    recorded(localReview(HEAD, defects = 0))
+                },
+                "a pull request linked only by its title" to {
+                    pulls += FakePull(branch = "other", title = "ABC-1: x")
+                    recorded(localReview(HEAD, defects = 1))
+                },
+                "open and closed ones with a review that nobody has recorded" to {
+                    pulls += FakePull(number = 6, state = "CLOSED")
+                    recorded(localReview(EARLY, defects = 0), pull = 6)
+                    pulls += FakePull()
+                    comments[7] = mutableListOf(summaryOf(FIX, number = 3, defects = 1))
+                },
+                "a late review of the CI about an older head" to {
+                    pulls += FakePull()
+                    recorded(localReview(HEAD, defects = 0), localReview(FIX, defects = 0), ofCi)
+                },
+                "reviews before a reset" to {
+                    pulls += FakePull()
+                    recorded(localReview(EARLY, defects = 1), ofCi, ReviewReset(HEAD), localReview(FIX, defects = 1))
+                    comments.getValue(7) += summaryOf(HEAD, number = 3, defects = 0)
+                },
+                "a fork" to {
+                    pulls += FakePull(number = 6, isFork = true)
+                    recorded(localReview(EARLY, defects = 1), pull = 6)
+                    pulls += FakePull()
+                    recorded(localReview(HEAD, defects = 0))
+                },
+            )
+        cases.forEach { (case, arrange) ->
+            withClue(case) {
+                commandSandbox {
+                    git.prepare()
+                    arrange()
+                    val (count, defects) = shownReviews()
+                    val found = if (defects.last() > 0) ", and the last one found a DEFECT" else ""
+
+                    push(git.commit("file", "one"), cap = count + 1) shouldBe Run(0, "")
+                    push(git.commit("file", "two"), cap = count).errors shouldStartWith
+                        "dispatch: refused to push, because all $count reviews are used (REVIEW_CAP)$found. "
+                    shownReviews() shouldBe (count to defects)
+                }
+            }
         }
     }
 

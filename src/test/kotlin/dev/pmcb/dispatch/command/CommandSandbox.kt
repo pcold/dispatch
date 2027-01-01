@@ -4,6 +4,7 @@ import dev.pmcb.dispatch.Cli
 import dev.pmcb.dispatch.Console
 import dev.pmcb.dispatch.FakeLinear
 import dev.pmcb.dispatch.OwnComment
+import dev.pmcb.dispatch.Run
 import dev.pmcb.dispatch.Setting
 import dev.pmcb.dispatch.Settings
 import dev.pmcb.dispatch.TestClock
@@ -14,14 +15,19 @@ import dev.pmcb.dispatch.github.OWN_STATUS
 import dev.pmcb.dispatch.github.RECORD_HEADER
 import dev.pmcb.dispatch.github.checks
 import dev.pmcb.dispatch.github.json
+import dev.pmcb.dispatch.github.listPage
 import dev.pmcb.dispatch.github.own
 import dev.pmcb.dispatch.github.page
+import dev.pmcb.dispatch.github.review
 import dev.pmcb.dispatch.github.status
 import dev.pmcb.dispatch.observed.SessionRecords
 import dev.pmcb.dispatch.observed.processesIn
 import dev.pmcb.dispatch.process.Command
 import dev.pmcb.dispatch.process.Outcome
 import dev.pmcb.dispatch.process.ProcessRunner
+import dev.pmcb.dispatch.push.PrePush
+import dev.pmcb.dispatch.push.Push
+import dev.pmcb.dispatch.push.line
 import dev.pmcb.dispatch.state.StateRecord
 import dev.pmcb.dispatch.state.TicketState
 import dev.pmcb.dispatch.state.commentOf
@@ -47,7 +53,12 @@ internal data class FakePull(
     val isFork: Boolean = false,
     val isInSearch: Boolean = true,
     val ownStatus: String? = null,
-)
+    val title: String = "x",
+) {
+    fun listed() =
+        """{"number":$number,"title":${json(title)},"state":"$state","headRefName":"$branch","baseRefName":"main",""" +
+            """"headRefOid":"$HEAD","isDraft":$isDraft,"isCrossRepository":$isFork}"""
+}
 
 internal class CommandSandbox : AutoCloseable {
     val git = GitSandbox()
@@ -114,6 +125,22 @@ internal class CommandSandbox : AutoCloseable {
         return Result(exitCode, "$output".lines().dropLast(1), "$errors")
     }
 
+    fun push(head: String, cap: Int): Run {
+        val guard = home.resolve("push-guard/ABC-1").createDirectories()
+        val variables =
+            mapOf(
+                "DISPATCH_PUSH_GUARD" to "$guard",
+                "DISPATCH_GH_REPO" to "example-owner/example-repo",
+                "DISPATCH_BASE_BRANCH" to "main",
+                "DISPATCH_REVIEW_CAP" to "$cap",
+                "LINEAR_API_KEY" to environment["LINEAR_API_KEY"].orEmpty(),
+            )
+        val hookErrors = ByteArrayOutputStream()
+        val hook = PrePush(runner, variables, git.folder, PrintStream(hookErrors), linear)
+        val push = Push("git push", git.root.resolve("no-hook"), "origin", "${git.origin.folder}", "${line(head)}\n")
+        return Run(hook.run(push), "$hookErrors")
+    }
+
     fun status(): List<String> = dispatch("status").output
 
     fun statusOf(ticket: String = "ABC-1"): String = status().last { it.startsWith("$ticket ") }
@@ -124,12 +151,15 @@ internal class CommandSandbox : AutoCloseable {
             path == "list" -> listed(words)
             path == "view" -> {
                 val number = words[2].toInt()
-                val own =
+                val written =
                     comments[number].orEmpty().mapIndexed { index, text ->
-                        own(text, "issuecomment-${number * COMMENTS + index}")
+                        val id = "issuecomment-${number * COMMENTS + index}"
+                        if (text.startsWith(RECORD_HEADER)) own(text, id) else review(text, id)
                     }
-                """{"comments":[${own.joinToString(",")}]}"""
+                """{"comments":[${written.joinToString(",")}]}"""
             }
+            path == "graphql" && words.none { it.startsWith("pr=") } ->
+                listPage(*pulls.filter { it.state != "MERGED" }.map { it.listed() }.toTypedArray())
             path == "graphql" -> pageOf(pulls.first { "pr=${it.number}" in words })
             "/statuses/" in path -> "".also { statuses += words.takeLast(3).joinToString(" ") }
             "PATCH" in words -> {
@@ -154,10 +184,7 @@ internal class CommandSandbox : AutoCloseable {
                     else -> it.state == "OPEN"
                 }
             }
-        return found.joinToString(",", "[", "]") {
-            """{"number":${it.number},"title":"x","state":"${it.state}","headRefName":"${it.branch}",""" +
-                """"baseRefName":"main","headRefOid":"$HEAD","isDraft":${it.isDraft},"isCrossRepository":${it.isFork}}"""
-        }
+        return found.joinToString(",", "[", "]") { it.listed() }
     }
 
     private fun pageOf(pull: FakePull): String {

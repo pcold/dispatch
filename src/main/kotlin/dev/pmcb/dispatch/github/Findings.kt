@@ -1,12 +1,11 @@
 package dev.pmcb.dispatch.github
 
 private const val PULL_REQUEST = "pull request"
-private const val DEFECT = "DEFECT"
+internal const val DEFECT = "DEFECT"
 private const val NIT = "NIT"
-private val findingFormat = Regex("""(?d)^(?:`(.+?:[0-9]+)` )?\*\*(.+?)\*\* (?:\[([a-z]+)] )?""")
+internal val findingFormat = Regex("""(?d)^(?:`(.+?:[0-9]+)` )?\*\*(.+?)\*\* (?:\[([a-z]+)] )?""")
 private val verdictFormat = Regex("""\*\*Verdict: ([A-Z ]+)\*\* at `([0-9a-f]{7,40})`""")
 private val countFormat = Regex("""- (.+): \s*0*[1-9][0-9]*\s*""")
-private val historyFormat = Regex("^<!-- claude-review-history: ([0-9]+) ")
 private val commitName = Regex("""(?U)\b[0-9a-f]{7,40}\b""")
 private val noChange = Regex("""(?U)^$WORKER_MARK No change: *\S""")
 private val deferral = Regex("""(?U)^$WORKER_MARK Deferred to [A-Z][A-Z0-9]*-[0-9]+: *\S""")
@@ -31,7 +30,7 @@ internal class Findings(pull: PullRequest, private val labels: List<String>, pri
     private val commits = pull.commits.nodes.map { it.commit }.filter { it.parents.totalCount < 2 }
     private val workerComments = pull.comments.nodes.filter { it.isByWorker && !it.isRecord }
     private val summary =
-        pull.comments.nodes.filter { it.isByReview && it.body.startsWith("<!-- claude-review -->") }
+        pull.comments.nodes.filter { it.isCiSummary }
             .flatMap { comment -> comment.body.split(lineBreak).map { it to comment.url } }
     private val lines = summary.map { (line, _) -> line }
     private val unresolved = pull.threads.nodes.filterNot { it.isResolved }
@@ -49,9 +48,6 @@ internal class Findings(pull: PullRequest, private val labels: List<String>, pri
     val blockingVerdict: Verdict? =
         summary.mapNotNull { (line, url) -> verdictOf(line, url) }.lastOrNull()
             ?.takeIf { it.text == "BLOCK" && pull.head.startsWith(it.commit) }
-    val reviews: Long =
-        lines.firstNotNullOfOrNull { historyFormat.find(it)?.destructured?.component1()?.toLongOrNull() }
-            ?: if (lines.any { it.startsWith("<!-- claude-review-head: ") }) 1 else 0
     val hasUnread: Boolean = !pull.comments.isComplete || !pull.reviews.isComplete
     val hasLostFindings: Boolean =
         all.none { it.blocks } && lines.any { countFormat.matchEntire(it)?.destructured?.component1() in labels }
@@ -83,8 +79,6 @@ internal class Findings(pull: PullRequest, private val labels: List<String>, pri
             (severity != DEFECT && noChange in answer) ||
             (defersNits && severity == NIT && deferral in answer)
 }
-
-internal fun isDefect(body: String): Boolean = findingFormat.find(body)?.groupValues?.get(2) == DEFECT
 
 private fun verdictOf(line: String, url: String): Verdict? =
     verdictFormat.matchEntire(line)?.destructured?.let { (text, commit) -> Verdict(text, commit, url) }

@@ -32,20 +32,6 @@ internal data class TicketState(
     fun hadRound(kind: RoundKind, head: String): Boolean =
         rounds.any { it.of == kind && it.head == head && !it.isForCommentsOnly }
 
-    val history: List<Review>
-        get() {
-            val index = reviews.withIndex().associate { (place, review) -> review.id to place }
-            val order = compareBy<Review>({ index[it.head] ?: index[it.id] }, { it.ci?.pullRequest }, { it.ci?.number })
-            return reviews.sortedWith(order)
-        }
-
-    val reviewCount: Long
-        get() = reviews.count { it.ci == null } + lastNumbers(pastReviews + reviews) - lastNumbers(pastReviews)
-
-    val earlierDefects: List<String> get() = history.map { it.text }.filter { it.isNotEmpty() }
-
-    fun localReviewOf(head: String): Review? = (pastReviews + history).lastOrNull { it.ci == null && it.head == head }
-
     fun lastOfCi(pull: Int, among: List<Review> = pastReviews + reviews): Review? =
         among.filter { it.ci?.pullRequest == pull }.maxByOrNull { it.ci?.number ?: 0L }
 
@@ -96,9 +82,6 @@ internal fun recordOf(line: String): StateRecord? =
     } catch (_: IllegalArgumentException) {
         null
     }
-
-private fun lastNumbers(reviews: List<Review>): Long =
-    reviews.mapNotNull { it.ci }.groupBy { it.pullRequest }.values.sumOf { all -> all.maxOf { it.number } }
 
 private fun <T> List<T>.with(newest: T, id: (T) -> Any): List<T> =
     if (none { id(it) == id(newest) }) this + newest else map { if (id(it) == id(newest)) newest else it }

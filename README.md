@@ -989,6 +989,12 @@ only while its process runs. If a session ends without an exit code, its leftove
 `dispatch.sh`, it does not give a ticket all its resumes again after a restart, and it retries a stuck ticket only when it
 is queued again.
 
+It can also decide whether the reviews of a ticket still make progress, but no command uses this yet. It applies the rules
+of `dispatch.sh` to the records on the pull request, with two differences. If the verdict of the review at the head is
+still BLOCK after `REVIEW_CAP` reviews, the ticket gets one more fix round and one more review, unless a DEFECT is back or
+the count did not drop. And a damaged record of any kind parks the ticket, because nobody can tell whether it was a
+review. The caller says when a new comment or another input starts the count again.
+
 It can also decide two questions of a session by rule, which `dispatch.sh` parks as `awaiting-human`. No command uses this
 yet. The session reports `DISPATCH_RESULT: parked <code>` and is resumed with the answer. As with the other
 [reasons](#parked-tickets), `stuck <code>` counts the same, and text can follow the code:
@@ -1008,6 +1014,19 @@ ticket only after Linear and GitHub gave every answer. It keeps no queue. A tick
 order of their priority and age, after the other ticket files, which are in the order of their number. While Linear does
 not answer, no issue counts as ready, so all ticket files are in the order of their number.
 
+It can also record, withdraw and send [webhook](#webhook) events, but no command uses this yet. An event waits as a
+record on the pull request of its ticket, or on the Linear issue if there is none, so its `note` can be read there.
+Without a pull request it needs `LINEAR_API_KEY`. Before the event leaves, a record marks it as sent. This differs from
+`dispatch.sh`:
+
+- If the webhook refused an event, or there was no connection, the event waits as long again as it has waited so far
+  before the next try, because each try adds two records.
+- A failure of GitHub or Linear can lose an event, because it then stays marked as sent. This happens if the webhook
+  refused the event or there was no connection, and the record for the retry cannot be written. It also happens if
+  writing the mark reports an error although the mark is there, and it cannot be taken back. `dispatch.log` has both.
+- While a record of a ticket is damaged, its events are not recorded, sent or withdrawn, because the mark of a sent
+  one can be missing.
+
 It can also install the [push guard](#files-in-dispatch_home), with its own hook files, and run as its `pre-push` hook.
 No command uses this yet, and `dispatch.sh` does not accept these hooks. Do not use them for a session yet, because they
 run no [local review](#local-review) and do not check that the reviews make progress. So the hook refuses each push of a
@@ -1023,8 +1042,8 @@ requests and those of forks do not count. Before it counts, it records each new 
 pull requests. If the CI starts to count again because its summary was deleted, its reviews count in addition to those
 before. The hook refuses the push if GitHub or Linear gives no complete answer, or if a record is damaged.
 
-Its Linear client reads and writes only records so far. Unlike `dispatch.sh`, it ignores proxy variables such as
-`HTTPS_PROXY`. The Kotlin tests check each of its requests against `tests/linear.graphql`.
+Its Linear client reads and writes only records so far. Unlike `dispatch.sh`, it and the webhook ignore proxy variables
+such as `HTTPS_PROXY`. The Kotlin tests check each request to Linear against `tests/linear.graphql`.
 
 `./gradlew installDist` writes `build/install/dispatch/bin/dispatch`, which runs Java in a UTF-8 locale.
 `./gradlew check` runs the tests, lint and the checks below. It needs `origin/main`, JDK 25, and JDK 21 for

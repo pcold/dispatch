@@ -62,9 +62,9 @@ internal class PrePush(
         val exitCode = runProjectHook(push)
         if (exitCode != 0 || heads.isEmpty() || isDryRun) return exitCode
         val reviews = Reviews(runner, transport, settings, guard, push.remote, errors)
-        val state = reviews.update()
+        val history = reviews.update()
         if (new != null) {
-            reviews.requireRoom(state)
+            reviews.requireRoom(history)
             pushes.count(new)
         }
         return 0

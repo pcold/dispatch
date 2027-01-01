@@ -215,7 +215,7 @@ class ReviewCapSpec : FunSpec({
             mapOf<String, PushSandbox.() -> Unit>(
                 "a page of the pull requests is missing" to { gitHub.isLastPageMissing = true },
                 "did not list all threads" to { gitHub.pulls.last().threadCount = 101 },
-                "the summary of the review on pull request #7 cannot be read" to {
+                "the summary of the review cannot be read: https://" to {
                     gitHub.summary(gitHub.pulls.last(), "<!-- claude-review -->\n**Verdict: CLEAN** at `0123456`")
                 },
                 "HTTP 502" to { gitHub.outcomeOf = { Outcome(1, errors = "HTTP 502\n") } },
@@ -245,7 +245,7 @@ class ReviewCapSpec : FunSpec({
             val body = commentOf(listOf(localReview(HEAD, defects = 0))).replace("}", "")
             val url = gitHub.comment(gitHub.pull(7)) { own(body, it) }
             push(commit("x")) shouldBe
-                Run(1, "dispatch: refused to push, because the record of the reviews is damaged: $url. $STOP")
+                Run(1, "dispatch: refused to push, because the record of its reviews is damaged: $url. $STOP")
         }
     }
 

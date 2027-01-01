@@ -263,16 +263,6 @@ class FindingsSpec : FunSpec({
         gate(comments(summary(block), summary("**Verdict: CLEAN** at `0123456`"))).blockingVerdict shouldBe null
     }
 
-    test("the summary counts the reviews") {
-        fun reviews(vararg lines: String) = gate(comments(summary(*lines))).reviews
-        reviews("<!-- claude-review-history: 3 x -->", "<!-- claude-review-history: 4 x -->") shouldBe 3
-        reviews("<!-- claude-review-head: $HEAD -->") shouldBe 1
-        reviews("<!-- claude-review-head: x -->", "<!-- claude-review-history: 0 x -->") shouldBe 0
-        reviews("<!-- claude-review-history: x -->") shouldBe 0
-        reviews("<!-- claude-review-history: 99999999999999999999 x -->") shouldBe 0
-        gate().reviews shouldBe 0
-    }
-
     test("findings are lost if the summary counts a blocking one that no comment has") {
         fun lost(vararg lines: String, fields: Array<Pair<String, String>> = emptyArray()) =
             gate(comments(summary(*lines), outside()), *fields, labels = defaultLabels).hasLostFindings
