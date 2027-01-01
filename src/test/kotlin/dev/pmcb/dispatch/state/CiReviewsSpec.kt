@@ -48,6 +48,13 @@ private class ReviewTest {
         return update().known().reviews
     }
 
+    fun renameRepository() {
+        val address = "\"url\":\"https://github.com"
+        val renamed = { text: String -> text.replace("$address/o/r/", "$address/new/name/") }
+        pull.comments.replaceAll { (id, comment) -> id to renamed(comment) }
+        pull.threads.replaceAll(renamed)
+    }
+
     fun write(vararg records: StateRecord) = store.write(TICKET, listOf(7), records.toList()).known()
 }
 
@@ -91,6 +98,38 @@ class CiReviewsSpec : FunSpec({
                 val records = summaryOf(HEAD, number = 2, defects = 1).lines().take(3)
                 updated((records + status).joinToString("\n")).single().run { ci?.number to defects } shouldBe (2L to 1)
             }
+        }
+    }
+
+    test("a review without a history line counts while the next one runs or after it failed") {
+        for (status in listOf("**Review running** at `aaaaaaa`", "**Review incomplete** at `aaaaaaa`\n\nNo login.")) {
+            for ((flag, defects) in listOf(" 0" to 0, " 1" to 1, "" to 1)) {
+                val records = "<!-- claude-review -->\n<!-- claude-review-head: $HEAD $EARLY W10=$flag -->\n"
+                val body = records + status
+                withClue(body) {
+                    reviewTest { updated(body).shouldContainExactly(ciReview(7, 1, HEAD, defects = defects)) }
+                    reviewTest {
+                        val recorded = updated("$records**Verdict: BLOCK** at `aaaaaaa`\n\n- DEFECT: 3")
+                        recorded.single().defects shouldBe 3
+                        updated(body) shouldBe recorded
+                    }
+                }
+            }
+        }
+    }
+
+    test("the same reviews under another name of the repository are not new") {
+        reviewTest {
+            pull.threads += thread(review("**DEFECT** Old.", "discussion_r1"))
+            val first = updated(summaryOf(HEAD, number = 3, defects = 1))
+            renameRepository()
+            update().known().reviews shouldBe first
+            pull.threads += thread(review("**DEFECT** New.", "discussion_r2"))
+            gitHub.summary(pull, summaryOf(FIX, number = 4, defects = 2))
+            renameRepository()
+            val second = update().known().reviews.last()
+            second.ci?.number shouldBe 4
+            second.ci?.defects.orEmpty().single().substringAfter('#') shouldBe "discussion_r2"
         }
     }
 

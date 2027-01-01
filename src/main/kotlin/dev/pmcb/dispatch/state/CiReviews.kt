@@ -13,8 +13,10 @@ private const val MARKER = "<!-- claude-review -->"
 private val headFormat = Regex("^<!-- claude-review-head: ([0-9a-f]{40}) .*-->$")
 private val historyFormat = Regex("^<!-- claude-review-history: ([0-9]+) ([0-9]+) .*-->$")
 private val countFormat = Regex("^- DEFECT: ([0-9]+)$")
+private val statusFormat = Regex("^\\*\\*Review (running|incomplete)\\*\\* at ")
 private val traces = listOf("<!-- claude-review-", "**Verdict: ")
 private val none = Answer.Known(null)
+private val String.anchor get() = substringAfterLast('#')
 
 @Serializable
 internal data class CiReview(
@@ -27,10 +29,10 @@ internal data class CiReview(
 
 private class Summary(val url: String, val head: String, val number: Int, val defects: Int, val isRepeated: Boolean) {
     fun isOf(review: Review?): Boolean =
-        review?.ci?.summary == url && review.ci.numberOfCi == number && review.head == head
+        review?.ci?.summary?.anchor == url.anchor && review.ci.numberOfCi == number && review.head == head
 
     fun numberAfter(last: CiReview?): Long {
-        val seen = last?.takeIf { it.summary == url && it.numberOfCi < number }?.numberOfCi ?: 0
+        val seen = last?.takeIf { it.summary.anchor == url.anchor && it.numberOfCi < number }?.numberOfCi ?: 0
         return (last?.number ?: 0L) + number - seen
     }
 }
@@ -45,9 +47,9 @@ private fun GitHubReader.newReview(pull: Int, state: TicketState): Answer<Review
         summaryOf(pull, comments).ifPresent { summary ->
             val last = state.lastOfCi(pull)
             if (summary.isOf(last)) return@ifPresent none
-            val known = (state.pastReviews + state.reviews).flatMap { it.ci?.defects.orEmpty() }
+            val known = (state.pastReviews + state.reviews).flatMap { it.ci?.defects.orEmpty() }.map { it.anchor }
             defectsOn(pull, comments).map { all ->
-                val new = all - known
+                val new = all.filterKeys { it.anchor !in known }
                 val ci = CiReview(pull, summary.numberAfter(last?.ci), summary.number, summary.url, new.keys.toList())
                 val text = new.entries.joinToString("\n") { (url, body) -> "- $url: $body" }
                 Review(summary.head, ci, summary.defects, isRepeated = summary.isRepeated, text)
@@ -63,7 +65,9 @@ private fun summaryOf(pull: Int, comments: List<WrittenComment>): Answer<Summary
     val record = lines.getOrNull(1)?.takeIf { it.startsWith("<!--") }
     val (number, defects) =
         if (record == null) {
-            1 to lines.mapNotNull(countFormat::find).lastOrNull()?.groupValues?.last()?.toIntOrNull()
+            val blocking = if (lines.firstOrNull()?.endsWith(" 0 -->") == true) 0 else 1
+            val count = lines.mapNotNull(countFormat::find).lastOrNull()?.groupValues?.last()?.toIntOrNull()
+            1 to (count ?: blocking.takeIf { lines.any(statusFormat::containsMatchIn) })
         } else {
             val numbers = historyFormat.find(record)?.groupValues?.map { it.toIntOrNull() }
             numbers?.getOrNull(1) to numbers?.getOrNull(2)

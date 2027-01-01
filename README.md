@@ -949,12 +949,12 @@ It reads some configs differently than `dispatch.sh`:
 - A value without quotes can have only ASCII letters, and only ASCII spaces make a line blank, in every locale.
 
 It can keep the reviews, rounds, resumes, attempts, parks, holds, ready marks and sent events of a ticket on its pull
-request instead of in state files. Only its `pre-push` hook uses this yet, for the reviews. Its account posts comments
-that start with "🤖 dispatch: Record of the engine" and have one JSON record per line. The newest record of a thing wins,
-and a long text is cut. A ticket without a pull request has them on its Linear issue, if `LINEAR_API_KEY` can create
-comments. A process without this key does not see the records on the issue. A comment with a record that cannot be read is
-damaged until someone repairs or deletes it. The commit status `dispatch/state` shows why a ticket is parked. A lock file
-makes the processes of one machine write in turn, so all of them must use the same one.
+request instead of in state files. Its account posts comments that start with "🤖 dispatch:
+Record of the engine" and have one JSON record per line. The newest record of a thing wins. A ticket without a pull
+request has them on its Linear issue, if `LINEAR_API_KEY` can create comments. A comment with a record that cannot be
+read is damaged until someone repairs or deletes it. The commit status `dispatch/state` shows why a ticket is parked. A
+lock file makes the processes of one machine write in turn, so all of them must use the same one. A long text is cut, and
+a process without `LINEAR_API_KEY` does not see records on the issue. Only the `pre-push` hook uses this yet.
 
 It can also read, create and update the worktrees of tickets, but no command uses this yet. This needs `git` 2.38 or
 later. It keeps no record of a worktree. A worktree of the repository in the folder of the ticket belongs to the engine
