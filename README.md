@@ -938,7 +938,7 @@ without `LOCAL_REVIEW`.
 ## Kotlin port
 
 `dispatch.sh` is the engine. A Kotlin version with the same commands, messages and files replaces it step by step. Only
-`install`, `status`, `hold`, `release` and `cleanup` work so far. Every command fetches and reads the config again, so this version keeps no copy of it.
+`install`, `status`, `hold` and `release` work so far. Every command fetches and reads the config again, so this version keeps no copy of it.
 
 It reads some configs differently than `dispatch.sh`:
 
@@ -947,8 +947,8 @@ It reads some configs differently than `dispatch.sh`:
 - It refuses a number that does not fit in 64 bits.
 - A value without quotes can have only ASCII letters, and only ASCII spaces make a line blank, in every locale.
 
-`status` shows what GitHub, the worktrees and the records say now. Do not use it, `hold`, `release` or `cleanup` for the
-tickets of a running `dispatch.sh`, because they do not see its sessions and state files.
+`status` shows what GitHub, the worktrees and the records say now. Do not use it, `hold` or `release` for the tickets of a
+running `dispatch.sh`, because they do not see its sessions and state files.
 
 - `status` lists the tickets of the queue, the running sessions, the worktrees and the open pull requests of the engine.
   A hold on Linear does not show for any other ticket. A ticket is `unknown`, with the reason, while a part of it cannot
@@ -956,9 +956,7 @@ tickets of a running `dispatch.sh`, because they do not see its sessions and sta
 - Its first lines are `tick: registered` or `tick: not registered`, and `last tick:` with a time in UTC or `never`. It
   looks for a schedule of `launchd` or `systemd` with the name of this machine file, and does not see one in a crontab.
 - `hold` and `release` are recorded on the pull request, or on the Linear issue if there is none.
-- `hold`, `release` and `cleanup` wait while a tick or another of them runs, and say so.
-- `cleanup` keeps the hold, and refuses a ticket while a part of it is unknown. It adds the local reviews of the ticket
-  to `local-reviews.jsonl` as `ticket`, `head`, `defects` and `findings`, and `old` if the count started again after it.
+- `hold` and `release` wait while a tick or another of them runs, and say so.
 
 It can keep the reviews, rounds, resumes, attempts, parks, holds, ready marks and sent events of a ticket on its pull
 request instead of in state files. Its account posts comments that start with "🤖 dispatch:

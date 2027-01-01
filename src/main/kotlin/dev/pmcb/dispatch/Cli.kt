@@ -1,6 +1,5 @@
 package dev.pmcb.dispatch
 
-import dev.pmcb.dispatch.command.Cleanup
 import dev.pmcb.dispatch.command.Engine
 import dev.pmcb.dispatch.command.Status
 import dev.pmcb.dispatch.command.TickLock
@@ -63,7 +62,7 @@ internal class Cli(
         val settings = loader.load(machineFile, command)
         when (command) {
             "install" -> install(settings)
-            "status", "cleanup", "hold", "release" ->
+            "status", "hold", "release" ->
                 orRefuse("could not finish $command") {
                     operate(Path.of(machineFile), settings, command, arguments.getOrElse(2) { "" })
                 }
@@ -86,7 +85,6 @@ internal class Cli(
         val engine = Engine(runner, settings, transport, processes, EngineLog(home, clock, errors)::add)
         val lock = TickLock(home, errors)
         when (command) {
-            "cleanup" -> lock.holding(command) { Cleanup(engine, output).run(ticket) }
             "hold", "release" -> lock.holding(command) { engine.setHold(ticket, isHeld = command == "hold") }
             else -> {
                 val isScheduled = isScheduled(machineFile, Path.of(settings[Setting.HOME]))

@@ -92,7 +92,6 @@ class HoldSpec : FunSpec({
     test("a missing ticket is refused like an empty one") {
         commandSandbox {
             dispatch("hold").errors shouldBe "dispatch: not a ABC ticket: ''\n"
-            dispatch("cleanup").errors shouldBe "dispatch: no state for ticket ''\n"
         }
     }
 

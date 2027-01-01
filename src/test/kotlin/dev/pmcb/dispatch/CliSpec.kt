@@ -47,7 +47,7 @@ class CliSpec : FunSpec({
         }
     }
 
-    listOf("run", "once").forEach { command ->
+    listOf("run", "once", "cleanup").forEach { command ->
         test("$command is not ported yet") {
             sandbox {
                 git.fetchedConfig = git.publishedConfig

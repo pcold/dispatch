@@ -52,10 +52,6 @@ internal class SessionRecords(settings: Settings, private val processes: Process
         Files.move(draft, own.resolve("${record.ticket}.json"), ATOMIC_MOVE)
     }
 
-    fun remove(ticket: String) {
-        Files.deleteIfExists(own.resolve("$ticket.json"))
-    }
-
     fun read(): Answer<Sessions> =
         answerFrom("the session records") {
             val boot = requireNotNull(processes.bootId()) { "this computer gives no boot id" }

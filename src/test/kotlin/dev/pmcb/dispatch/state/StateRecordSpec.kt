@@ -25,7 +25,6 @@ internal fun ciReview(pullRequest: Int, number: Int, head: String, defects: Int)
 
 internal val everyKind: List<StateRecord> =
     listOf(
-        CleanedUp(head = null),
         localReview(HEAD, defects = 0),
         Review(HEAD, CiNumber(7, 2), defects = 3, isRepeated = true, text = "- a.sh:5: \"x\"\n```\n{}\n$RECORD_HEADER"),
         ReviewReset(HEAD),

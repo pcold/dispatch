@@ -93,10 +93,6 @@ internal data class Unparked(override val head: String?, val input: ParkInput) :
 internal data class Hold(override val head: String?, val isHeld: Boolean) : StateRecord
 
 @Serializable
-@SerialName("cleaned-up")
-internal data class CleanedUp(override val head: String?) : StateRecord
-
-@Serializable
 @SerialName("ready")
 internal data class ReadyMark(override val head: String, val at: Instant, val isByPerson: Boolean) : StateRecord
 
