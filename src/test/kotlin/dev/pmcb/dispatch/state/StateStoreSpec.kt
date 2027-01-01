@@ -27,8 +27,16 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.ints.shouldBeLessThan
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import java.io.IOException
+import java.nio.channels.FileChannel
+import java.nio.channels.OverlappingFileLockException
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption
+import kotlin.concurrent.thread
+import kotlin.io.path.createTempDirectory
 
 private const val TICKET = "ABC-1"
 private val held = Hold(head = null, isHeld = true)
@@ -39,17 +47,21 @@ private class StoreTest {
     val onPulls = mutableMapOf<Int, MutableList<String>>()
     val others = mutableListOf<String>()
     val statuses = mutableListOf<List<String>>()
-    val gitHub = FakeGitHub(::answer)
-    val store = StateStore(gitHub.reader(), gitHub.writer(), Linear(linear, Secret("lin_secret")) {})
-    val withoutKey = StateStore(gitHub.reader(), gitHub.writer(), Linear(linear, key = null) {})
+    val gitHub = FakeGitHub { answer(it) }
+    val lock: Path = createTempDirectory("dispatch-test").resolve("records.lock")
+    val store = storeWith(Secret("lin_secret"))
+    val withoutKey = storeWith(key = null)
 
     init {
+        listOf(lock.parent, lock).forEach { it.toFile().deleteOnExit() }
         linear.issues[TICKET] = "started"
     }
 
-    private fun answer(words: List<String>): Outcome {
+    fun storeWith(key: Secret?, lock: Path = this.lock) =
+        StateStore(gitHub.reader(), gitHub.writer(), Linear(linear, key) {}, lock)
+
+    fun answer(words: List<String>, body: String = gitHub.runner.commands.last().input): Outcome {
         val path = words[2]
-        val body = words.find { it.startsWith("body=") }?.removePrefix("body=").orEmpty()
         when {
             path == "view" -> {
                 val own =
@@ -65,7 +77,9 @@ private class StoreTest {
             body.length > 65_536 -> return Outcome(1, errors = "Body is too long")
             "PATCH" in words -> {
                 val id = path.substringAfterLast('/').toInt()
-                onPulls.getValue(id / 1000)[id % 1000] = body
+                val comments = onPulls.getValue(id / 1000)
+                if (comments[id % 1000] == body) return Outcome(1, errors = "Nothing to edit")
+                comments[id % 1000] = body
             }
             else ->
                 onPulls.getOrPut(path.removeSuffix("/comments").substringAfterLast('/').toInt(), ::mutableListOf) +=
@@ -81,8 +95,17 @@ private class StoreTest {
     fun recordsOf(pull: Int) = onPulls[pull].orEmpty().sumOf { body -> body.lines().count { it.startsWith("{") } }
 
     fun write(vararg records: StateRecord, pulls: List<Int> = listOf(7)) =
-        store.write(read(*pulls.toIntArray()), TICKET, pulls, records.toList())
+        store.write(TICKET, pulls, records.toList())
 }
+
+@Suppress("CaughtExceptionLogging") // -- the exception is the answer
+private fun isLocked(lock: Path): Boolean =
+    try {
+        FileChannel.open(lock, StandardOpenOption.WRITE).use { it.tryLock().release() }
+        false
+    } catch (_: OverlappingFileLockException) {
+        true
+    }
 
 private fun comments(vararg comments: String) = """{"comments":[${comments.joinToString(",")}]}"""
 
@@ -175,6 +198,61 @@ class StateStoreSpec : FunSpec({
         }
     }
 
+    test("two writes at the same time keep both records") {
+        StoreTest().run {
+            write(held)
+            val second = storeWith(key = null)
+            val other = thread(start = false) { second.write(TICKET, listOf(7), listOf(Resumes(null, 2))) }
+            gitHub.answer = { words ->
+                val body = gitHub.runner.commands.last().input
+                if ("PATCH" in words && other.state == Thread.State.NEW) {
+                    other.start()
+                    other.join(200)
+                }
+                answer(words, body)
+            }
+            write(localReview(HEAD, 1)).known()
+            other.join()
+            read(7).run { Triple(isHeld, resumes?.count, reviews.size) } shouldBe Triple(true, 2, 1)
+            recordsOf(7) shouldBe 3
+        }
+    }
+
+    test("a write holds the lock file from its read to its edit") {
+        StoreTest().run {
+            write(held)
+            val locked = mutableMapOf<String, Boolean>()
+            gitHub.answer = { words ->
+                locked[words[2]] = isLocked(lock)
+                answer(words)
+            }
+            write(Resumes(null, 1)).known()
+            locked.values.shouldContainExactly(true, true)
+            isLocked(lock) shouldBe false
+        }
+    }
+
+    test("a write without a lock file is refused") {
+        StoreTest().run {
+            val unlocked = storeWith(key = null, lock.resolveSibling("none/records.lock"))
+            unlocked.write(TICKET, listOf(7), listOf(held)).missing() shouldContain "cannot write the records"
+            gitHub.calls.shouldBeEmpty()
+        }
+    }
+
+    test("a long text of any language is no argument of gh") {
+        StoreTest().run {
+            val long = List(20) { ciReview(7, it, HEAD, defects = it).copy(text = "記".repeat(5_000)) }
+            long.forEach { write(it).known() }
+            read(7).reviews shouldBe long
+            gitHub.calls.flatten().maxOf { it.length } shouldBeLessThan 200
+            gitHub.calls.filter { "POST" in it || "PATCH" in it }.forEach {
+                it.takeLast(2) shouldBe
+                    listOf("-F", "body=@-")
+            }
+        }
+    }
+
     test("a damaged comment gets no new records so a reset can end the damage") {
         StoreTest().run {
             write(held)
@@ -192,9 +270,9 @@ class StateStoreSpec : FunSpec({
             store.read("ABC-2", listOf(7)).known().isHeld shouldBe true
             withoutKey.read(TICKET, listOf(7)).known().isHeld shouldBe true
             withoutKey.read(TICKET, emptyList()).known() shouldBe TicketState()
-            withoutKey.write(TicketState(), TICKET, emptyList(), listOf(held)).missing() shouldBe
+            withoutKey.write(TICKET, emptyList(), listOf(held)).missing() shouldBe
                 "Linear gave no answer"
-            store.write(TicketState(), "ABC-2", emptyList(), listOf(held)).missing() shouldBe "Entity not found: Issue"
+            store.write("ABC-2", emptyList(), listOf(held)).missing() shouldBe "Entity not found: Issue"
         }
     }
 
@@ -206,7 +284,7 @@ class StateStoreSpec : FunSpec({
             }
             gitHub.answer = { Outcome(1, errors = "HTTP 502\n") }
             store.read(TICKET, listOf(7)).missing() shouldBe "HTTP 502"
-            store.write(TicketState(), TICKET, listOf(7), listOf(held)).missing() shouldBe "HTTP 502"
+            store.write(TICKET, listOf(7), listOf(held)).missing() shouldBe "HTTP 502"
             linear.fixedAnswers += HttpAnswer(200, """{"errors":[{"message":"Internal error"}]}""")
             store.read(TICKET, emptyList()).missing() shouldBe "Internal error"
             linear.disconnected = IOException("no network")

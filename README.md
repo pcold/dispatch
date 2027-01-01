@@ -951,7 +951,8 @@ It can keep what `dispatch.sh` has in its state files on the pull request of the
 yet. Its account posts comments that start with "🤖 dispatch: Record of the engine" and have one JSON record per line, for
 example a review or a hold. For the same thing, the newest record wins. A ticket without a pull request has them on its
 Linear issue, and can have none without `LINEAR_API_KEY` or an issue. A record that cannot be read is damaged, for
-example after an edit. The commit status `dispatch/state` shows why a ticket is parked.
+example after an edit. The commit status `dispatch/state` shows why a ticket is parked. A lock file in `DISPATCH_HOME`
+makes the processes of one machine write in turn, so all records of a ticket must come from the same `DISPATCH_HOME`.
 
 Its Linear client is not in use yet. Unlike `dispatch.sh`, it ignores proxy variables such as `HTTPS_PROXY`. The Kotlin
 tests check each of its requests against `tests/linear.graphql`.
