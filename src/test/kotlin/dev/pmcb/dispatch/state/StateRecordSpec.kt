@@ -23,7 +23,7 @@ internal fun localReview(head: String, defects: Int) =
 internal fun ciReview(pullRequest: Int, number: Int, head: String, defects: Int) =
     Review(head, CiNumber(pullRequest, number), defects, isRepeated = false, text = "")
 
-private val everyKind: List<StateRecord> =
+internal val everyKind: List<StateRecord> =
     listOf(
         localReview(HEAD, defects = 0),
         Review(HEAD, CiNumber(7, 2), defects = 3, isRepeated = true, text = "- a.sh:5: \"x\"\n```\n{}\n$RECORD_HEADER"),
@@ -41,7 +41,7 @@ private val everyKind: List<StateRecord> =
 
 internal fun commentOf(records: List<StateRecord>) = commentsOf(records).single()
 
-private fun comment(vararg lines: String) = "$RECORD_HEADER\n\n```json\n${lines.joinToString("\n")}\n```"
+internal fun recordComment(vararg lines: String) = "$RECORD_HEADER\n\n```json\n${lines.joinToString("\n")}\n```"
 
 private fun read(vararg bodies: String) = bodies.fold(TicketState()) { state, body -> state + OwnComment(URL, body) }
 
@@ -65,20 +65,20 @@ class StateRecordSpec : FunSpec({
     }
 
     test("a comment without the header is no record") {
-        listOf("", "🤖 dispatch: Fixed in aaaaaaa: x", "x\n${comment(HELD)}", HELD).forEach {
+        listOf("", "🤖 dispatch: Fixed in aaaaaaa: x", "x\n${recordComment(HELD)}", HELD).forEach {
             read(it) shouldBe TicketState()
         }
     }
 
     test("a comment that lost its records is damaged") {
-        listOf(RECORD_HEADER, "$RECORD_HEADER\n", comment(), comment("", " ")).forEach {
+        listOf(RECORD_HEADER, "$RECORD_HEADER\n", recordComment(), recordComment("", " ")).forEach {
             read(it).damaged.shouldContainExactly(URL)
         }
     }
 
     test("line breaks of Windows and another code fence do not matter") {
-        val bodies = listOf(comment(HELD).replace("\n", "\r\n"), "$RECORD_HEADER\n```\n\n$HELD\n\n```\n")
-        bodies.forEach { read(it) shouldBe TicketState(hold = Hold(null, isHeld = true)) }
+        val bodies = listOf(recordComment(HELD).replace("\n", "\r\n"), "$RECORD_HEADER\n```\n\n$HELD\n\n```\n")
+        bodies.forEach { read(it) shouldBe TicketState() + Hold(null, isHeld = true) }
     }
 
     test("a line that cannot be read is damaged and the others count") {
@@ -97,7 +97,7 @@ class StateRecordSpec : FunSpec({
         lines.forEach { line ->
             withClue(line) {
                 recordOf(line).shouldBeNull()
-                val state = read(comment(line, HELD))
+                val state = read(recordComment(line, HELD))
                 state.damaged.shouldContainExactly(URL)
                 state.isHeld shouldBe true
             }
@@ -139,8 +139,8 @@ class StateRecordSpec : FunSpec({
     }
 
     test("the newest record of a kind wins") {
-        read(comment(HELD), comment(RELEASED)).isHeld shouldBe false
-        read(comment(HELD, RELEASED), comment(HELD)).isHeld shouldBe true
+        read(recordComment(HELD), recordComment(RELEASED)).isHeld shouldBe false
+        read(recordComment(HELD, RELEASED), recordComment(HELD)).isHeld shouldBe true
         read().isHeld shouldBe false
     }
 
@@ -167,15 +167,11 @@ class StateRecordSpec : FunSpec({
         (reset + ciReview(7, 2, HEAD, 1) + ReviewReset(HEAD)).pastReviews.size shouldBe 3
     }
 
-    test("a reset ends the damage before it") {
-        val reset = commentOf(listOf(ReviewReset(HEAD)))
-        read(comment("x"), reset).damaged.shouldBeEmpty()
-        read(comment("x"), reset, comment("x")).damaged.shouldContainExactly(URL)
-    }
-
-    test("a reset does not end damage of its own comment") {
+    test("a reset ends no damage") {
         val reset = ReviewReset(HEAD).toLine()
-        listOf(comment("x", reset), comment(reset, "x")).forEach { read(it).damaged.shouldContainExactly(URL) }
+        read(recordComment("x"), recordComment(reset)).damaged.shouldContainExactly(URL)
+        read(recordComment("x", reset)).damaged.shouldContainExactly(URL)
+        read(recordComment(reset, "x")).damaged.shouldContainExactly(URL)
     }
 
     test("a head has had a round unless it was only for comments") {

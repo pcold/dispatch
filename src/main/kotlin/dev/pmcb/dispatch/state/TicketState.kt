@@ -24,6 +24,7 @@ internal data class TicketState(
     val readyMark: ReadyMark? = null,
     val events: List<SentEvent> = emptyList(),
     val damaged: List<String> = emptyList(),
+    val sinceDamage: Set<StateRecord> = emptySet(),
 ) {
     val parked: Parked? get() = lastPark.takeIf { unpark == null }
     val isHeld: Boolean get() = hold?.isHeld == true
@@ -36,8 +37,7 @@ internal data class TicketState(
     operator fun plus(record: StateRecord): TicketState =
         when (record) {
             is Review -> withReview(record)
-            is ReviewReset ->
-                copy(reviews = emptyList(), pastReviews = pastReviews + reviews, damaged = emptyList())
+            is ReviewReset -> copy(reviews = emptyList(), pastReviews = pastReviews + reviews)
             is Round -> copy(rounds = rounds.with(record) { it.of to it.number })
             is Resumes -> copy(resumes = record)
             is Attempt -> copy(attempt = record)
@@ -46,7 +46,7 @@ internal data class TicketState(
             is Hold -> copy(hold = record)
             is ReadyMark -> copy(readyMark = record)
             is SentEvent -> copy(events = events.with(record) { it.id })
-        }
+        }.copy(sinceDamage = sinceDamage + record)
 
     private fun withReview(review: Review): TicketState {
         val isPast = review.ci != null && pastReviews.any { it.ci == review.ci }
@@ -58,7 +58,8 @@ internal data class TicketState(
         val lines = comment.body.removePrefix(RECORD_HEADER).lines()
         val records = lines.filterNot { it.isBlank() || it.startsWith(FENCE) }.map(::recordOf)
         val after = records.filterNotNull().fold(this, TicketState::plus)
-        return if (records.isEmpty() || null in records) after.copy(damaged = after.damaged + comment.url) else after
+        val isIntact = records.isNotEmpty() && null !in records
+        return if (isIntact) after else after.copy(damaged = after.damaged + comment.url, sinceDamage = emptySet())
     }
 }
 

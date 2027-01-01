@@ -253,13 +253,60 @@ class StateStoreSpec : FunSpec({
         }
     }
 
-    test("a damaged comment gets no new records so a reset can end the damage") {
+    test("a damaged comment gets no new records and is damaged until it is repaired") {
         StoreTest().run {
             write(held)
-            onPulls.getValue(7)[0] += "\nx"
-            read(7).damaged shouldHaveSize 1
-            write(ReviewReset(HEAD))
+            val intact = onPulls.getValue(7).single()
+            onPulls.getValue(7)[0] = intact.dropLast(9)
+            write(Resumes(null, 1)).known().damaged shouldHaveSize 1
             onPulls.getValue(7) shouldHaveSize 2
+            read(7).run { Triple(damaged.size, isHeld, resumes?.count) } shouldBe Triple(1, false, 1)
+            onPulls.getValue(7)[0] = intact
+            read(7).run { Triple(damaged.size, isHeld, resumes?.count) } shouldBe Triple(0, true, 1)
+        }
+    }
+
+    test("every kind of record is written once more after damage") {
+        everyKind.forEach { record ->
+            StoreTest().run {
+                onPulls[7] = mutableListOf(recordComment(record.toLine(), "x"))
+                repeat(3) { write(record).known().damaged shouldHaveSize 1 }
+                onPulls.getValue(7).drop(1) shouldBe listOf(commentOf(listOf(record)))
+            }
+        }
+    }
+
+    test("damage on an issue does not repeat its later records") {
+        StoreTest().run {
+            write(held, pulls = emptyList())
+            linear.comments[0] = linear.comments[0].let { it.copy(body = it.body + "\nx") }
+            repeat(3) {
+                write(held, pulls = emptyList())
+                write(parked, pulls = emptyList())
+            }
+            linear.comments shouldHaveSize 3
+        }
+    }
+
+    test("a record wins over an older one that was damaged when it was written") {
+        StoreTest().run {
+            write(ReviewReset(HEAD), held, localReview(HEAD, 2), Hold(head = null, isHeld = false))
+            val intact = onPulls.getValue(7).single()
+            onPulls.getValue(7)[0] = intact.replace("\"review\"", "x").replace("false}", "x")
+            write(ReviewReset(HEAD), held).known().damaged shouldHaveSize 1
+            onPulls.getValue(7)[0] = intact
+            read(7).run { listOf(damaged.size, reviews.size, pastReviews.size) } shouldBe listOf(0, 0, 1)
+            read(7).isHeld shouldBe true
+        }
+    }
+
+    test("a hold that is damaged after a later reset is reported") {
+        StoreTest().run {
+            write(held, pulls = emptyList())
+            write(ReviewReset(HEAD)).known().run { damaged.size to isHeld } shouldBe (0 to true)
+            linear.comments[0] = linear.comments[0].let { it.copy(body = it.body.replace("true", "tru")) }
+            read(7).run { damaged.size to isHeld } shouldBe (1 to false)
+            linear.comments.clear()
             read(7).damaged.shouldBeEmpty()
         }
     }

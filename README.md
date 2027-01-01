@@ -947,12 +947,12 @@ It reads some configs differently than `dispatch.sh`:
 - It refuses a number that does not fit in 64 bits.
 - A value without quotes can have only ASCII letters, and only ASCII spaces make a line blank, in every locale.
 
-It can keep what `dispatch.sh` has in its state files on the pull request of the ticket instead, which no command uses
-yet. Its account posts comments that start with "🤖 dispatch: Record of the engine" and have one JSON record per line, for
-example a review or a hold. For the same thing, the newest record wins. A ticket without a pull request has them on its
-Linear issue, and can have none without `LINEAR_API_KEY` or an issue. A record that cannot be read is damaged, for
-example after an edit. The commit status `dispatch/state` shows why a ticket is parked. A lock file in `DISPATCH_HOME`
-makes the processes of one machine write in turn, so all records of a ticket must come from the same `DISPATCH_HOME`.
+It can keep the reviews, rounds, resumes, attempts, parks, holds, ready marks and sent events of a ticket on its pull
+request instead of in state files, which no command uses yet. Its account posts comments that start with "🤖 dispatch:
+Record of the engine" and have one JSON record per line. The newest record of a thing wins. A ticket without a pull
+request has them on its Linear issue, if `LINEAR_API_KEY` can create comments. A comment with a record that cannot be
+read is damaged until someone repairs or deletes it. The commit status `dispatch/state` shows why a ticket is parked. A
+lock file in `DISPATCH_HOME` makes the processes of one machine write in turn, so all of them must use the same one.
 
 It can also read, create and update the worktrees of tickets, but no command uses this yet. This needs `git` 2.38 or
 later. It keeps no record of a worktree. A worktree of the repository in the folder of the ticket belongs to the engine
