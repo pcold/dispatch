@@ -90,7 +90,8 @@ class PushGuardSpec : FunSpec({
         gitSandbox {
             prepare()
             install()
-            listOf("DISPATCH_GIT_CONFIG_COUNT" to "x", "DISPATCH_ENGINE" to "").forEach {
+            val count = "DISPATCH_GIT_CONFIG_COUNT"
+            listOf(count to "", count to "x", "DISPATCH_ENGINE" to "").forEach {
                 session("push", "-q", "origin", "HEAD:refs/heads/$BRANCH", changes = mapOf(it)).succeeded shouldBe false
             }
             origin.git("for-each-ref", "refs/heads/$BRANCH") shouldBe ""

@@ -3,7 +3,7 @@
 set -u
 name="${0##*/}"
 # The hooks directory without the git settings that the job of the session added.
-hook="$(GIT_CONFIG_COUNT="$DISPATCH_GIT_CONFIG_COUNT" git rev-parse --git-path hooks)/$name" || exit 1
+hook="$(GIT_CONFIG_COUNT="${DISPATCH_GIT_CONFIG_COUNT:?}" git rev-parse --git-path hooks)/$name" || exit 1
 if [ "$name" = pre-push ]; then
   # Git runs this hook for a dry run too, and only its command line tells the two apart.
   exec "$DISPATCH_ENGINE/bin/dispatch" --pre-push "$(ps -ww -o command= -p "$PPID")" "$hook" "$@"

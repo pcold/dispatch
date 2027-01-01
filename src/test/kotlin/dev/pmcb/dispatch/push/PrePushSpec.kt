@@ -180,6 +180,17 @@ class PrePushSpec : FunSpec({
         }
     }
 
+    test("a hook of the project that cannot start refuses the push and says why") {
+        pushSandbox {
+            projectHook("exit 0")
+            projectHook.writeText("#!/missing/interpreter\n")
+            val run = push(commit("x"))
+            run.exitCode shouldBe 127
+            run.errors shouldContain "$projectHook"
+            counted().shouldBeEmpty()
+        }
+    }
+
     test("a hook of the project that git would not run is skipped") {
         pushSandbox {
             projectHook.exists() shouldBe false

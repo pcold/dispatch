@@ -81,6 +81,8 @@ internal class PrePush(
         val hook = directory.resolve(push.projectHook)
         if (!hook.isExecutable()) return 0
         val words = listOf("$hook", push.remote, push.url)
-        return runner.run(Command(words, directory = directory, input = push.refs, inheritsOutput = true)).exitCode ?: 1
+        val outcome = runner.run(Command(words, directory = directory, input = push.refs, inheritsOutput = true))
+        errors.print(outcome.errors)
+        return outcome.exitCode ?: 1
     }
 }
