@@ -63,9 +63,7 @@ internal class Observer(
         val prefix = settings[Setting.BRANCH_PREFIX]
         val head = branch?.let(::Known) ?: text.ifPresent { Known(branchName(prefix, ticket, it.raw)) }
         return head.ifPresent(gitHub::currentOf).ifPresent { listed ->
-            gitHub.pullRequest(listed.number).flatMap { content ->
-                gitHub.numbersOf(listed.branch).map { ObservedPullRequest(listed.number, content, it) }
-            }
+            gitHub.pullRequest(listed.number).map { ObservedPullRequest(listed.number, it) }
         }
     }
 }

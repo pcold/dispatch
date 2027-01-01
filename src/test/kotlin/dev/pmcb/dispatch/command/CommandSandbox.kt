@@ -45,6 +45,7 @@ internal data class FakePull(
     val state: String = "OPEN",
     val isDraft: Boolean = false,
     val isFork: Boolean = false,
+    val isInSearch: Boolean = true,
     val ownStatus: String? = null,
 )
 
@@ -143,8 +144,16 @@ internal class CommandSandbox : AutoCloseable {
     }
 
     private fun listed(words: List<String>): String {
-        val branch = words.getOrNull(words.indexOf("--head") + 1)?.takeIf { "--head" in words }
-        val found = pulls.filter { if (branch == null) it.state == "OPEN" else it.branch == branch }
+        val filters = words.zipWithNext().toMap()
+        val start = filters["--search"]?.removePrefix("head:")
+        val found =
+            pulls.filter {
+                when {
+                    start != null -> it.isInSearch && it.branch.startsWith(start)
+                    "--head" in filters -> it.branch == filters["--head"]
+                    else -> it.state == "OPEN"
+                }
+            }
         return found.joinToString(",", "[", "]") {
             """{"number":${it.number},"title":"x","state":"${it.state}","headRefName":"${it.branch}",""" +
                 """"headRefOid":"$HEAD","isDraft":${it.isDraft},"isCrossRepository":${it.isFork}}"""

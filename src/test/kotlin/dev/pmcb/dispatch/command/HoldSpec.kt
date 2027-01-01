@@ -7,6 +7,7 @@ import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import kotlin.concurrent.thread
+import kotlin.io.path.deleteExisting
 
 class HoldSpec : FunSpec({
     test("hold and release are recorded on the pull request") {
@@ -81,6 +82,47 @@ class HoldSpec : FunSpec({
             stateOf(pull = 8).hold?.isHeld shouldBe false
             comments.keys shouldBe setOf(7, 8)
             status() shouldContain "held: "
+        }
+    }
+
+    test("a hold on a closed pull request is found and released without a branch and a ticket file") {
+        commandSandbox {
+            pulls += FakePull()
+            dispatch("hold", "ABC-1").exitCode shouldBe 0
+            pulls[0] = FakePull(state = "CLOSED")
+            home.resolve("tickets/ABC-1.md").deleteExisting()
+            queue("ABC-1")
+            status() shouldContain "held: ABC-1 "
+
+            dispatch("release", "ABC-1").exitCode shouldBe 0
+            stateOf().hold?.isHeld shouldBe false
+
+            dispatch("hold", "ABC-1").exitCode shouldBe 0
+            stateOf().isHeld shouldBe true
+            linear.comments.shouldBeEmpty()
+        }
+    }
+
+    test("a hold is found on a new pull request that the search of GitHub does not list yet") {
+        commandSandbox {
+            pulls += FakePull(isInSearch = false)
+
+            dispatch("hold", "ABC-1").exitCode shouldBe 0
+
+            stateOf().isHeld shouldBe true
+            status() shouldContain "held: ABC-1 "
+        }
+    }
+
+    test("a hold lasts when the ticket gets another title") {
+        commandSandbox {
+            pulls += FakePull()
+            dispatch("hold", "ABC-1").exitCode shouldBe 0
+
+            ticket("ABC-1", "Another title\n")
+            queue("ABC-1")
+
+            status() shouldContain "held: ABC-1 "
         }
     }
 

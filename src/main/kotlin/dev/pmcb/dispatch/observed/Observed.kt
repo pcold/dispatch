@@ -25,11 +25,7 @@ internal data class LinearIssue(
     val blockers: List<String>,
 )
 
-internal data class ObservedPullRequest(
-    val number: Int,
-    val content: PullRequest,
-    val allOfBranch: List<Int> = listOf(number),
-)
+internal data class ObservedPullRequest(val number: Int, val content: PullRequest)
 
 internal data class RecordedState(
     val attempts: Int = 0,

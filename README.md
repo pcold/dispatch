@@ -951,14 +951,15 @@ It reads some configs differently than `dispatch.sh`:
 `status` shows what GitHub, the worktrees and the records say now. Do not use it, `hold` or `release` for the tickets of a
 running `dispatch.sh`, because they do not see its sessions and state files.
 
-- `status` lists the tickets of the queue, the running sessions, the worktrees and the open pull requests of the engine.
+- `status` lists the tickets of the queue, the session records, the worktrees and the open pull requests of the engine.
   A hold on Linear does not show for any other ticket, and no hold or park on Linear shows without `LINEAR_API_KEY`. A
   ticket is `unknown`, with the reason, while a part that decides its status cannot be read or has a damaged record.
   `status` does not wait for a tick, and does not show yet which ticket blocks a queued one.
 - Its first lines are `tick: registered` or `tick: not registered`, and `last tick:` with a time in UTC or `never`. It
   looks for a schedule of `launchd` or `systemd` with the name of this machine file, and does not see one in a crontab.
-- `hold` and `release` are recorded on the newest pull request of the branch, or on the Linear issue if there is none.
-  Without a pull request they need `LINEAR_API_KEY`.
+- `hold` and `release` are recorded on the newest pull request of the ticket, or on the Linear issue if there is none.
+  Without a pull request they need `LINEAR_API_KEY`. The pull requests of a ticket are all with a branch of the engine
+  for it, also if they are closed or the ticket has another title now.
 - `hold` and `release` wait while a tick or another of them runs, and say so.
 
 It can keep the reviews, rounds, resumes, attempts, parks, holds, ready marks and sent events of a ticket on its pull
