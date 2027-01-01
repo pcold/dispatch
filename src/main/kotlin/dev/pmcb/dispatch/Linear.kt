@@ -122,7 +122,7 @@ internal class Linear(
                 "query" to JsonPrimitive(query),
                 "variables" to JsonObject(variables.mapValues { JsonPrimitive(it.value) }),
             )
-        val post = JsonPost(endpoint, authorization, "${JsonObject(request)}", timeLimit)
+        val post = JsonPost(endpoint, mapOf("Authorization" to authorization), "${JsonObject(request)}", timeLimit)
         val answer = send(post) ?: return LinearAnswer.Missing(null)
         val body = readOrNull { json.parseToJsonElement(answer.body) as? JsonObject }
         val errors = readOrNull { json.decodeFromJsonElement(serializer<Errors>(), body ?: JsonNull) }?.errors.orEmpty()
