@@ -1,0 +1,9 @@
+queued running merged stuck parked removed
+running done waiting stuck parked
+waiting running merged stuck parked removed
+stuck running waiting merged parked removed
+parked waiting merged removed
+done in_review merged removed
+in_review ready_to_merge waiting parked merged removed
+ready_to_merge in_review merged removed
+merged removed

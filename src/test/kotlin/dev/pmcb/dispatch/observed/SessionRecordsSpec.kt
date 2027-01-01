@@ -1,0 +1,145 @@
+package dev.pmcb.dispatch.observed
+
+import dev.pmcb.dispatch.github.Answer
+import dev.pmcb.dispatch.github.known
+import dev.pmcb.dispatch.github.missing
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.engine.spec.tempdir
+import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteRecursively
+import kotlin.io.path.listDirectoryEntries
+import kotlin.io.path.name
+import kotlin.io.path.writeText
+
+@OptIn(ExperimentalPathApi::class)
+class SessionRecordsSpec : FunSpec({
+    fun folders(test: SessionFolders.() -> Unit) = SessionFolders(tempdir().toPath().toRealPath()).test()
+
+    fun SessionRecords.own() = read().known().own
+
+    fun SessionRecords.isRunning(record: SessionRecord): Boolean {
+        save(record)
+        return own().getValue(record.ticket).known().isRunning
+    }
+
+    test("a saved record is read again with every field") {
+        folders {
+            engine().save(record())
+
+            engine().own() shouldBe mapOf("ABC-1" to Answer.Known(ObservedSession(record(), isRunning = true)))
+        }
+    }
+
+    test("a new record replaces the old one and leaves no other file") {
+        folders {
+            engine().save(record())
+            engine().save(record(start = "901"))
+
+            engine().own().getValue("ABC-1").known().record.processStart shouldBe "901"
+            root.resolve("d/sessions").listDirectoryEntries().map { it.name }.shouldContainExactly("ABC-1.json")
+        }
+    }
+
+    test("a record from an earlier boot is not running even if its process id and start are in use again") {
+        folders { engine().isRunning(record(boot = "boot-1")) shouldBe false }
+    }
+
+    test("a process that is gone or has another start is not the session") {
+        folders {
+            engine().isRunning(record(pid = 41)) shouldBe false
+            engine().isRunning(record(start = "901")) shouldBe false
+        }
+    }
+
+    test("no folder and no record mean no session") {
+        folders {
+            engine().read().known() shouldBe Sessions(emptyMap(), emptyList())
+            root.resolve("d/sessions").createDirectories()
+            slots.resolve("sessions").createDirectories()
+            engine().read().known() shouldBe Sessions(emptyMap(), emptyList())
+        }
+    }
+
+    test("a damaged record is unknown and does not hide the others") {
+        folders {
+            engine().save(record("ABC-2"))
+            val sessions = root.resolve("d/sessions")
+            sessions.resolve("ABC-3.json").writeText("")
+            sessions.resolve("ABC-4.json").writeText("""{"ticket":"ABC-4"}""")
+            sessions.resolve("ABC-5.json").writeText(sessions.resolve("ABC-2.json").toFile().readText())
+            sessions.resolve("ABC-6.json").createDirectories()
+
+            val own = engine().own()
+
+            own.getValue("ABC-2").known().isRunning shouldBe true
+            listOf("ABC-3", "ABC-4", "ABC-5", "ABC-6")
+                .forEach { own.getValue(it).missing() shouldContain "$it.json" }
+        }
+    }
+
+    test("a field that a newer engine adds does not damage a record") {
+        folders {
+            engine().save(record())
+            val file = root.resolve("d/sessions/ABC-1.json").toFile()
+            file.writeText(file.readText().replaceFirst("{", """{"added":[1],"""))
+
+            engine().own().getValue("ABC-1").known().record shouldBe record()
+        }
+    }
+
+    test("files that are not records are ignored") {
+        folders {
+            engine().save(record())
+            root.resolve("d/sessions/ABC-2.json.new").writeText("{")
+            slots.resolve("slot.1").writeText("")
+            slots.resolve("sessions/.DS_Store").writeText("")
+
+            engine().own().keys shouldBe setOf("ABC-1")
+            engine().read().known().others.shouldBeEmpty()
+        }
+    }
+
+    test("engines that share a slot folder see the sessions of each other apart from their own") {
+        folders {
+            engine("one").save(record())
+            engine("two").save(record(start = "901"))
+
+            val sessions = engine("one").read().known()
+
+            sessions.own.getValue("ABC-1").known().isRunning shouldBe true
+            sessions.others.map { it.known().record.processStart }.shouldContainExactly("901")
+            engine("three", slots = null).read().known().others.shouldBeEmpty()
+        }
+    }
+
+    test("a slot folder that is added or removed later does not hide the own sessions") {
+        folders {
+            engine(slots = null).save(record())
+            engine().own().keys shouldBe setOf("ABC-1")
+            engine().save(record("ABC-2"))
+            engine(slots = null).own().keys shouldBe setOf("ABC-1", "ABC-2")
+        }
+    }
+
+    test("an engine whose folder was deleted has no sessions") {
+        folders {
+            engine("two").save(record())
+            root.resolve("two").deleteRecursively()
+
+            engine("one").read().known().others.shouldBeEmpty()
+        }
+    }
+
+    test("a folder that cannot be listed gives no answer") {
+        folders {
+            root.resolve("d").createDirectories().resolve("sessions").writeText("")
+
+            engine().read().missing() shouldContain "d/sessions"
+        }
+    }
+})

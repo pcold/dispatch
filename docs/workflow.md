@@ -86,7 +86,7 @@ For work on the engine. It shows what is implemented. A box with a thick border 
 
 ```mermaid
 flowchart TD
-  %% One node or edge per line. tests/run.sh reads this block and compares it with TRANSITIONS in dispatch.sh.
+  %% One node or edge per line. tests/run.sh reads this block and compares it with transitions.txt.
   classDef step stroke-width: 3px
 
   linear["Linear issue is ready<br/>state, label and Owner line match the config"]:::step
@@ -238,7 +238,7 @@ Not implemented yet, by the ticket that will add it.
 
 ## Keep it in sync
 
-`TRANSITIONS` in `dispatch.sh` declares every status change. The `test` check fails in these cases:
+`transitions.txt` declares every status change: a status, then each one that can follow it. The `test` check fails if:
 
 - The table and the diagram of the full state machine differ.
 - The code sets a status that the table lacks, or a test makes the engine log an undeclared change.
@@ -261,9 +261,9 @@ in [Why it stopped](#why-it-stopped), and a test that stops a ticket for it. The
 README, and the `test` check fails if the two differ. `test_every_pull_request_action_is_exercised` must reach each
 row, so add a case for a new one.
 
-When a planned change lands, add its rows to `TRANSITIONS`, draw them in the diagram, and remove it from
+When a planned change lands, add it to `transitions.txt`, draw it in the diagram, and remove it from
 [Planned](#planned).
 
 Some boxes are steps of the engine and not a ticket status, for example the local review. When such a step lands, give
-its box the class `:::step`. The box and its lines then need no rows in `TRANSITIONS`. The check cannot tell that a step
+its box the class `:::step`. The box and its lines then are not in `transitions.txt`. The check cannot tell that a step
 is in the code, so remove it from the planned list in the pull request that adds it.
