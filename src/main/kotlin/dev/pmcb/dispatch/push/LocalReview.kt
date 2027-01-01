@@ -55,7 +55,7 @@ internal class LocalReview(
     private val workflow = checkNotNull(settings[Setting.LOCAL_REVIEW])
 
     fun check() {
-        val before = reviews.add()
+        val before = reviews.read()
         val recorded = (before.pastReviews + before.reviews).lastOrNull { it.ci == null && it.head == head.commit }
         if (recorded != null) report("${recorded.defects} DEFECT", listOf(recorded.text).filter { it.isNotEmpty() })
         val (state, defects) = if (recorded == null) review(before) else before to recorded.defects
@@ -74,7 +74,7 @@ internal class LocalReview(
 
     private fun review(before: TicketState): Pair<TicketState, Int> {
         reviews.requireRoom(before)
-        reviews.add(ReviewStart(head.commit))
+        reviews.add(listOf(ReviewStart(head.commit)))
         errors.println("dispatch: reviewing ${head.commit} before the push. This can take many minutes.")
         val result = resultOf(outputOfReview(before))
         report(
@@ -83,14 +83,15 @@ internal class LocalReview(
         )
         val text = result.findings.filter { it.severity == DEFECT }.joinToString("\n") { "- ${it.place}: ${it.body}" }
         val review = Review(head.commit, ci = null, defects = result.defects, isRepeated = false, text = text)
-        return reviews.add(review) to result.defects
+        return reviews.add(listOf(review)) to result.defects
     }
 
-    @Suppress("CaughtExceptionLogging", "SwallowedException") // -- the refusal names the cause
+    @Suppress("CaughtExceptionLogging") // -- this prints the cause for the session
     private fun resultOf(output: String): LocalResult =
         try {
             json.decodeFromString<LocalResult>(output)
         } catch (unreadable: IllegalArgumentException) {
+            errors.println("the review printed an unreadable result: ${unreadable.message?.substringBefore('\n')}")
             stopUnfinished()
         }
 
@@ -121,8 +122,8 @@ internal class LocalReview(
         val earlier = folder.resolve("earlier")
         earlier.writeText(reviews.earlierDefects(before).joinToString("") { "$it\n" })
         val action = actionFor(tree, folder.resolve("action"), removed)
-        val script = engine.resolve("local-review.mjs")
-        val words = listOf("node", "$script", "$action", workflow, "$changes", base, head.commit, "$earlier")
+        val script = "$engine/local-review.mjs"
+        val words = listOf("node", script, "$action", workflow, "$changes", base, head.commit, "$earlier")
         val gitSettings = mapOf("GIT_CONFIG_GLOBAL" to "/dev/null", "GIT_CONFIG_NOSYSTEM" to "1")
         return run(Command(words, gitSettings, tree, removed = removed))
     }

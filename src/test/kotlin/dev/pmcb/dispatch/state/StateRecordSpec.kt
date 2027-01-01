@@ -29,6 +29,7 @@ internal val everyKind: List<StateRecord> =
         Review(HEAD, CiNumber(7, 2), defects = 3, isRepeated = true, text = "- a.sh:5: \"x\"\n```\n{}\n$RECORD_HEADER"),
         ReviewReset(HEAD),
         ReviewStart(HEAD),
+        PushedBranch(head = null, branch = "other"),
         Round(HEAD, RoundKind.FIX, number = 1, isForCommentsOnly = true),
         Round(HEAD, RoundKind.CONFLICT, number = 2, isForCommentsOnly = false),
         Resumes(head = null, count = 0),

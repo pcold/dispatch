@@ -66,8 +66,8 @@ internal class PrePush(
             heads.forEach {
                 LocalReview(runner, settings, variables, directory, engine, reviews, errors, it).check()
             }
-        } else if (new != null) {
-            reviews.requireRoom(reviews.add())
+        } else if (heads.isNotEmpty()) {
+            reviews.read().let { if (new != null) reviews.requireRoom(it) }
         }
         if (new != null) pushes.count(new)
         return 0

@@ -16,6 +16,7 @@ internal data class TicketState(
     val reviews: List<Review> = emptyList(),
     val pastReviews: List<Review> = emptyList(),
     val reviewStart: ReviewStart? = null,
+    val pushedBranches: Set<String> = emptySet(),
     val rounds: List<Round> = emptyList(),
     val resumes: Resumes? = null,
     val attempt: Attempt? = null,
@@ -50,11 +51,13 @@ internal data class TicketState(
         reviews.mapNotNull { it.ci }.groupBy { it.pullRequest }
             .mapValues { (_, numbers) -> numbers.maxOf { it.number.toLong() } }
 
+    @Suppress("CyclomaticComplexMethod") // -- each kind of record has one line
     operator fun plus(record: StateRecord): TicketState =
         when (record) {
             is Review -> withReview(record)
             is ReviewReset -> copy(reviews = emptyList(), pastReviews = pastReviews + reviews)
             is ReviewStart -> copy(reviewStart = record)
+            is PushedBranch -> copy(pushedBranches = pushedBranches + record.branch)
             is Round -> copy(rounds = rounds.with(record) { it.of to it.number })
             is Resumes -> copy(resumes = record)
             is Attempt -> copy(attempt = record)

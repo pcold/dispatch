@@ -948,12 +948,11 @@ It reads some configs differently than `dispatch.sh`:
 - A value without quotes can have only ASCII letters, and only ASCII spaces make a line blank, in every locale.
 
 It can keep the reviews, rounds, resumes, attempts, parks, holds, ready marks and sent events of a ticket on its pull
-request instead of in state files. Only the `pre-push` hook below uses this yet, for the reviews. Its account posts
-comments that start with "🤖 dispatch: Record of the engine" and have one JSON record per line. The newest record of a
-thing wins. A ticket without a pull request has them on its Linear issue, if `LINEAR_API_KEY` can create comments. A
-comment with a record that cannot be read is damaged until someone repairs or deletes it. The commit status
-`dispatch/state` shows why a ticket is parked. A lock file in `DISPATCH_HOME` makes the processes of one machine write
-in turn, so all of them must use the same one.
+request, not in state files. Only the `pre-push` hook below uses this yet. Its account posts comments that start with "🤖
+dispatch: Record of the engine" and have one JSON record per line. The newest record of a thing wins. A ticket without a
+pull request has them on its Linear issue, if `LINEAR_API_KEY` can create comments. A comment with a record that cannot
+be read is damaged until someone repairs or deletes it. The commit status `dispatch/state` shows why a ticket is parked.
+A lock file in `DISPATCH_HOME` makes the processes of one machine write in turn, so all of them must use the same one.
 
 It can also read, create and update the worktrees of tickets, but no command uses this yet. This needs `git` 2.38 or
 later. It keeps no record of a worktree. A worktree of the repository in the folder of the ticket belongs to the engine
@@ -971,13 +970,13 @@ missing, and a `CI_CAP` or `REVIEW_CAP` that is not set has its default. If the 
 project's `pre-push` hook gets `LC_ALL=C.UTF-8`.
 
 This hook also runs the [local review](#local-review) and applies `REVIEW_CAP` to the local reviews and those of the CI.
-It records each local review on the newest pull request of the ticket, so everyone who can read that can read its
-DEFECTs. Until there is a pull request, or while GitHub does not answer, the records wait in
-`push-guard/ABC-12/reviews`, and the next push moves them. The pull requests of a ticket are those of each local branch
-with its key, `<prefix>/abc-12-…`, whatever branch is pushed. The hook refuses the push if there is no such branch. All
-of them count, except a merged one. The reviews of the CI on a pull request of another pushed branch count too. A result
-that is used again shows only its DEFECTs, and a record keeps the first 5,000 characters of them. The hook does not
-check the [progress of the reviews](#progress-of-the-reviews) yet, so do not use it for a session.
+It records each local review on the newest pull request of the ticket, where its readers see the DEFECTs. Until there is
+a pull request, or while GitHub does not answer, the records wait in `push-guard/ABC-12/reviews`, and the next push
+moves them. The pull requests of a ticket are those of each local branch with its key, `<prefix>/abc-12-…`, whatever
+branch is pushed. The hook refuses the push if there is no such branch. A merged pull request does not count. The hook
+also records each other branch that the ticket pushes to, and the reviews of the CI on its pull requests count too. A
+reused result shows only its DEFECTs, and a record keeps the first 5,000 characters of them. The hook does not check the
+[progress of the reviews](#progress-of-the-reviews) yet, so do not use it for a session.
 
 Its Linear client is not in use yet. Unlike `dispatch.sh`, it ignores proxy variables such as `HTTPS_PROXY`. The Kotlin
 tests check each of its requests against `tests/linear.graphql`.

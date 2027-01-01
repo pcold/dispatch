@@ -177,12 +177,16 @@ class LocalReviewSpec : FunSpec({
 
     test("a local review that does not finish refuses the push") {
         val noResult = listOf("", "null", "[]", "{}", """{"verdict":"CLEAN"}""", result() + "x")
-        (noResult.map { Outcome(0, it) } + Outcome(1, result(), "no answer\n")).forEach { answer ->
+        val unreadable = noResult.map { Outcome(0, it) to "the review printed an unreadable result: " }
+        (unreadable + (Outcome(1, result(), "no answer\n") to "no answer\n")).forEach { (answer, reason) ->
             pushSandbox {
                 val head = reviewWith()
                 openPullRequest()
                 review = { answer }
-                push(head) shouldBe Run(1, started(head) + answer.errors + UNFINISHED)
+                val run = push(head)
+                run.exitCode shouldBe 1
+                run.errors shouldStartWith started(head) + reason
+                run.errors shouldEndWith UNFINISHED
                 recorded().reviewStart shouldBe ReviewStart(head)
                 recorded().reviews.shouldBeEmpty()
                 counted().shouldBeEmpty()
@@ -246,6 +250,18 @@ class LocalReviewSpec : FunSpec({
                         thread(first = null),
                     ),
             )
+            openPullRequest(
+                "comments" to
+                    nodes(
+                        review("<!-- claude-review -->\\n<!-- claude-review-history: 1 1 x -->"),
+                        review("**DEFECT** Elsewhere"),
+                    ),
+                number = 8,
+                branch = "other",
+            )
+            pushRefs(line(head, "refs/heads/other")).exitCode shouldBe 0
+            git.write("next", "x")
+            val next = commit("next")
             environment["DISPATCH_REVIEW_CAP"] = "9"
             var earlier = ""
             review = { command ->
@@ -253,11 +269,11 @@ class LocalReviewSpec : FunSpec({
                 Outcome(0, result())
             }
 
-            push(head).exitCode shouldBe 0
+            push(next).exitCode shouldBe 0
 
             earlier shouldBe
                 "- a.sh:5: DEFECT text\n- **DEFECT** Closed\n- a.sh:5: **DEFECT** [naming] In a thread\n" +
-                "- `b.sh:9` **DEFECT** [docs] On the whole\n"
+                "- `b.sh:9` **DEFECT** [docs] On the whole\n- **DEFECT** Elsewhere\n"
         }
     }
 

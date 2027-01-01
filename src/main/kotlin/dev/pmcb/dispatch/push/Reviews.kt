@@ -14,6 +14,7 @@ import dev.pmcb.dispatch.github.defectsOf
 import dev.pmcb.dispatch.http.SystemHttpTransport
 import dev.pmcb.dispatch.process.ProcessRunner
 import dev.pmcb.dispatch.refuse
+import dev.pmcb.dispatch.state.PushedBranch
 import dev.pmcb.dispatch.state.StateRecord
 import dev.pmcb.dispatch.state.StateStore
 import dev.pmcb.dispatch.state.TicketState
@@ -38,7 +39,7 @@ internal class Reviews(
     private val guard: Path,
     directory: Path,
     private val remote: String,
-    pushed: List<String>,
+    private val pushed: List<String>,
     private val errors: PrintStream,
 ) {
     private val cap = settings[Setting.REVIEW_CAP]
@@ -51,24 +52,28 @@ internal class Reviews(
             guard.resolveSibling("records.lock"),
         )
     private val waiting = guard.resolve("reviews")
-    private val ofTicket by lazy {
+    private val ownBranches by lazy {
         val all = Git(runner, directory).attempt("for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads")
+        if (!all.succeeded) refuse("refused to push to $remote: git listed no branches: ${all.errors.trim()}")
         val own = all.output.lines().filter { it.contains("/${keyOf(guard.name)}-", ignoreCase = true) }
-        pullsOf(own.ifEmpty { refuse("refused to push to $remote: the clone has no branch of ${guard.name}") })
+        own.ifEmpty { refuse("refused to push to $remote: the clone has no branch of ${guard.name}") }.toSet()
     }
+    private val ofTicket by lazy { pullsOf(ownBranches) }
     private val contents by lazy {
-        (ofTicket + pullsOf(pushed)).distinct().associateWith { known(reader.pullRequest(it)) }
+        (ofTicket + pullsOf(add().pushedBranches)).distinct().associateWith { known(reader.pullRequest(it)) }
     }
+
+    fun read(): TicketState = add((pushed - ownBranches).map { PushedBranch(head = null, branch = it) })
 
     fun descriptionOf(branch: String): String {
         val open = known(reader.currentOf(branch))?.takeIf { it.state == PullRequestState.OPEN } ?: return ""
         return "${open.title}\n${contents.getValue(open.number).description}\n"
     }
 
-    private fun pullsOf(branches: List<String>): List<Int> =
+    private fun pullsOf(branches: Set<String>): List<Int> =
         branches.flatMap { known(reader.allOf(it)) }.filter { it.state != PullRequestState.MERGED }.map { it.number }
 
-    fun add(vararg news: StateRecord): TicketState {
+    fun add(news: List<StateRecord> = emptyList()): TicketState {
         val state =
             FileChannel.open(waiting, CREATE, READ, WRITE).use { file ->
                 file.lock()

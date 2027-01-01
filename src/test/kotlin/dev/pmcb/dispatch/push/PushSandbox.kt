@@ -65,13 +65,14 @@ internal class PushSandbox(val git: GitSandbox) {
     private val pulls = mutableMapOf<Int, String>()
     private val pages = mutableMapOf<Int, String>()
     var gitHubAnswer: Outcome? = null
+    var branchesAnswer: Outcome? = null
     var review: (Command) -> Outcome = { Outcome(0, result()) }
     val reviewed = mutableListOf<String>()
     private val runner =
         object : ProcessRunner {
             override fun run(command: Command): Outcome {
                 val words = command.words.map { if (it == ACTIONS_URL) "${actions.folder}" else it }
-                return when (words.first()) {
+                return branchesAnswer?.takeIf { "for-each-ref" in words } ?: when (words.first()) {
                     "gh" -> gitHubAnswer ?: answer(words, command.input)
                     "node" -> review(command).also { reviewed += words[6] }
                     else -> git.repository.runner.run(command.copy(words = words))

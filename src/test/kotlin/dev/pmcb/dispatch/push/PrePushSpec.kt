@@ -213,7 +213,7 @@ class PrePushSpec : FunSpec({
     test("a file of the guard that cannot be written refuses the push") {
         pushSandbox {
             val head = commit("x")
-            environment["DISPATCH_PUSH_GUARD"] = "${git.root}/missing"
+            environment["DISPATCH_PUSH_GUARD"] = "${git.root}/missing/ABC-1"
             val run = push(head)
             run.exitCode shouldBe 1
             run.errors shouldContain "dispatch: refused to push, because of a file error: "
@@ -291,6 +291,34 @@ class PrePushSpec : FunSpec({
                 prepare()
                 pushRefs(line(commit("x"), "refs/heads/other")) shouldBe used(2)
             }
+        }
+    }
+
+    test("the reviews of the CI on another branch count from the first push to it") {
+        listOf(true, false).forEach { hasPullRequest ->
+            withClue(hasPullRequest) {
+                pushSandbox {
+                    environment["DISPATCH_REVIEW_CAP"] = "5"
+                    if (hasPullRequest) openPullRequest(ciReviews(1))
+                    val one = commit("one")
+                    push(one) shouldBe Run(0, "")
+                    pushRefs(line(one, "refs/heads/other")) shouldBe Run(0, "")
+                    openPullRequest(ciReviews(1))
+                    push(commit("two")) shouldBe Run(0, "")
+                    openPullRequest(ciReviews(4), number = 8, branch = "other")
+                    push(commit("three")) shouldBe used(5)
+                    record(ReviewReset(HEAD))
+                    recorded().pushedBranches shouldBe setOf("other")
+                }
+            }
+        }
+    }
+
+    test("a push is refused while git cannot list the branches") {
+        pushSandbox {
+            val head = commit("x")
+            branchesAnswer = Outcome(128, errors = "fatal: x\n")
+            push(head) shouldBe Run(1, "dispatch: refused to push to origin: git listed no branches: fatal: x\n")
         }
     }
 
