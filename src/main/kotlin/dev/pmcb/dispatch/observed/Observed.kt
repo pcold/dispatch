@@ -49,8 +49,7 @@ internal data class ObservedTicket(
     val status: Answer<TicketStatus>
         get() =
             session.flatMap { last ->
-                val isOver = last == null || (!last.isRunning && last.record.isDecided)
-                if (isOver) idleStatus(last) else Known(TicketStatus.Running(last.record))
+                if (last == null || last.isOver) idleStatus(last) else Known(TicketStatus.Running(last.record))
             }
 
     private fun idleStatus(ended: ObservedSession?): Answer<TicketStatus> =

@@ -957,8 +957,10 @@ reader gives no answer for stays unknown. The only state it keeps on the compute
 `$DISPATCH_HOME/sessions`. With `SLOT_DIR`, a link in `$SLOT_DIR/sessions` shows these records to the other engines.
 
 It can also decide what the end of a session means, when a session must stop and when a stuck ticket is retried, but no
-command uses this yet. The record of a session holds its timers. A ticket counts as running until the end of its last
-session is decided and all processes of that session are gone.
+command uses this yet. The record of a session holds its timers. A ticket counts as running, and takes a slot, until the
+end of its last session is decided. If a session ends without an exit code, its leftover processes are stopped first.
+Unlike `dispatch.sh`, it does not give a ticket all its resumes again after a restart, and it retries a stuck ticket only
+when it is queued again.
 
 Its Linear client is not in use yet. Unlike `dispatch.sh`, it ignores proxy variables such as `HTTPS_PROXY`. The Kotlin
 tests check each of its requests against `tests/linear.graphql`.

@@ -81,19 +81,25 @@ private fun decideEnd(reading: SessionReading, recorded: RecordedState, settings
         reading.session.record.stopReason
             ?: "exit code ${reading.exitCode ?: "unknown"} without a valid DISPATCH_RESULT"
     val outcome =
-        parkFor(result, refusal, recorded.finishedBlockers, settings[Setting.LINEAR_TEAM])
+        parkFor(result, refusal, reading.reviewStop, recorded.finishedBlockers, settings[Setting.LINEAR_TEAM])
             ?: readyIn(result).takeIf { (reading.exitCode ?: 0) == 0 }
             ?: refusal?.let { Park(REVIEW_CAP, it) }
             ?: if (result.startsWith("stuck ")) MarkStuck(result.removePrefix("stuck ")) else null
     return outcome?.let(::listOf) ?: resume(reason, recorded.resumes, settings[Setting.MAX_RESUMES])
 }
 
-private fun parkFor(result: String, refusal: String?, finishedBlockers: Set<String>, team: String): Park? {
+private fun parkFor(
+    result: String,
+    refusal: String?,
+    reviewStop: String?,
+    finishedBlockers: Set<String>,
+    team: String,
+): Park? {
     val rule = ruleIn(result, team)
     return when {
         refusal != null && "DEFECT" in refusal -> Park(REVIEW_CAP, refusal)
         rule == null -> null
-        rule == REVIEW_CAP -> Park(rule, refusal.orEmpty())
+        rule == REVIEW_CAP -> Park(rule, refusal ?: reviewStop.orEmpty())
         rule == AWAITING_HUMAN -> Park(rule, questionIn(result))
         rule.removePrefix(BLOCKED_BY) in finishedBlockers ->
             Park(AWAITING_HUMAN, "its session reported $rule again after it was resumed because that is finished")

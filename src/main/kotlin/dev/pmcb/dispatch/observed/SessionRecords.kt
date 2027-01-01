@@ -31,11 +31,13 @@ internal data class SessionRecord(
     val isDecided: Boolean = false,
 )
 
-internal data class ObservedSession(val record: SessionRecord, val isRunning: Boolean)
+internal data class ObservedSession(val record: SessionRecord, val isRunning: Boolean) {
+    val isOver: Boolean get() = !isRunning && record.isDecided
+}
 
 internal data class Sessions(val own: Map<String, Answer<ObservedSession>>, val others: List<Answer<ObservedSession>>) {
-    val ownSlots: Int get() = own.values.count { it.takesSlot }
-    val machineSlots: Int get() = ownSlots + others.count { it.takesSlot }
+    val ownSlots: Int get() = own.values.count { it !is Answer.Known || !it.value.isOver }
+    val machineSlots: Int get() = ownSlots + others.count { it !is Answer.Known || it.value.isRunning }
 }
 
 internal class SessionRecords(settings: Settings, private val processes: Processes) {
@@ -85,8 +87,6 @@ internal inline fun <T> answerFrom(source: String, read: () -> T): Answer<T> =
     } catch (damaged: IllegalArgumentException) {
         Answer.Missing("cannot read $source: ${damaged.message?.substringBefore('\n')}")
     }
-
-private val Answer<ObservedSession>.takesSlot: Boolean get() = this !is Answer.Known || value.isRunning
 
 private fun File.entries(): List<File> =
     if (exists()) listFiles()?.toList() ?: throw IOException("cannot list $this") else emptyList()

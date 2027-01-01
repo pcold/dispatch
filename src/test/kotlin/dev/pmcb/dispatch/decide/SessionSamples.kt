@@ -24,14 +24,24 @@ internal fun living(
     logSize: Long = 0,
     branchHead: String? = HEAD,
     leftovers: List<Long> = emptyList(),
-) = SessionReading(ObservedSession(record, isRunning = true), leftovers, logSize, branchHead, null, "", null)
+) = SessionReading(ObservedSession(record, isRunning = true), leftovers, logSize, branchHead, null, "", null, null)
 
 internal fun ended(
     output: String = "",
     exitCode: Int? = 0,
     refusedPush: String? = null,
+    reviewStop: String? = null,
     record: SessionRecord = record(),
-) = SessionReading(ObservedSession(record, isRunning = false), emptyList(), 0, HEAD, exitCode, output, refusedPush)
+) = SessionReading(
+    ObservedSession(record, isRunning = false),
+    leftovers = emptyList(),
+    logSize = 0,
+    HEAD,
+    exitCode,
+    output,
+    refusedPush,
+    reviewStop,
+)
 
 internal fun decide(
     reading: SessionReading,

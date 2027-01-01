@@ -10,4 +10,5 @@ internal data class SessionReading(
     val exitCode: Int?,
     val output: String,
     val refusedPush: String?,
+    val reviewStop: String?,
 )

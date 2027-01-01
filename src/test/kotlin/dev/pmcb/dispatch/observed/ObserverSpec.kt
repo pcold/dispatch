@@ -212,7 +212,7 @@ class ObserverSpec : FunSpec({
             val slots = git.root.resolve("slots")
             git.set(Setting.SLOT_DIR, "$slots")
             sessions.save(record())
-            sessions.save(record("ABC-2", pid = 41))
+            sessions.save(record("ABC-2", pid = 41).copy(isDecided = true))
             home.resolve("sessions/ABC-3.json").writeText("")
             SessionFolders(git.root).engine("other").save(record("XYZ-1"))
 

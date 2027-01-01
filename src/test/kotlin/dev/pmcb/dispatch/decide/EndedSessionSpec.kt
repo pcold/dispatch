@@ -199,6 +199,18 @@ class EndedSessionSpec : FunSpec({
         }
     }
 
+    test("the state of the reviews is the detail of review-cap unless a push was refused") {
+        val stop = "all 5 reviews are used (REVIEW_CAP)"
+        val capped = ended("DISPATCH_RESULT: parked review-cap", reviewStop = stop)
+
+        decide(capped) shouldBe after(Park("review-cap", stop))
+        decide(capped.copy(reviewStop = null)) shouldBe after(Park("review-cap"))
+        decide(capped.copy(refusedPush = "of CI_CAP=4")) shouldBe
+            after(Park("review-cap", "a push was refused because of CI_CAP=4"))
+        decide(ended("DISPATCH_RESULT: parked nit-hold", reviewStop = stop)) shouldBe after(Park("nit-hold"))
+        decide(ended("DISPATCH_RESULT: ready 7 $HEAD", reviewStop = stop)) shouldBe after(MarkDone(7, HEAD))
+    }
+
     test("a push that was refused for a DEFECT parks every session") {
         val reason = "a DEFECT that was already reported is back"
         listOf("", "ready 7 $HEAD", "parked nit-hold", "parked Why?", "stuck x").forEach {

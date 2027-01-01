@@ -150,6 +150,20 @@ class SessionRecordsSpec : FunSpec({
         }
     }
 
+    test("an ended session takes a slot of its own engine until its end is decided") {
+        folders {
+            val ended = record(start = "901")
+            engine("one").save(ended)
+            val undecided = engine("one").read().known()
+            undecided.ownSlots shouldBe 1
+            undecided.machineSlots shouldBe 1
+            engine("two").read().known().machineSlots shouldBe 0
+
+            engine("one").save(ended.copy(isDecided = true))
+            engine("one").read().known().ownSlots shouldBe 0
+        }
+    }
+
     test("a session counts once if its engine is known by two paths") {
         folders {
             engine("one").save(record())
