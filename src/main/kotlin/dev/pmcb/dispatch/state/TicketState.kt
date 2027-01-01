@@ -4,6 +4,7 @@ import dev.pmcb.dispatch.OwnComment
 import dev.pmcb.dispatch.github.RECORD_HEADER
 import kotlinx.serialization.json.Json
 
+private const val COMMENT_LIMIT = 65_000
 private const val FENCE = "```"
 private val json =
     Json {
@@ -56,14 +57,17 @@ internal data class TicketState(
         if (!comment.body.startsWith(RECORD_HEADER)) return this
         val lines = comment.body.removePrefix(RECORD_HEADER).lines()
         val records = lines.filterNot { it.isBlank() || it.startsWith(FENCE) }.map(::recordOf)
-        val isDamaged = records.isEmpty() || null in records
-        val before = if (isDamaged) copy(damaged = damaged + comment.url) else this
-        return records.filterNotNull().fold(before, TicketState::plus)
+        val after = records.filterNotNull().fold(this, TicketState::plus)
+        return if (records.isEmpty() || null in records) after.copy(damaged = after.damaged + comment.url) else after
     }
 }
 
-internal fun commentOf(records: List<StateRecord>): String =
-    records.joinToString("\n", "$RECORD_HEADER\n\n${FENCE}json\n", "\n$FENCE") { it.toLine() }
+internal fun commentsOf(records: List<StateRecord>, first: String? = null): List<String> =
+    records.fold(listOfNotNull(first)) { bodies, record ->
+        val block = "\n\n${FENCE}json\n${record.toLine()}\n$FENCE"
+        val longer = (bodies.lastOrNull() ?: RECORD_HEADER) + block
+        if (longer.length > COMMENT_LIMIT) bodies + "$RECORD_HEADER$block" else bodies.dropLast(1) + longer
+    }
 
 internal fun StateRecord.toLine(): String = json.encodeToString<StateRecord>(this)
 

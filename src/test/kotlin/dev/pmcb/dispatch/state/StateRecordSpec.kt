@@ -39,6 +39,8 @@ private val everyKind: List<StateRecord> =
         SentEvent(HEAD, "ABC-1-ready-$HEAD", isSent = true),
     ) + ParkInput.entries.map { Unparked(HEAD, it) }
 
+internal fun commentOf(records: List<StateRecord>) = commentsOf(records).single()
+
 private fun comment(vararg lines: String) = "$RECORD_HEADER\n\n```json\n${lines.joinToString("\n")}\n```"
 
 private fun read(vararg bodies: String) = bodies.fold(TicketState()) { state, body -> state + OwnComment(URL, body) }
@@ -132,6 +134,8 @@ class StateRecordSpec : FunSpec({
             (line.length < 65_000) shouldBe true
             recordOf(line)?.toLine() shouldBe line
         }
+        val longest = Parked(HEAD, "\u0000".repeat(20_000), "\u0000".repeat(20_000), inputs)
+        (commentOf(listOf(longest)).length < 65_536) shouldBe true
     }
 
     test("the newest record of a kind wins") {
@@ -167,6 +171,11 @@ class StateRecordSpec : FunSpec({
         val reset = commentOf(listOf(ReviewReset(HEAD)))
         read(comment("x"), reset).damaged.shouldBeEmpty()
         read(comment("x"), reset, comment("x")).damaged.shouldContainExactly(URL)
+    }
+
+    test("a reset does not end damage of its own comment") {
+        val reset = ReviewReset(HEAD).toLine()
+        listOf(comment("x", reset), comment(reset, "x")).forEach { read(it).damaged.shouldContainExactly(URL) }
     }
 
     test("a head has had a round unless it was only for comments") {

@@ -21,12 +21,14 @@ import dev.pmcb.dispatch.github.own
 import dev.pmcb.dispatch.github.pullRequest
 import dev.pmcb.dispatch.github.review
 import dev.pmcb.dispatch.github.status
+import dev.pmcb.dispatch.http.HttpAnswer
 import dev.pmcb.dispatch.process.Outcome
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
+import java.io.IOException
 
 private const val TICKET = "ABC-1"
 private val held = Hold(head = null, isHeld = true)
@@ -35,9 +37,11 @@ private val parked = Parked(HEAD, "awaiting-human", "Which key, A or ghp_secret1
 private class StoreTest {
     val linear = FakeLinear()
     val onPulls = mutableMapOf<Int, MutableList<String>>()
+    val others = mutableListOf<String>()
     val statuses = mutableListOf<List<String>>()
     val gitHub = FakeGitHub(::answer)
-    val store get() = StateStore(gitHub.reader(), gitHub.writer(), Linear(linear, Secret("lin_secret")) {})
+    val store = StateStore(gitHub.reader(), gitHub.writer(), Linear(linear, Secret("lin_secret")) {})
+    val withoutKey = StateStore(gitHub.reader(), gitHub.writer(), Linear(linear, key = null) {})
 
     init {
         linear.issues[TICKET] = "started"
@@ -45,19 +49,36 @@ private class StoreTest {
 
     private fun answer(words: List<String>): Outcome {
         val path = words[2]
+        val body = words.find { it.startsWith("body=") }?.removePrefix("body=").orEmpty()
         when {
-            path == "view" -> return Outcome(0, comments(*onPulls[words[3].toInt()].orEmpty().toTypedArray()))
-            "/statuses/" in path -> statuses += words.drop(2)
-            else -> {
-                val number = path.removeSuffix("/comments").substringAfterLast('/').toInt()
-                val body = words.first { it.startsWith("body=") }.removePrefix("body=")
-                onPulls.getOrPut(number, ::mutableListOf) += own(body)
+            path == "view" -> {
+                val own =
+                    onPulls[words[3].toInt()].orEmpty().mapIndexed {
+                        index,
+                        text,
+                        ->
+                        own(text, idOf(words[3], index))
+                    }
+                return Outcome(0, comments(*(own + others).toTypedArray()))
             }
+            "/statuses/" in path -> statuses += words.drop(2)
+            body.length > 65_536 -> return Outcome(1, errors = "Body is too long")
+            "PATCH" in words -> {
+                val id = path.substringAfterLast('/').toInt()
+                onPulls.getValue(id / 1000)[id % 1000] = body
+            }
+            else ->
+                onPulls.getOrPut(path.removeSuffix("/comments").substringAfterLast('/').toInt(), ::mutableListOf) +=
+                    body
         }
         return Outcome(0)
     }
 
+    private fun idOf(pull: String, index: Int) = "issuecomment-${pull.toInt() * 1000 + index}"
+
     fun read(vararg pulls: Int) = store.read(TICKET, pulls.toList()).known()
+
+    fun recordsOf(pull: Int) = onPulls[pull].orEmpty().sumOf { body -> body.lines().count { it.startsWith("{") } }
 
     fun write(vararg records: StateRecord, pulls: List<Int> = listOf(7)) =
         store.write(read(*pulls.toIntArray()), TICKET, pulls, records.toList())
@@ -73,7 +94,7 @@ private fun shown(state: TicketState, own: String?): List<List<String>> {
 
 private fun posted(state: String, description: String) =
     listOf(
-        "repos/example-owner/example-repo/statuses/$HEAD", "--silent",
+        "repos/example-owner/example-repo/statuses/$HEAD", "--silent", "-X", "POST",
         "-f", "context=$OWN_STATUS", "-f", "state=$state", "-f", "description=$description",
     )
 
@@ -91,12 +112,12 @@ class StateStoreSpec : FunSpec({
     test("a repeated write adds nothing") {
         StoreTest().run {
             repeat(3) { write(held, parked, localReview(HEAD, 1)) }
-            onPulls.getValue(7) shouldHaveSize 1
+            recordsOf(7) shouldBe 3
             repeat(3) { write(ReviewReset(HEAD)) }
-            onPulls.getValue(7) shouldHaveSize 2
+            recordsOf(7) shouldBe 4
             write(Hold(head = null, isHeld = false))
             write(held)
-            onPulls.getValue(7) shouldHaveSize 4
+            recordsOf(7) shouldBe 6
             read(7).isHeld shouldBe true
         }
     }
@@ -127,7 +148,7 @@ class StateStoreSpec : FunSpec({
     test("only the comments of the account of the engine are records") {
         StoreTest().run {
             val body = commentOf(listOf(held))
-            onPulls[7] = mutableListOf(comment(body), comment(body, login = null), own("🤖 dispatch: x"))
+            others += listOf(comment(body), comment(body, login = null), own("🤖 dispatch: x"))
             linear.comments += LinearComment(TICKET, body, isMine = false)
             linear.comments += LinearComment(TICKET, body, isMine = null)
             read(7) shouldBe TicketState()
@@ -141,6 +162,42 @@ class StateStoreSpec : FunSpec({
         }
     }
 
+    test("the records of a pull request are in one comment until it is full") {
+        StoreTest().run {
+            repeat(20) { write(Resumes(null, it)) }
+            onPulls.getValue(7) shouldHaveSize 1
+            val long = List(30) { ciReview(7, it, HEAD, defects = it).copy(text = "x".repeat(20_000)) }
+            write(*long.toTypedArray()).known() shouldBe read(7)
+            write(held)
+            onPulls.getValue(7) shouldHaveSize 3
+            read(7).run { Triple(reviews.size, resumes?.count, isHeld) } shouldBe Triple(30, 19, true)
+            write(*long.toTypedArray(), Resumes(null, 1), pulls = emptyList()).known().reviews shouldHaveSize 30
+        }
+    }
+
+    test("a damaged comment gets no new records so a reset can end the damage") {
+        StoreTest().run {
+            write(held)
+            onPulls.getValue(7)[0] += "\nx"
+            read(7).damaged shouldHaveSize 1
+            write(ReviewReset(HEAD))
+            onPulls.getValue(7) shouldHaveSize 2
+            read(7).damaged.shouldBeEmpty()
+        }
+    }
+
+    test("a ticket without a key or an issue of Linear has records only on its pull request") {
+        StoreTest().run {
+            write(held)
+            store.read("ABC-2", listOf(7)).known().isHeld shouldBe true
+            withoutKey.read(TICKET, listOf(7)).known().isHeld shouldBe true
+            withoutKey.read(TICKET, emptyList()).known() shouldBe TicketState()
+            withoutKey.write(TicketState(), TICKET, emptyList(), listOf(held)).missing() shouldBe
+                "Linear gave no answer"
+            store.write(TicketState(), "ABC-2", emptyList(), listOf(held)).missing() shouldBe "Entity not found: Issue"
+        }
+    }
+
     test("no answer from GitHub or Linear is no state") {
         StoreTest().run {
             listOf("", "{}", """{"comments":null}""", """{"comments":[{}]}""").forEach {
@@ -150,10 +207,10 @@ class StateStoreSpec : FunSpec({
             gitHub.answer = { Outcome(1, errors = "HTTP 502\n") }
             store.read(TICKET, listOf(7)).missing() shouldBe "HTTP 502"
             store.write(TicketState(), TICKET, listOf(7), listOf(held)).missing() shouldBe "HTTP 502"
-            store.read("ABC-2", emptyList()).missing() shouldBe "Entity not found: Issue"
-            store.write(TicketState(), "ABC-2", emptyList(), listOf(held)).missing() shouldBe "Entity not found: Issue"
-            StateStore(gitHub.reader(), gitHub.writer(), Linear(linear, key = null) {})
-                .read(TICKET, emptyList()).missing() shouldBe "Linear gave no answer"
+            linear.fixedAnswers += HttpAnswer(200, """{"errors":[{"message":"Internal error"}]}""")
+            store.read(TICKET, emptyList()).missing() shouldBe "Internal error"
+            linear.disconnected = IOException("no network")
+            store.read(TICKET, emptyList()).missing() shouldBe "Linear gave no answer"
         }
     }
 

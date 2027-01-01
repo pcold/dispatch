@@ -8,6 +8,7 @@ import dev.pmcb.dispatch.github.CheckResult
 import dev.pmcb.dispatch.github.GitHubReader
 import dev.pmcb.dispatch.github.GitHubWriter
 import dev.pmcb.dispatch.github.PullRequest
+import dev.pmcb.dispatch.github.RECORD_HEADER
 
 private const val STATUS_LIMIT = 140
 private val gap = Regex("""[\s\p{Cc}]+""")
@@ -24,23 +25,36 @@ internal class StateStore(
             ?: Answer.Known(comments.fold(TicketState(), TicketState::plus))
     }
 
-    fun write(
-        state: TicketState,
-        ticket: String,
-        pullRequests: List<Int>,
-        records: List<StateRecord>,
-    ): Answer<TicketState> {
+    fun write(state: TicketState, ticket: String, pulls: List<Int>, records: List<StateRecord>): Answer<TicketState> {
         val news = mutableListOf<StateRecord>()
         val after =
             records.mapNotNull { recordOf(it.toLine()) }.fold(state) { known, record ->
                 (known + record).also { if (it != known) news += record }
             }
-        if (news.isEmpty()) return Answer.Known(state)
-        val body = commentOf(news)
-        val newest = pullRequests.maxOrNull()
-        val posted =
-            if (newest == null) linear.comment(ticket, body).toAnswer() else writer.comment(newest, body)
-        return if (posted is Answer.Missing) posted else Answer.Known(after)
+        val newest = pulls.maxOrNull()
+        val refusal =
+            when {
+                news.isEmpty() -> null
+                newest != null -> post(newest, news)
+                else ->
+                    commentsOf(news).firstNotNullOfOrNull {
+                        linear.comment(ticket, it).toAnswer() as? Answer.Missing
+                    }
+            }
+        return refusal ?: Answer.Known(after)
+    }
+
+    private fun post(pull: Int, records: List<StateRecord>): Answer.Missing? {
+        val own =
+            when (val answer = reader.ownComments(pull)) {
+                is Answer.Known -> answer.value.lastOrNull { it.body.startsWith(RECORD_HEADER) }
+                is Answer.Missing -> return answer
+            }
+        val last = own?.takeIf { (TicketState() + it).damaged.isEmpty() }
+        return commentsOf(records, last?.body).withIndex().firstNotNullOfOrNull { (index, body) ->
+            val answer = if (last != null && index == 0) writer.edit(last, body) else writer.comment(pull, body)
+            answer as? Answer.Missing
+        }
     }
 
     fun show(pull: PullRequest, state: TicketState): Answer<Unit> {

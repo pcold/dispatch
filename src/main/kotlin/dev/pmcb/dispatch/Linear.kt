@@ -27,6 +27,7 @@ private const val COMMENTS =
         "nodes { body url user { isMe } } pageInfo { hasNextPage endCursor } } } }"
 private const val COMMENT =
     "mutation(\$id: String!, \$body: String!) { commentCreate(input: {issueId: \$id, body: \$body}) { success } }"
+private const val NO_ISSUE = "Entity not found: Issue"
 private val endpoint = URI("https://api.linear.app/graphql")
 private val timeLimit = 10.seconds
 private val controlCharacter = Regex("\\p{Cc}")
@@ -87,7 +88,8 @@ internal class Linear(
         val page =
             when (val answer = ask(serializer<CommentsData>(), COMMENTS, variables)) {
                 is LinearAnswer.Received -> answer.value.issue.comments
-                is LinearAnswer.Missing -> return answer
+                is LinearAnswer.Missing ->
+                    return if (key == null || answer.reason == NO_ISSUE) LinearAnswer.Received(emptyList()) else answer
             }
         val own = page.nodes.asReversed().filter { it.user?.isMe == true }.map { OwnComment(it.url, it.body) }
         val next = page.pageInfo.endCursor?.takeIf { page.pageInfo.hasNextPage } ?: return LinearAnswer.Received(own)
@@ -188,13 +190,13 @@ private data class TeamData(val issue: Issue) {
 }
 
 @Serializable
-private data class MoveData(val issueUpdate: Result)
+private data class MoveData(val issueUpdate: Result) {
+    @Serializable
+    data class Result(val success: Boolean)
+}
 
 @Serializable
-private data class CommentData(val commentCreate: Result)
-
-@Serializable
-private data class Result(val success: Boolean)
+private data class CommentData(val commentCreate: MoveData.Result)
 
 @Serializable
 private data class CommentsData(val issue: Issue) {

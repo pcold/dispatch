@@ -55,11 +55,14 @@ internal class GitHubReader(private val runner: ProcessRunner, private val setti
         return answerOf(listOf("api", "graphql", "--paginate") + variables, ::pullRequestOf)
     }
 
-    fun ownComments(number: Int): Answer<List<OwnComment>> =
-        answerOf(listOf("pr", "view", "$number", "-R", settings[Setting.GH_REPO], "--json", "comments")) { output ->
+    fun ownComments(number: Int): Answer<List<OwnComment>> {
+        val words = listOf("pr", "view", "$number", "-R", settings[Setting.GH_REPO], "--json", "comments")
+        answered.remove(words)
+        return answerOf(words) { output ->
             gitHubJson.decodeFromString<Commented>(output).comments
                 .filter { it.viewerDidAuthor }.map { OwnComment(it.url, it.body) }
         }
+    }
 
     fun openPullRequests(): Answer<List<ListedPullRequest>> =
         list("--state", "open", "--limit", "1000") { listed -> listed.filterNot { it.isFork } }

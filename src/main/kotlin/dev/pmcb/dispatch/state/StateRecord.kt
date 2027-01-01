@@ -10,7 +10,7 @@ import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.encoding.Encoder
 import kotlin.time.Instant
 
-private const val TEXT_LIMIT = 10_000
+private const val TEXT_LIMIT = 5_000
 private val token = Regex("(sk-ant-|gh[a-z]_|github_pat_)[A-Za-z0-9_-]+")
 
 internal fun publicText(text: String, limit: Int): String =
@@ -61,11 +61,7 @@ internal data class Resumes(override val head: String?, val count: Int) : StateR
 
 @Serializable
 @SerialName("attempt")
-internal data class Attempt(
-    override val head: String?,
-    val number: Int,
-    val isAskedForEdgeCases: Boolean,
-) : StateRecord
+internal data class Attempt(override val head: String?, val number: Int, val isAskedForEdgeCases: Boolean) : StateRecord
 
 @Serializable
 internal data class ParkInputs(
