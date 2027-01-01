@@ -138,7 +138,7 @@ class RoutineQuestionSpec : FunSpec({
         superseded(OWN, pull(9), own, pull(3)).effects() shouldBe listOf(ClosePullRequests(listOf(3), OWN))
         val onlyNewer = superseded(OWN, pull(9), own)
         onlyNewer.effects().shouldBeEmpty()
-        onlyNewer.answer() shouldContain "No open pull request of this ticket is older than #7"
+        onlyNewer.answer() shouldContain "No open pull request of this ticket for main is older than #7"
     }
 
     test("an older pull request of another ticket or for another base branch stays open") {
@@ -163,6 +163,7 @@ class RoutineQuestionSpec : FunSpec({
 
         actions.effects().shouldBeEmpty()
         actions.answer() shouldContain "HTTP 502"
+        actions.answer() shouldContain "Report superseded-pr again"
     }
 
     test("an ignored file blocks the merge of the base branch") {

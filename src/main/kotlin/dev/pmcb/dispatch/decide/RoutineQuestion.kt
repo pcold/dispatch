@@ -42,7 +42,10 @@ private fun closeOlder(answer: Answer<TicketPulls>, ticket: String): Ruling {
         when (answer) {
             is Known -> answer.value
             is Answer.Missing ->
-                return Ruling("The engine closed nothing, because it cannot read the pull requests: ${answer.reason}")
+                return Ruling(
+                    "The engine closed nothing, because it cannot read the pull requests: ${answer.reason}. Report " +
+                        "${RoutineQuestion.SUPERSEDED_PR.code} again to retry.",
+                )
         }
     val own =
         pulls.open.find { it.number == pulls.own }
@@ -54,7 +57,10 @@ private fun closeOlder(answer: Answer<TicketPulls>, ticket: String): Ruling {
         pulls.open.filter { it.number < own.number && it.base == own.base && it.isOf(ticket) }
             .map { it.number }.sorted()
     return if (older.isEmpty()) {
-        Ruling("No open pull request of this ticket is older than #${own.number}. Leave the others open and go on.")
+        Ruling(
+            "No open pull request of this ticket for ${own.base} is older than #${own.number}. Leave the others open " +
+                "and go on.",
+        )
     } else {
         Ruling(
             "The engine closed ${older.joinToString { "#$it" }}, which #${own.number} replaces. If one of " +
