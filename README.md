@@ -987,6 +987,12 @@ only while its process runs. If a session ends without an exit code, its leftove
 `dispatch.sh`, it does not give a ticket all its resumes again after a restart, and it retries a stuck ticket only when it
 is queued again.
 
+It can also decide whether the reviews of a ticket still make progress, but no command uses this yet. It applies the rules
+of `dispatch.sh` to the records on the pull request, with two differences. If the verdict of the review at the head is
+still BLOCK after `REVIEW_CAP` reviews, the ticket gets one more fix round and one more review, unless a DEFECT is back or
+the count did not drop. And a damaged record of any kind parks the ticket, because nobody can tell whether it was a
+review. The caller says when a new comment or another input starts the count again.
+
 It can also decide two questions of a session by rule, which `dispatch.sh` parks as `awaiting-human`. No command uses this
 yet. The session reports `DISPATCH_RESULT: parked <code>` and is resumed with the answer. As with the other
 [reasons](#parked-tickets), `stuck <code>` counts the same, and text can follow the code:
