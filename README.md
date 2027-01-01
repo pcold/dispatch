@@ -963,6 +963,13 @@ It can also observe all tickets at one time and derive the status of each, but n
 reader gives no answer for stays unknown. The only state it keeps on the computer is a record of each running session, in
 `$DISPATCH_HOME/sessions`. With `SLOT_DIR`, a link in `$SLOT_DIR/sessions` shows these records to the other engines.
 
+It can also install the [push guard](#files-in-dispatch_home), with its own hook files, and run as its `pre-push` hook.
+No command uses this yet, and `dispatch.sh` does not accept these hooks. Do not use them for a session yet, because they
+run no [local review](#local-review), do not read the reviews of the CI and do not apply `REVIEW_CAP`. They keep the
+count of the pushes in `pushes` and `refused`, the files of `git-hook.sh`. Unlike that one, this hook refuses a push if
+a variable that it needs is missing, and a `CI_CAP` that is not set has its default. If the session's locale is not
+UTF-8, the project's `pre-push` hook gets `LC_ALL=C.UTF-8`.
+
 Its Linear client is not in use yet. Unlike `dispatch.sh`, it ignores proxy variables such as `HTTPS_PROXY`. The Kotlin
 tests check each of its requests against `tests/linear.graphql`.
 
