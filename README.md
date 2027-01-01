@@ -966,7 +966,7 @@ tickets of a running `dispatch.sh`, because they do not see its sessions and sta
   be read or has a damaged record. The records stay in their comments, but those before the cleanup do not count.
 - `cleanup` adds the newest local review of each commit to `local-reviews.jsonl`, with the same fields as `dispatch.sh`.
   `findings` is the text of the findings, and `time`, `verdict` and `model` are missing if the record does not have them.
-  It does not see reviews on the Linear issue without `LINEAR_API_KEY`.
+  Without `LINEAR_API_KEY`, the records on the Linear issue end too, but their reviews stay only there.
 
 It can keep the reviews, rounds, resumes, attempts, parks, holds, ready marks and sent events of a ticket on its pull
 request instead of in state files. Its account posts comments that start with "🤖 dispatch: Record of the engine" and

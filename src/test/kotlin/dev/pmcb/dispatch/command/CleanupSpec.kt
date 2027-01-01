@@ -171,6 +171,18 @@ class CleanupSpec : FunSpec({
         }
     }
 
+    test("cleanup keeps an untracked file that the git config hides") {
+        commandSandbox {
+            git.prepare()
+            git.repository.git("config", "status.showUntrackedFiles", "no")
+            git.write("unsaved", "x")
+
+            cleanup().errors shouldContain "dispatch: ABC-1: worktree left in place: $worktree: "
+
+            worktree.resolve("unsaved").shouldExist()
+        }
+    }
+
     listOf(false, true).forEach { isDeleted ->
         test("cleanup keeps a commit that only the worktree has, deleted folder: $isDeleted") {
             commandSandbox {
@@ -299,19 +311,22 @@ class CleanupSpec : FunSpec({
         }
     }
 
-    test("cleanup without LINEAR_API_KEY ends the records of a ticket with a pull request") {
-        commandSandbox {
-            linear.issues["ABC-1"] = "started"
-            linear.comments += LinearComment("ABC-1", commentOf(listOf(parked, held)), isMine = true)
-            pulls += FakePull()
-            recorded(attempt)
-            environment -= "LINEAR_API_KEY"
+    listOf(emptyList(), listOf(attempt)).forEach { own ->
+        test("cleanup without LINEAR_API_KEY ends the records on Linear, records on the pull request: ${own.size}") {
+            commandSandbox {
+                linear.issues["ABC-1"] = "started"
+                linear.comments += LinearComment("ABC-1", commentOf(listOf(parked, held)), isMine = true)
+                pulls += FakePull()
+                if (own.isNotEmpty()) recorded(*own.toTypedArray())
+                environment -= "LINEAR_API_KEY"
 
-            cleanup() shouldBe done
+                repeat(2) { cleanup() shouldBe done }
 
-            environment["LINEAR_API_KEY"] = "lin_secret"
-            status() shouldContain "parked: "
-            status() shouldContain "held: ABC-1 "
+                comments.getValue(7).single().lines().filter { "cleaned-up" in it } shouldHaveSize 1
+                environment["LINEAR_API_KEY"] = "lin_secret"
+                status() shouldContain "parked: "
+                status() shouldContain "held: ABC-1 "
+            }
         }
     }
 

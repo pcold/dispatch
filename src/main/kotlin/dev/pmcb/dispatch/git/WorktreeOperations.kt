@@ -87,7 +87,7 @@ internal class WorktreeOperations(private val runner: ProcessRunner, private val
         if (stale.head != null && !isOnAnyRef(stale.head)) {
             return Stuck(StuckReason.NO_WORKTREE, "only the $kind has commit ${stale.head}")
         }
-        val removed = repository.attempt("worktree", "remove", stale.path)
+        val removed = repository.attempt("-c", "status.showUntrackedFiles=normal", "worktree", "remove", stale.path)
         return if (removed.succeeded) null else Stuck(StuckReason.NO_WORKTREE, removed.errors.trim())
     }
 
