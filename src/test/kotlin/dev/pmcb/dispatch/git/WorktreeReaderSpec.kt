@@ -73,6 +73,21 @@ class WorktreeReaderSpec : FunSpec({
         }
     }
 
+    test("a pushed commit counts as unpushed until the newer head on origin is fetched") {
+        gitSandbox {
+            prepare()
+            commit("a", "1")
+            push()
+            origin.git("checkout", "-q", BRANCH)
+            origin.write("theirs", "")
+            origin.commit()
+            val beforeFetch = read().unpushed
+            inWorktree("fetch", "-q", "origin")
+
+            listOf(beforeFetch, read().unpushed) shouldBe listOf(1, 0)
+        }
+    }
+
     test("a branch that was deleted on origin is not on origin and its commits are unpushed") {
         gitSandbox {
             prepare()
@@ -83,6 +98,19 @@ class WorktreeReaderSpec : FunSpec({
             val checkout = read()
 
             listOf(checkout.originHead, checkout.unpushed) shouldBe listOf(null, 1)
+        }
+    }
+
+    test("a commit is unpushed after origin moved its branch to another one") {
+        gitSandbox {
+            prepare()
+            commit("a", "1")
+            push()
+            origin.git("branch", "-f", BRANCH, "main")
+
+            val checkout = read()
+
+            listOf(checkout.originHead, checkout.unpushed) shouldBe listOf(origin.git("rev-parse", "main"), 1)
         }
     }
 

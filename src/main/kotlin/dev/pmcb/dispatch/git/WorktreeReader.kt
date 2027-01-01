@@ -10,6 +10,7 @@ import kotlin.io.path.isRegularFile
 
 private const val STATUS_PREFIX = 3
 private const val HEADS = "refs/heads/"
+private const val END_OF_COMMITS = "--"
 private val noCommit = Regex("0+")
 
 internal class WorktreeReader(private val runner: ProcessRunner, private val settings: Settings) {
@@ -42,9 +43,9 @@ internal class WorktreeReader(private val runner: ProcessRunner, private val set
             }
         val localHead = local[branch]
         val worktreeHead = registration?.head ?: localHead
-        val goneBranch = branch?.takeUnless(origin::containsKey).orEmpty()
-        val unpushed = worktreeHead?.let { countUnpushed(localHead ?: it, it, goneBranch) } ?: 0
-        return TicketCheckout(folder, worktree, branch, localHead, origin[branch], unpushed)
+        val originHead = origin[branch]
+        val unpushed = worktreeHead?.let { countUnpushed(localHead ?: it, it, branch.orEmpty(), originHead) } ?: 0
+        return TicketCheckout(folder, worktree, branch, localHead, originHead, unpushed)
     }
 
     private fun branchOf(ticket: Ticket, worktree: Registration?, local: Set<String>, origin: Set<String>): String? {
@@ -67,10 +68,20 @@ internal class WorktreeReader(private val runner: ProcessRunner, private val set
         return Worktree.Created(registration.branch, registration.head, changes)
     }
 
-    private fun countUnpushed(branchHead: String, worktreeHead: String, goneBranch: String): Int {
-        val gone = "--exclude=origin/$goneBranch"
-        return repository.read("rev-list", "--count", branchHead, worktreeHead, "--not", gone, "--remotes")
-            .trim().toInt()
+    private fun countUnpushed(branchHead: String, worktreeHead: String, branch: String, originHead: String?): Int {
+        val commits =
+            repository.read(
+                "rev-list",
+                "--count",
+                "--ignore-missing",
+                branchHead,
+                worktreeHead,
+                "--not",
+                "--exclude=origin/$branch",
+                "--remotes",
+                originHead ?: END_OF_COMMITS,
+            )
+        return commits.trim().toInt()
     }
 
     private fun registeredWorktrees(): Map<Path, Registration> =
