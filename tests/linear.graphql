@@ -25,6 +25,7 @@ type CommentPayload {
   success: Boolean!
 }
 type Issue {
+  archivedAt: DateTime
   comments(after: String, first: Int): CommentConnection!
   completedAt: DateTime
   createdAt: DateTime!

@@ -250,6 +250,20 @@ class RuleTicketsSpec : FunSpec({
         }
     }
 
+    test("a rule issue in the archive or the trash is declined and not queued") {
+        ruleTest {
+            found("naming", 1, 2)
+            file()
+            fileOf("ABC-101").deleteExisting()
+            server.filed += server.filed.removeLast().copy(archivedAt = "2026-01-03T00:00:00.000Z")
+
+            file().shouldBeEmpty()
+
+            fileOf("ABC-101").exists() shouldBe false
+            server.filed.size shouldBe 1
+        }
+    }
+
     test("a lost answer does not file a second issue") {
         ruleTest {
             found("naming", 1, 2)

@@ -20,7 +20,7 @@ import java.io.IOException
 import java.util.UUID
 import kotlin.time.Instant
 
-private const val ISSUE_FIELDS = "identifier title description completedAt state { type }"
+private const val ISSUE_FIELDS = "identifier title description completedAt archivedAt state { type }"
 private const val FIND =
     "query(\$team: String!, \$marker: String!) { teams(filter: {key: {eq: \$team}}) { nodes { id } } " +
         "issues(first: 250, filter: {description: {contains: \$marker}}, includeArchived: true) { " +
@@ -165,9 +165,10 @@ private data class RuleIssue(
     val title: String,
     val description: String?,
     val completedAt: Instant?,
+    val archivedAt: Instant?,
     val state: State,
 ) {
-    val isWaiting: Boolean get() = state.stateType.isBeforeStart
+    val isWaiting: Boolean get() = archivedAt == null && state.stateType.isBeforeStart
 
     fun hasLine(line: String): Boolean = description.orEmpty().lines().any { it.trimEnd() == line }
 }

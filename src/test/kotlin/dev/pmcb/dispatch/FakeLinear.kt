@@ -52,6 +52,7 @@ internal data class FiledIssue(
     val priority: Int = 1,
     val state: String = "backlog",
     val completedAt: String? = null,
+    val archivedAt: String? = null,
 )
 
 internal data class LinearComment(val issue: String, val body: String, val isMine: Boolean?)
@@ -181,7 +182,8 @@ internal class FakeLinear : HttpTransport {
 
     private fun fieldsOf(issue: FiledIssue): Map<String, Any?> =
         issueOf(issue.identifier, issue.state) +
-            mapOf("title" to issue.title, "description" to issue.description, "completedAt" to issue.completedAt)
+            mapOf("title" to issue.title, "description" to issue.description) +
+            mapOf("completedAt" to issue.completedAt, "archivedAt" to issue.archivedAt)
 
     private fun issuesOf(call: DataFetchingEnvironment): Any {
         if ("description" in call.getArgument<Map<String, Any>>("filter").orEmpty()) {
