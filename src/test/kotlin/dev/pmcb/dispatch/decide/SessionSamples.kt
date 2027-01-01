@@ -2,6 +2,7 @@ package dev.pmcb.dispatch.decide
 
 import dev.pmcb.dispatch.Setting
 import dev.pmcb.dispatch.Settings
+import dev.pmcb.dispatch.github.Answer.Known
 import dev.pmcb.dispatch.github.HEAD
 import dev.pmcb.dispatch.observed.ObservedSession
 import dev.pmcb.dispatch.observed.RecordedState
@@ -19,12 +20,24 @@ internal val limits =
         Setting.CI_CAP to "4",
     )
 
+private val noFacts = RoutineFacts(Known(TicketPulls(null, emptyList())), Known(BaseMerge(emptyList(), emptyList())))
+
 internal fun living(
     record: SessionRecord = record(),
     logSize: Long = 0,
     branchHead: String? = HEAD,
     leftovers: List<Long> = emptyList(),
-) = SessionReading(ObservedSession(record, isRunning = true), leftovers, logSize, branchHead, null, "", null, null)
+) = SessionReading(
+    ObservedSession(record, isRunning = true),
+    leftovers,
+    logSize,
+    branchHead,
+    exitCode = null,
+    output = "",
+    refusedPush = null,
+    reviewStop = null,
+    noFacts,
+)
 
 internal fun ended(
     output: String = "",
@@ -32,6 +45,7 @@ internal fun ended(
     refusedPush: String? = null,
     reviewStop: String? = null,
     record: SessionRecord = record(),
+    routine: RoutineFacts = noFacts,
 ) = SessionReading(
     ObservedSession(record, isRunning = false),
     leftovers = emptyList(),
@@ -41,6 +55,7 @@ internal fun ended(
     output,
     refusedPush,
     reviewStop,
+    routine,
 )
 
 internal fun decide(

@@ -15,5 +15,9 @@ internal sealed interface SessionAction {
 
     data class MarkStuck(val reason: String) : SessionAction
 
-    data class Resume(val resumes: Int, val reason: String) : SessionAction
+    data class ClosePullRequests(val numbers: List<Int>, val replacedBy: Int) : SessionAction
+
+    data object MergeBase : SessionAction
+
+    data class Resume(val resumes: Int, val reason: String, val answer: String = "") : SessionAction
 }
