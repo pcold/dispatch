@@ -5,7 +5,9 @@ import dev.pmcb.dispatch.process.ProcessRunner
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.attribute.PosixFilePermissions
+import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteRecursively
 import kotlin.io.path.isExecutable
 import kotlin.io.path.moveTo
 import kotlin.io.path.readText
@@ -36,6 +38,9 @@ internal class PushGuard(private val runner: ProcessRunner, home: Path, ticket: 
         val needed = hooks + frequentHooks.filter { ofProject.resolve(it).isExecutable() }
         needed.map(installed::resolve).filterNot(::isIntact).forEach(::replace)
     }
+
+    @OptIn(ExperimentalPathApi::class)
+    fun remove() = folder.deleteRecursively()
 
     private fun isIntact(hook: Path) = hook.isExecutable() && hook.readText() == script
 

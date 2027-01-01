@@ -56,9 +56,36 @@ internal class WorktreeOperations(private val runner: ProcessRunner, private val
         return listed.exitCode != NO_MATCHING_REF && listed.orThrow("ls-remote").succeeded
     }
 
-    private fun forget(stale: Registration): Stuck? {
+    fun remove(ticket: Ticket): RemoveResult =
+        ifGitFails(::TemporaryFailure) {
+            val before = checkoutOf(ticket)
+            val refusal =
+                when (val worktree = before.worktree) {
+                    Worktree.Foreign -> null
+                    is Worktree.Missing -> worktree.registration?.let(::forget)
+                    is Worktree.Damaged -> Stuck(StuckReason.NO_WORKTREE, worktree.message)
+                    is Worktree.Created ->
+                        forget(Registration("${before.folder}", worktree.branch, worktree.head), "worktree")
+                }
+            refusal ?: Removed(keptBranchOf(checkoutOf(ticket)))
+        }
+
+    private fun checkoutOf(ticket: Ticket): TicketCheckout =
+        when (val observation = reader.read(listOf(ticket))) {
+            is TemporaryFailure -> throw GitFailure(observation.message)
+            is Observation.Seen -> observation.checkouts.getValue(ticket.id)
+        }
+
+    private fun keptBranchOf(checkout: TicketCheckout): String? {
+        val branch = checkout.branch.takeIf { checkout.localHead != null } ?: return null
+        if (checkout.unpushed > 0) return branch
+        repository.read("branch", "-q", "-D", branch)
+        return null
+    }
+
+    private fun forget(stale: Registration, kind: String = "deleted worktree"): Stuck? {
         if (stale.head != null && !isOnAnyRef(stale.head)) {
-            return Stuck(StuckReason.NO_WORKTREE, "only the deleted worktree has commit ${stale.head}")
+            return Stuck(StuckReason.NO_WORKTREE, "only the $kind has commit ${stale.head}")
         }
         val removed = repository.attempt("worktree", "remove", stale.path)
         return if (removed.succeeded) null else Stuck(StuckReason.NO_WORKTREE, removed.errors.trim())

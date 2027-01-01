@@ -4,6 +4,8 @@ import dev.pmcb.dispatch.git.BRANCH
 import dev.pmcb.dispatch.github.HEAD
 import dev.pmcb.dispatch.observed.record
 import dev.pmcb.dispatch.state.Attempt
+import dev.pmcb.dispatch.state.CleanedUp
+import dev.pmcb.dispatch.state.Hold
 import dev.pmcb.dispatch.state.Parked
 import dev.pmcb.dispatch.state.ReadyMark
 import dev.pmcb.dispatch.state.StateRecord
@@ -25,6 +27,7 @@ import java.time.Instant as JavaInstant
 
 private val marked = Instant.parse("2026-01-02T00:00:00Z")
 private val confirmed = ReadyMark(HEAD, marked, isByPerson = false)
+private val held = Hold(head = null, isHeld = true)
 
 private fun attempt(number: Int) = Attempt(HEAD, number, isAskedForEdgeCases = false)
 
@@ -140,6 +143,17 @@ class StatusSpec : FunSpec({
 
             status() shouldContain "held: ABC-1 "
             statusOf() shouldStartWith "ABC-1 queued "
+        }
+    }
+
+    test("status shows nothing that was recorded before a cleanup but the hold") {
+        commandSandbox {
+            pulls += FakePull()
+            recorded(attempt(3), localReview(HEAD, 1), held, parked("size-limit"), CleanedUp(head = null))
+
+            status() shouldContain "parked: "
+            status() shouldContain "held: ABC-1 "
+            statusOf() shouldStartWith "ABC-1 queued attempt= pid= branch=$BRANCH reviews=0 defects= "
         }
     }
 
