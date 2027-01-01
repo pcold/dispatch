@@ -138,6 +138,16 @@ class TicketQueueSpec : FunSpec({
         }
     }
 
+    test("without an answer of Linear the ticket files are in the order of their number") {
+        queueTest {
+            server.board += listOf(BoardIssue("ABC-10"), BoardIssue("ABC-9", priority = 4.0))
+            pull().known() shouldBe listOf("ABC-10", "ABC-9")
+            server.disconnected = IOException("no answer in 10s")
+
+            pull().known() shouldBe listOf("ABC-9", "ABC-10")
+        }
+    }
+
     test("an identifier that is no ticket of the team is skipped") {
         queueTest {
             server.board += listOf("XYZ-1", "ABC-0", "../ABC-1", "", "ABC-5").map { BoardIssue(it) }

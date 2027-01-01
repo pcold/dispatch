@@ -953,13 +953,14 @@ if the ticket has a local branch, and any other folder there makes the ticket st
 commits that no branch or tag has. A merge of the base branch stops before it overwrites a file that git ignores.
 
 It can also observe all tickets at one time and derive the status of each, but no command uses this yet. A part that a
-reader gives no answer for stays unknown. The only state it keeps on the computer is a record of each running session, in
+reader gives no answer for stays unknown. For this it keeps only a record of each running session on the computer, in
 `$DISPATCH_HOME/sessions`. With `SLOT_DIR`, a link in `$SLOT_DIR/sessions` shows these records to the other engines.
 
 It can also [pull ready issues](#pull-ready-issues-from-linear), but no command uses this yet. It writes the file of a
 ticket only after Linear and GitHub gave every answer. It keeps no queue. A ticket is queued if its file in
 `$DISPATCH_HOME/tickets` has text, so to remove it from the queue, remove the label and the file. Ready issues are in the
-order of their priority and age, after the other ticket files.
+order of their priority and age, after the other ticket files, which are in the order of their number. While Linear does
+not answer, no issue counts as ready, so all ticket files are in the order of their number.
 
 Its Linear client is not in use yet. Unlike `dispatch.sh`, it ignores proxy variables such as `HTTPS_PROXY`. The Kotlin
 tests check each of its requests against `tests/linear.graphql`.
