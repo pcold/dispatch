@@ -21,7 +21,7 @@ class TicketStatusSpec : FunSpec({
     val created = Worktree.Created("dispatch/abc-1-x", HEAD, emptyList())
     val unknown = Answer.Missing("no answer")
     val running = ObservedSession(record(), isRunning = true)
-    val ended = ObservedSession(record(), isRunning = false)
+    val ended = ObservedSession(record().copy(isDecided = true), isRunning = false)
     val reported = RecordedState(attempts = 1, reportedHead = HEAD)
     val confirmed = reported.copy(confirmedHead = HEAD)
 
@@ -80,6 +80,13 @@ class TicketStatusSpec : FunSpec({
     test("a ticket waits after an attempt without a report") {
         queued.copy(recorded = recorded(RecordedState(attempts = 1))).shouldBe(Plain.WAITING)
         open.copy(recorded = recorded(RecordedState()), session = Answer.Known(ended)).shouldBe(Plain.WAITING)
+    }
+
+    test("an ended session counts as running until its end is decided") {
+        val undecided = Answer.Known(ObservedSession(record(), isRunning = false))
+        listOf(queued, open, merged).forEach {
+            it.copy(session = undecided).shouldBe(TicketStatus.Running(record()))
+        }
     }
 
     test("a ticket is ready to merge only with a clean open pull request at the confirmed head") {

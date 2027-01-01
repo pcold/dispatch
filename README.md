@@ -956,6 +956,10 @@ It can also observe all tickets at one time and derive the status of each, but n
 reader gives no answer for stays unknown. The only state it keeps on the computer is a record of each running session, in
 `$DISPATCH_HOME/sessions`. With `SLOT_DIR`, a link in `$SLOT_DIR/sessions` shows these records to the other engines.
 
+It can also decide what the end of a session means, when a session must stop and when a stuck ticket is retried, but no
+command uses this yet. The record of a session holds its timers. A ticket counts as running until the end of its last
+session is decided and all processes of that session are gone.
+
 Its Linear client is not in use yet. Unlike `dispatch.sh`, it ignores proxy variables such as `HTTPS_PROXY`. The Kotlin
 tests check each of its requests against `tests/linear.graphql`.
 

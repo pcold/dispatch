@@ -34,6 +34,8 @@ internal data class RecordedState(
     val parked: String? = null,
     val stuck: String? = null,
     val isHeld: Boolean = false,
+    val resumes: Int = 0,
+    val finishedBlockers: Set<String> = emptySet(),
 )
 
 internal data class ObservedTicket(
@@ -47,7 +49,8 @@ internal data class ObservedTicket(
     val status: Answer<TicketStatus>
         get() =
             session.flatMap { last ->
-                if (last?.isRunning == true) Known(TicketStatus.Running(last.record)) else idleStatus(last)
+                val isOver = last == null || (!last.isRunning && last.record.isDecided)
+                if (isOver) idleStatus(last) else Known(TicketStatus.Running(last.record))
             }
 
     private fun idleStatus(ended: ObservedSession?): Answer<TicketStatus> =

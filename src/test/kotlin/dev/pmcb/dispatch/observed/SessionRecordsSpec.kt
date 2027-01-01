@@ -9,13 +9,16 @@ import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createSymbolicLinkPointingTo
 import kotlin.io.path.deleteRecursively
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
+import kotlin.io.path.readText
 import kotlin.io.path.writeText
+import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalPathApi::class)
 class SessionRecordsSpec : FunSpec({
@@ -72,7 +75,7 @@ class SessionRecordsSpec : FunSpec({
             val sessions = root.resolve("d/sessions")
             sessions.resolve("ABC-3.json").writeText("")
             sessions.resolve("ABC-4.json").writeText("""{"ticket":"ABC-4"}""")
-            sessions.resolve("ABC-5.json").writeText(sessions.resolve("ABC-2.json").toFile().readText())
+            sessions.resolve("ABC-5.json").writeText(sessions.resolve("ABC-2.json").readText())
             sessions.resolve("ABC-6.json").createDirectories()
 
             val own = engine().own()
@@ -90,6 +93,26 @@ class SessionRecordsSpec : FunSpec({
             file.writeText(file.readText().replaceFirst("{", """{"added":[1],"""))
 
             engine().own().getValue("ABC-1").known().record shouldBe record()
+        }
+    }
+
+    test("the timers and the reason of a stop are the same after they are saved and read") {
+        folders {
+            val timer = Timer("7", 90_061.000000001.seconds)
+            val stopped =
+                record().copy(timers = StopTimers(timer, timer, commit = null), stopReason = "x", isDecided = true)
+            engine().save(stopped)
+
+            engine().own().getValue("ABC-1").known().record shouldBe stopped
+        }
+    }
+
+    test("a record without timers and a reason has none") {
+        folders {
+            engine().save(record())
+            root.resolve("d/sessions/ABC-1.json").readText() shouldNotContain "timers"
+
+            engine().own().getValue("ABC-1").known().record.timers shouldBe StopTimers()
         }
     }
 

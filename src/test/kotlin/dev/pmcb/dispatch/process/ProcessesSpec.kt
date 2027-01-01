@@ -1,13 +1,21 @@
 package dev.pmcb.dispatch.process
 
+import io.kotest.assertions.nondeterministic.eventually
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.engine.spec.tempdir
+import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
+import io.kotest.matchers.comparables.shouldBeGreaterThanOrEqualTo
+import io.kotest.matchers.comparables.shouldBeLessThanOrEqualTo
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldNotBeEmpty
 import java.io.File
+import java.util.UUID
 import kotlin.io.path.createParentDirectories
 import kotlin.io.path.writeText
+import kotlin.jvm.optionals.getOrNull
+import kotlin.time.Duration.Companion.seconds
 
 class ProcessesSpec : FunSpec({
     val fields = (4..52).joinToString(" ")
@@ -43,6 +51,44 @@ class ProcessesSpec : FunSpec({
 
         processes.bootId() shouldBe "boot-1"
         processes.startOf(42) shouldBe "22"
+    }
+
+    test("a session is found by its id after the option -p") {
+        val runner = SystemProcessRunner(mapOf("PATH" to System.getenv("PATH")))
+
+        fun start(vararg arguments: String): Long {
+            val script = "sh -c 'sleep 60; :' ${arguments.joinToString(" ")} > /dev/null 2>&1 & echo \$!"
+            return runner.run(Command(listOf("sh", "-c", script))).output.trim().toLong()
+        }
+
+        val id = "${UUID.randomUUID()}"
+        val sessions = listOf(start("claude", "-p", "--resume", id), start("claude", "-p", "--session-id", id, "--x"))
+        val others =
+            listOf(
+                start("claude", "--resume", id),
+                start("claude", id, "-p"),
+                start("claude", "-p", "--resume", "${id}0"),
+                start("claude", "-p", "--resume", "${UUID.randomUUID()}"),
+            )
+        try {
+            eventually(20.seconds) { Processes().ofSession(id) shouldContainExactlyInAnyOrder sessions }
+            Processes().ofSession("${UUID.randomUUID()}").shouldBeEmpty()
+        } finally {
+            (sessions + others).mapNotNull { ProcessHandle.of(it).getOrNull() }.forEach { process ->
+                process.descendants().forEach { it.destroyForcibly() }
+                process.destroyForcibly()
+            }
+        }
+    }
+
+    test("the time awake is that of the clock which stops while the computer sleeps") {
+        val script = "print clock_gettime(\$^O eq \"darwin\" ? 8 : 1)"
+        val command = Command(listOf("perl", "-MTime::HiRes=clock_gettime", "-e", script))
+        val start = timeAwake()
+        val stated = SystemProcessRunner(mapOf("PATH" to System.getenv("PATH"))).run(command).output.toDouble().seconds
+
+        stated shouldBeGreaterThanOrEqualTo start - 1.seconds
+        stated shouldBeLessThanOrEqualTo timeAwake() + 1.seconds
     }
 
     test("a process that is gone or a zombie has no start") {

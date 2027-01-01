@@ -114,10 +114,13 @@ class ObserverSpec : FunSpec({
         }
     }
 
-    test("a record from an earlier boot makes the ticket wait") {
+    test("a record from an earlier boot makes the ticket wait once its end is decided") {
         tick {
-            sessions.save(record(boot = "boot-1"))
+            val earlier = record(boot = "boot-1")
+            sessions.save(earlier)
+            ticket().status.known() shouldBe TicketStatus.Running(earlier)
 
+            sessions.save(earlier.copy(isDecided = true))
             ticket().status.known() shouldBe Plain.WAITING
             observe().sessions.known().ownSlots shouldBe 0
         }

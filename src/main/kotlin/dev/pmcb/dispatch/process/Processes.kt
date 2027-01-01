@@ -1,6 +1,8 @@
 package dev.pmcb.dispatch.process
 
 import java.io.File
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.nanoseconds
 
 private const val FIRST_PROCESS = 1L
 private const val START = 19
@@ -13,6 +15,9 @@ internal class Processes(private val proc: File = File("/proc")) {
 
     fun startOf(pid: Long): String? = if (bootFile.exists()) startTicksOf(pid) else startInstantOf(pid)
 
+    fun ofSession(session: String): List<Long> =
+        ProcessHandle.allProcesses().toList().filter { it.isSession(session) }.map { it.pid() }
+
     private fun startInstantOf(pid: Long): String? =
         ProcessHandle.of(pid).flatMap { it.info().startInstant() }.map { "$it" }.orElse(null)
 
@@ -22,3 +27,8 @@ internal class Processes(private val proc: File = File("/proc")) {
         return fields.getOrNull(START).takeUnless { fields.firstOrNull() in endedStates }
     }
 }
+
+internal fun timeAwake(): Duration = System.nanoTime().nanoseconds
+
+private fun ProcessHandle.isSession(session: String): Boolean =
+    session in info().arguments().orElse(emptyArray()).dropWhile { it != "-p" }
