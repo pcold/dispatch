@@ -961,10 +961,13 @@ tickets of a running `dispatch.sh`, because they do not see its sessions and sta
   looks for a schedule of `launchd` or `systemd` with the name of this machine file, and does not see one in a crontab.
 - `hold` and `release` are recorded on the newest pull request of the ticket, or on the Linear issue if there is none.
   Without a pull request they and `cleanup` need `LINEAR_API_KEY`. The pull requests of a ticket are all with a branch of
-  the engine for it, also if they are closed or the ticket has another title now.
+  the engine for it, also if they are closed or the ticket has another title now. Only its reviews are also on open and
+  closed pull requests with a title like `ABC-1: ...`.
 - `hold`, `release` and `cleanup` wait while a tick or another of them runs, and say so.
 - `cleanup` keeps the hold. It refuses a ticket while the end of its session is not decided, or while a part of it cannot
-  be read or has a damaged record. The records stay in their comments, but those before the cleanup do not count.
+  be read or has a damaged record. The records stay in their comments, but those before the cleanup do not count. It
+  also ends the reviews on the pull requests that only their title links. Unlike after a cleanup of `dispatch.sh`, the
+  reviews that the CI finished before it on an open pull request do not count again.
 - `cleanup` adds the newest local review of each commit to `local-reviews.jsonl`, with the same fields as `dispatch.sh`.
   `findings` is the text of the findings, and `time`, `verdict` and `model` are missing if the record does not have them.
   Without `LINEAR_API_KEY`, the records on the Linear issue end too, but their reviews stay only there.

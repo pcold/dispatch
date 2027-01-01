@@ -54,6 +54,7 @@ internal data class TicketState(
 
     fun cleanedUp(): TicketState =
         TicketState(
+            pastReviews = (pastReviews + reviews).filter { it.ci != null },
             hold = hold,
             events = events.filter { it.isSent || "-ready-" !in it.id },
             damaged = damaged,

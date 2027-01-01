@@ -305,6 +305,16 @@ class StateStoreSpec : FunSpec({
         }
     }
 
+    test("a reset goes to the pull requests with reviews and the other records stay with the ones of the caller") {
+        StoreTest().run {
+            write(localReview(HEAD, 1))
+            store.write(TICKET, listOf(5), listOf(parked, ReviewReset(HEAD), held)).known().isHeld shouldBe true
+            onPulls.getValue(5) shouldBe listOf(commentOf(listOf(parked, held)))
+            onPulls.getValue(7) shouldBe listOf(commentOf(listOf(localReview(HEAD, 1), ReviewReset(HEAD))))
+            linear.comments.shouldBeEmpty()
+        }
+    }
+
     test("a hold that is damaged after a later reset is reported") {
         StoreTest().run {
             write(held, pulls = emptyList())

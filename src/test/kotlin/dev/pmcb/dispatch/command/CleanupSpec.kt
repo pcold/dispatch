@@ -1,9 +1,12 @@
 package dev.pmcb.dispatch.command
 
 import dev.pmcb.dispatch.LinearComment
+import dev.pmcb.dispatch.Run
 import dev.pmcb.dispatch.git.BRANCH
+import dev.pmcb.dispatch.github.EARLY
 import dev.pmcb.dispatch.github.FIX
 import dev.pmcb.dispatch.github.HEAD
+import dev.pmcb.dispatch.github.summaryOf
 import dev.pmcb.dispatch.observed.record
 import dev.pmcb.dispatch.push.PushGuard
 import dev.pmcb.dispatch.state.Attempt
@@ -14,6 +17,7 @@ import dev.pmcb.dispatch.state.SentEvent
 import dev.pmcb.dispatch.state.ciReview
 import dev.pmcb.dispatch.state.commentOf
 import dev.pmcb.dispatch.state.localReview
+import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContain
@@ -39,6 +43,7 @@ private val attempt = Attempt(HEAD, 1, isAskedForEdgeCases = false)
 private val parked = Parked(HEAD, "size-limit", "", inputs = null)
 private val held = Hold(head = null, isHeld = true)
 private val done = Result(0, emptyList(), "")
+private const val UNREADABLE_SUMMARY = "<!-- claude-review -->\n**Verdict: CLEAN** at `0123456`"
 private const val KEPT = "ABC-1: kept local branch $BRANCH because it has unpushed commits"
 
 private fun CommandSandbox.cleanup() = dispatch("cleanup", "ABC-1")
@@ -300,6 +305,93 @@ class CleanupSpec : FunSpec({
         }
     }
 
+    test("cleanup ends the park of a ticket, also if a newer pull request is linked only by its title") {
+        listOf(true, false).forEach { hasOwnPull ->
+            withClue(hasOwnPull) {
+                commandSandbox {
+                    linear.issues["ABC-1"] = "started"
+                    queue("ABC-1")
+                    if (hasOwnPull) {
+                        pulls += FakePull()
+                        recorded(attempt, parked)
+                    } else {
+                        linear.comments += LinearComment("ABC-1", commentOf(listOf(attempt, parked)), isMine = true)
+                    }
+                    pulls += FakePull(number = 9, branch = "other", title = "ABC-1: x")
+                    status() shouldContain "parked: ABC-1 (size-limit) "
+
+                    cleanup() shouldBe done
+
+                    statusOf() shouldStartWith "ABC-1 queued attempt= "
+                    cleanup() shouldBe Result(1, emptyList(), "dispatch: no state for ticket 'ABC-1'\n")
+                }
+            }
+        }
+    }
+
+    test("cleanup refuses a damaged record or an unreadable review on a pull request that only its title links") {
+        mapOf(UNREADABLE to "damaged record: ", UNREADABLE_SUMMARY to "the summary of the review cannot be read: ")
+            .forEach { (comment, reason) ->
+                commandSandbox {
+                    git.prepare()
+                    pulls += FakePull(number = 9, branch = "other", title = "ABC-1: x")
+                    comments[9] = mutableListOf(comment)
+
+                    cleanup().errors shouldStartWith "dispatch: ABC-1: could not clean up: $reason"
+
+                    worktree.shouldExist()
+                    comments.getValue(9) shouldContainExactly listOf(comment)
+                }
+            }
+    }
+
+    test("cleanup ends the reviews of the CI on open and closed pull requests, recorded or not") {
+        listOf("OPEN", "CLOSED").forEach { state ->
+            withClue(state) {
+                commandSandbox {
+                    git.prepare()
+                    pulls += FakePull(state = state)
+                    comments[7] = mutableListOf(summaryOf(HEAD, number = 5, defects = 1))
+                    sessions.save(record(pid = 41).copy(isDecided = true))
+
+                    cleanup() shouldBe done
+
+                    queue("ABC-1")
+                    statusOf() shouldContain " reviews=0 defects= "
+                    git.prepare()
+                    push(git.commit("file", "one"), cap = 1) shouldBe Run(0, "")
+                    comments.getValue(7)[0] = summaryOf(FIX, number = 6, defects = 2)
+                    statusOf() shouldContain " reviews=1 defects=2 "
+                }
+            }
+        }
+    }
+
+    test("reviews that ended stay ended after the newest pull request is merged") {
+        listOf<CommandSandbox.() -> Unit>(
+            { cleanup() shouldBe done },
+            { store().write("ABC-1", listOf(7, 9), listOf(ReviewReset(HEAD))) },
+        ).forEach { end ->
+            commandSandbox {
+                queue("ABC-1")
+                linear.issues["ABC-1"] = "started"
+                linear.comments += LinearComment("ABC-1", commentOf(listOf(localReview(EARLY, 1))), isMine = true)
+                pulls += FakePull(state = "CLOSED")
+                recorded(localReview(HEAD, 2))
+                comments.getValue(7) += summaryOf(HEAD, number = 3, defects = 1)
+                pulls += FakePull(number = 9)
+                recorded(localReview(FIX, 1), pull = 9)
+                statusOf() shouldContain " reviews=6 "
+
+                end()
+
+                statusOf() shouldContain " reviews=0 defects= "
+                pulls[1] = FakePull(number = 9, state = "MERGED")
+                statusOf() shouldContain " reviews=0 defects= "
+            }
+        }
+    }
+
     test("cleanup refuses a ticket with a damaged record, because a hold can be in it") {
         commandSandbox {
             git.prepare()
@@ -383,7 +475,7 @@ class CleanupSpec : FunSpec({
                         """{"ticket":"ABC-1","time":1.767323045678E9,"head":"$HEAD","verdict":"BLOCK","defects":2,""" +
                             """"model":"opus","findings":"- a.sh:5: \"x\"\n- b"}""",
                     )
-                stateOf().run { reviews + pastReviews }.shouldBeEmpty()
+                stateOf().run { reviews + pastReviews } shouldContainExactly listOf(ciReview(7, 1, HEAD, 3))
             }
         }
     }

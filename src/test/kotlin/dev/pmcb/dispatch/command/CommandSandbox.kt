@@ -3,13 +3,17 @@ package dev.pmcb.dispatch.command
 import dev.pmcb.dispatch.Cli
 import dev.pmcb.dispatch.Console
 import dev.pmcb.dispatch.FakeLinear
+import dev.pmcb.dispatch.Linear
 import dev.pmcb.dispatch.OwnComment
 import dev.pmcb.dispatch.Run
+import dev.pmcb.dispatch.Secret
 import dev.pmcb.dispatch.Setting
 import dev.pmcb.dispatch.Settings
 import dev.pmcb.dispatch.TestClock
 import dev.pmcb.dispatch.git.BRANCH
 import dev.pmcb.dispatch.git.GitSandbox
+import dev.pmcb.dispatch.github.GitHubReader
+import dev.pmcb.dispatch.github.GitHubWriter
 import dev.pmcb.dispatch.github.HEAD
 import dev.pmcb.dispatch.github.OWN_STATUS
 import dev.pmcb.dispatch.github.RECORD_HEADER
@@ -29,6 +33,7 @@ import dev.pmcb.dispatch.push.PrePush
 import dev.pmcb.dispatch.push.Push
 import dev.pmcb.dispatch.push.line
 import dev.pmcb.dispatch.state.StateRecord
+import dev.pmcb.dispatch.state.StateStore
 import dev.pmcb.dispatch.state.TicketState
 import dev.pmcb.dispatch.state.commentOf
 import java.io.ByteArrayOutputStream
@@ -139,6 +144,19 @@ internal class CommandSandbox : AutoCloseable {
         val hook = PrePush(runner, variables, git.folder, PrintStream(hookErrors), linear)
         val push = Push("git push", git.root.resolve("no-hook"), "origin", "${git.origin.folder}", "${line(head)}\n")
         return Run(hook.run(push), "$hookErrors")
+    }
+
+    fun store(): StateStore {
+        val settings =
+            Settings(
+                mapOf(
+                    Setting.GH_REPO to "example-owner/example-repo",
+                    Setting.BRANCH_PREFIX to "dispatch",
+                ),
+            )
+        val key = environment["LINEAR_API_KEY"]?.let(::Secret)
+        val lock = home.resolve("records.lock")
+        return StateStore(GitHubReader(runner, settings), GitHubWriter(runner, settings), Linear(linear, key) {}, lock)
     }
 
     fun status(): List<String> = dispatch("status").output

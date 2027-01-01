@@ -42,28 +42,33 @@ internal class StateStore(
             }
         }.map(::ReviewHistory)
 
-    fun write(ticket: String, pulls: List<Int>, records: List<StateRecord>): Answer<TicketState> =
-        when {
-            records.any { it is ReviewReset } ->
-                pullsWithReviewsOf(ticket).flatMap { recordReviews(ticket, it, records) }
-            records.any { it is CleanedUp } ->
-                cleanUpReviews(ticket).flatMap { change(ticket, pulls) { Answer.Known(records) } }
-            else -> change(ticket, pulls) { Answer.Known(records) }
-        }
+    fun write(ticket: String, pulls: List<Int>, records: List<StateRecord>): Answer<TicketState> {
+        val before = records.takeWhile { it !is ReviewReset && it !is CleanedUp }
+        val end = records.getOrNull(before.size) ?: return change(ticket, pulls) { Answer.Known(records) }
+        return write(ticket, pulls, before)
+            .flatMap { endReviews(ticket, end) }
+            .flatMap { change(ticket, pulls) { Answer.Known(listOfNotNull(end as? CleanedUp)) } }
+            .flatMap { write(ticket, pulls, records.drop(before.size + 1)) }
+    }
 
-    private fun cleanUpReviews(ticket: String): Answer<TicketState> =
+    private fun endReviews(ticket: String, end: StateRecord): Answer<Unit> =
         pullsWithReviewsOf(ticket).flatMap { pulls ->
-            change(ticket, pulls) { before ->
-                val hasReviews = (before.reviews + before.pastReviews).isNotEmpty()
-                Answer.Known(listOfNotNull(CleanedUp(head = null).takeIf { hasReviews }))
+            recordReviews(ticket, pulls).flatMap { state ->
+                (listOf(null) + pulls.sorted()).firstNotNullOfOrNull { pull ->
+                    val last = pull?.let(state::lastOfCi)
+                    change(ticket, listOfNotNull(pull)) { before ->
+                        val hasNone = last !in state.reviews && before.reviews.isEmpty() && before.damaged.isEmpty()
+                        Answer.Known(if (hasNone) emptyList() else listOfNotNull(last) + end)
+                    } as? Answer.Missing
+                } ?: Answer.Known(Unit)
             }
         }
 
     fun pullsWithReviewsOf(ticket: String): Answer<List<Int>> =
         reader.unmergedPullRequestsOf(ticket).map { pulls -> pulls.map { it.number } }
 
-    private fun recordReviews(ticket: String, pulls: List<Int>, more: List<StateRecord> = emptyList()) =
-        change(ticket, pulls) { before -> reader.newReviews(pulls, before).map { it + more } }
+    private fun recordReviews(ticket: String, pulls: List<Int>): Answer<TicketState> =
+        change(ticket, pulls) { before -> reader.newReviews(pulls, before) }
 
     @Suppress("CaughtExceptionLogging") // -- the caller logs the reason
     private fun change(

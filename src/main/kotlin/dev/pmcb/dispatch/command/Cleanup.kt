@@ -50,12 +50,15 @@ internal class Cleanup(private val engine: Engine, private val output: PrintStre
         val checkout = observed.checkout.orRefuse(failure)
         val pull = observed.pull.orRefuse(failure)
         observed.recorded.orRefuse(failure)
-        val withReviews = engine.store.pullsWithReviewsOf(ticket).orRefuse(failure)
-        val pulls = (engine.pullsOf(ticket, pull).orRefuse(failure) + withReviews).distinct()
+        val pulls = engine.pullsOf(ticket, pull).orRefuse(failure)
         val isLinearKnown = settings[Setting.LINEAR_API_KEY] != null
         if (pulls.isEmpty() && !isLinearKnown) refuse("$failure: LINEAR_API_KEY is missing")
-        val state = engine.store.read(ticket, pulls).orRefuse(failure)
-        val isRecorded = !isLinearKnown || state.cleanedUp() != state
+        val history = engine.store.reviewsOf(ticket, isRecording = false).orRefuse(failure)
+        val withReviews = engine.store.pullsWithReviewsOf(ticket).orRefuse(failure)
+        val state = engine.store.read(ticket, (pulls + withReviews).distinct()).orRefuse(failure)
+        if (state.damaged.isNotEmpty()) refuse("$failure: damaged record: ${state.damaged.joinToString(" ")}")
+        val own = engine.store.read(ticket, pulls).orRefuse(failure)
+        val isRecorded = !isLinearKnown || history.reviews.isNotEmpty() || own.cleanedUp() != own
         if (!checkout.hasWork && session == null && !isRecorded) refuse(none)
 
         removeWorktree(ticket, observed, checkout)

@@ -5,6 +5,7 @@ import dev.pmcb.dispatch.git.TicketCheckout
 import dev.pmcb.dispatch.git.keyOf
 import dev.pmcb.dispatch.github.Answer
 import dev.pmcb.dispatch.github.GitHubReader
+import dev.pmcb.dispatch.github.flatMap
 import dev.pmcb.dispatch.github.orNull
 import dev.pmcb.dispatch.observed.ObservedTicket
 import dev.pmcb.dispatch.observed.TicketStatus
@@ -45,7 +46,9 @@ internal class Status(private val engine: Engine, private val errors: PrintStrea
     }
 
     private fun reviewsOf(id: String): ReviewHistory? =
-        engine.store.reviewsOf(id, isRecording = false).orNull("read the reviews of $id")?.takeIf { it.damage == null }
+        engine.store.reviewsOf(id, isRecording = false)
+            .flatMap { history -> history.damage?.let { Answer.Missing(it) } ?: Answer.Known(history) }
+            .orNull("read the reviews of $id")
 
     private fun queueLines(): List<String> {
         val file = settings[Setting.DISPATCH_HOME].resolve("queue.txt")

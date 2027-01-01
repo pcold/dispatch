@@ -219,6 +219,19 @@ class StatusSpec : FunSpec({
         }
     }
 
+    test("status names the damaged record of a pull request that only its title links") {
+        commandSandbox {
+            git.prepare()
+            pulls += FakePull(branch = "other", title = "ABC-1: x")
+            comments[7] = mutableListOf(UNREADABLE)
+
+            val result = dispatch("status")
+
+            result.errors shouldContain "the reviews of ABC-1: the record of its reviews is damaged: https://"
+            result.output.last() shouldContain " reviews= defects= "
+        }
+    }
+
     test("status and the push guard agree about the reviews of a ticket") {
         val ofCi = ciReview(7, number = 2, HEAD, defects = 2)
         val cases =
