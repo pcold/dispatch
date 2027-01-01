@@ -13,6 +13,8 @@ import kotlin.io.path.isExecutable
 
 private const val BRANCHES = "refs/heads/"
 private const val REF_FIELDS = 4
+private val required = listOf(Setting.BASE_BRANCH, Setting.GH_REPO)
+private val optional = listOf(Setting.CI_CAP, Setting.REVIEW_CAP, Setting.LOCAL_REVIEW)
 private val dryRun = Regex("(^| )(--dry[a-z-]*|-[a-zA-Z]*n[a-zA-Z]*)( |$)")
 
 internal data class Push(
@@ -22,6 +24,8 @@ internal data class Push(
     val url: String,
     val refs: String,
 )
+
+internal data class Head(val commit: String, val branch: String)
 
 internal class PrePush(
     private val runner: ProcessRunner,
@@ -44,21 +48,35 @@ internal class PrePush(
     }
 
     private fun check(push: Push): Int {
-        val baseBranch = valueOf("DISPATCH_BASE_BRANCH")
+        val settings =
+            Settings(
+                required.associateWith { valueOf("DISPATCH_${it.name}") } +
+                    optional.associateWith { variables["DISPATCH_${it.name}"].orEmpty() },
+            ).apply { (required + optional).forEach(::validate) }
         val guard = Path.of(valueOf("DISPATCH_PUSH_GUARD"))
-        val cap = Settings(mapOf(Setting.CI_CAP to variables["DISPATCH_CI_CAP"].orEmpty()))[Setting.CI_CAP]
-        val pushes = PushCount(guard, cap, push.remote)
-        val new = pushes.newOf(headsOf(push, baseBranch)).takeUnless { dryRun.containsMatchIn(push.command) }
+        val engine = settings[Setting.LOCAL_REVIEW]?.let { Path.of(valueOf("DISPATCH_ENGINE")) }
+        val heads = headsOf(push, settings[Setting.BASE_BRANCH])
+        val pushes = PushCount(guard, settings[Setting.CI_CAP], push.remote)
+        val new = pushes.newOf(heads.map { it.commit }).takeUnless { dryRun.containsMatchIn(push.command) }
         if (new != null) pushes.requireRoom()
         val exitCode = runProjectHook(push)
-        if (exitCode == 0 && new != null) pushes.count(new)
-        return exitCode
+        if (exitCode != 0) return exitCode
+        heads.forEach { head ->
+            val reviews = Reviews(runner, settings, guard, head.branch, errors)
+            if (engine != null) {
+                LocalReview(runner, settings, variables, directory, engine, reviews, errors, head).check()
+            } else if (new != null) {
+                reviews.requireRoom(reviews.add())
+            }
+        }
+        if (new != null) pushes.count(new)
+        return 0
     }
 
     private fun valueOf(name: String): String =
         variables[name].orEmpty().ifEmpty { refuse("refused to push, because $name is not set") }
 
-    private fun headsOf(push: Push, baseBranch: String): List<String> {
+    private fun headsOf(push: Push, baseBranch: String): List<Head> {
         if (push.refs.isEmpty()) return emptyList()
         val question = listOf("git", "ls-remote", "--symref", push.url, "HEAD")
         val answer = runner.run(Command(question, directory = directory))
@@ -73,7 +91,7 @@ internal class PrePush(
                 refuse("refused to push to ${ref.removePrefix(BRANCHES)}. Push to the ticket's own branch.")
             }
             val isDeletion = commit.all { it == '0' }
-            commit.takeIf { ref.startsWith(BRANCHES) && !isDeletion }
+            Head(commit, ref.removePrefix(BRANCHES)).takeIf { ref.startsWith(BRANCHES) && !isDeletion }
         }
     }
 

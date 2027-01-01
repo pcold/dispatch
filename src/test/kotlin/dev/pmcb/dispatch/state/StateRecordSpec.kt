@@ -28,6 +28,7 @@ internal val everyKind: List<StateRecord> =
         localReview(HEAD, defects = 0),
         Review(HEAD, CiNumber(7, 2), defects = 3, isRepeated = true, text = "- a.sh:5: \"x\"\n```\n{}\n$RECORD_HEADER"),
         ReviewReset(HEAD),
+        ReviewStart(HEAD),
         Round(HEAD, RoundKind.FIX, number = 1, isForCommentsOnly = true),
         Round(HEAD, RoundKind.CONFLICT, number = 2, isForCommentsOnly = false),
         Resumes(head = null, count = 0),
@@ -165,6 +166,20 @@ class StateRecordSpec : FunSpec({
         (reset + ciReview(7, 1, HEAD, 2)) shouldBe reset
         (reset + localReview(HEAD, 2)).reviews.shouldContainExactly(localReview(HEAD, 2))
         (reset + ciReview(7, 2, HEAD, 1) + ReviewReset(HEAD)).pastReviews.size shouldBe 3
+    }
+
+    test("the reviews of each pull request count from its last reset") {
+        fun countOf(vararg records: StateRecord, open: Int? = 7, ofCi: Long = 0) =
+            records.fold(TicketState(), TicketState::plus).reviewCount(open, ofCi)
+        countOf() shouldBe 0
+        countOf(open = null) shouldBe 0
+        countOf(ofCi = 3) shouldBe 3
+        countOf(localReview(HEAD, 0), localReview(FIX, 1), localReview(FIX, 1), ofCi = 1) shouldBe 3
+        countOf(ciReview(7, 4, HEAD, 1), ofCi = 2) shouldBe 4
+        countOf(ciReview(7, 4, HEAD, 1), ciReview(6, 2, HEAD, 1), ofCi = 5) shouldBe 7
+        countOf(ciReview(7, 4, HEAD, 1), localReview(HEAD, 1), ReviewReset(HEAD), ofCi = 5) shouldBe 1
+        countOf(ciReview(7, 4, HEAD, 1), ReviewReset(HEAD)) shouldBe 0
+        countOf(ciReview(6, 4, HEAD, 1), ReviewReset(HEAD), ciReview(6, 5, HEAD, 1), open = null) shouldBe 1
     }
 
     test("a reset ends no damage") {

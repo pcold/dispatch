@@ -15,6 +15,7 @@ data class Command(
     val timeout: Duration? = null,
     val streamTo: Path? = null,
     val inheritsOutput: Boolean = false,
+    val removed: Set<String> = emptySet(),
 )
 
 data class Outcome(val exitCode: Int?, val output: String = "", val errors: String = "") {

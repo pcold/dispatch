@@ -90,4 +90,12 @@ class SystemProcessRunnerSpec : FunSpec({
         outcome.output.lines().filter { "secret" in it || it.startsWith("GIT_") } shouldBe
             listOf("GIT_TERMINAL_PROMPT=0")
     }
+
+    test("a command does not inherit the variables that it removes") {
+        val runner = SystemProcessRunner(mapOf(path, "A" to "1", "B" to "1", "C" to "1"))
+        val command = Command(listOf("env"), mapOf("B" to "2"), removed = setOf("A", "B", "MISSING", ""))
+
+        runner.run(command).output.lines().filter { it.substringBefore('=').length == 1 }.sorted() shouldBe
+            listOf("B=2", "C=1")
+    }
 })

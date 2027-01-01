@@ -948,7 +948,7 @@ It reads some configs differently than `dispatch.sh`:
 - A value without quotes can have only ASCII letters, and only ASCII spaces make a line blank, in every locale.
 
 It can keep the reviews, rounds, resumes, attempts, parks, holds, ready marks and sent events of a ticket on its pull
-request instead of in state files, which no command uses yet. Its account posts comments that start with "🤖 dispatch:
+request instead of in state files. Only the `pre-push` hook below uses this yet, for the reviews. Its account posts comments that start with "🤖 dispatch:
 Record of the engine" and have one JSON record per line. The newest record of a thing wins. A ticket without a pull
 request has them on its Linear issue, if `LINEAR_API_KEY` can create comments. A comment with a record that cannot be
 read is damaged until someone repairs or deletes it. The commit status `dispatch/state` shows why a ticket is parked. A
@@ -964,11 +964,17 @@ reader gives no answer for stays unknown. The only state it keeps on the compute
 `$DISPATCH_HOME/sessions`. With `SLOT_DIR`, a link in `$SLOT_DIR/sessions` shows these records to the other engines.
 
 It can also install the [push guard](#files-in-dispatch_home), with its own hook files, and run as its `pre-push` hook.
-No command uses this yet, and `dispatch.sh` does not accept these hooks. Do not use them for a session yet, because they
-run no [local review](#local-review), do not read the reviews of the CI and do not apply `REVIEW_CAP`. They keep the
-count of the pushes in `pushes` and `refused`, the files of `git-hook.sh`. Unlike that one, this hook refuses a push if
-a variable that it needs is missing, and a `CI_CAP` that is not set has its default. If the session's locale is not
-UTF-8, the project's `pre-push` hook gets `LC_ALL=C.UTF-8`.
+No command uses this yet, and `dispatch.sh` does not accept these hooks. They keep the count of the pushes in `pushes`
+and `refused`, the files of `git-hook.sh`. Unlike that one, this hook refuses a push if a variable that it needs is
+missing, and a `CI_CAP` or `REVIEW_CAP` that is not set has its default. If the session's locale is not UTF-8, the
+project's `pre-push` hook gets `LC_ALL=C.UTF-8`.
+
+This hook also runs the [local review](#local-review) and applies `REVIEW_CAP` to the local reviews and those of the CI.
+It records each local review on the pull request of the branch, so everyone who can read that can read its DEFECTs. Until
+there is a pull request, or while GitHub does not answer, the records wait in `push-guard/ABC-12/reviews`, and the next
+push moves them. A merged pull request does not count. A result that is used again shows only its DEFECTs, and a
+record keeps the first 5,000 characters of them. The hook does not check the
+[progress of the reviews](#progress-of-the-reviews) yet, so do not use it for a session.
 
 Its Linear client is not in use yet. Unlike `dispatch.sh`, it ignores proxy variables such as `HTTPS_PROXY`. The Kotlin
 tests check each of its requests against `tests/linear.graphql`.

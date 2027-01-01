@@ -15,6 +15,7 @@ private val json =
 internal data class TicketState(
     val reviews: List<Review> = emptyList(),
     val pastReviews: List<Review> = emptyList(),
+    val reviewStart: ReviewStart? = null,
     val rounds: List<Round> = emptyList(),
     val resumes: Resumes? = null,
     val attempt: Attempt? = null,
@@ -34,10 +35,27 @@ internal data class TicketState(
 
     fun wasSent(event: String): Boolean = events.any { it.id == event && it.isSent }
 
+    fun reviewCount(openPullRequest: Int?, ofCi: Long): Long {
+        val past = lastOfCi(pastReviews)
+        val current = lastOfCi(reviews)
+        val ofAllPulls =
+            (current.keys + listOfNotNull(openPullRequest)).sumOf { pull ->
+                val live = if (pull == openPullRequest) ofCi else 0
+                val before = past[pull] ?: 0
+                maxOf(live, current[pull] ?: 0, before) - before
+            }
+        return reviews.count { it.ci == null } + ofAllPulls
+    }
+
+    private fun lastOfCi(reviews: List<Review>): Map<Int, Long> =
+        reviews.mapNotNull { it.ci }.groupBy { it.pullRequest }
+            .mapValues { (_, numbers) -> numbers.maxOf { it.number.toLong() } }
+
     operator fun plus(record: StateRecord): TicketState =
         when (record) {
             is Review -> withReview(record)
             is ReviewReset -> copy(reviews = emptyList(), pastReviews = pastReviews + reviews)
+            is ReviewStart -> copy(reviewStart = record)
             is Round -> copy(rounds = rounds.with(record) { it.of to it.number })
             is Resumes -> copy(resumes = record)
             is Attempt -> copy(attempt = record)

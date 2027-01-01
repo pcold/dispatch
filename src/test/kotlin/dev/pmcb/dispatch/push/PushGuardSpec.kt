@@ -54,7 +54,10 @@ private fun GitSandbox.session(vararg arguments: String, changes: Map<String, St
             "DISPATCH_ENGINE" to "${launcher.parent.parent}",
             "DISPATCH_BASE_BRANCH" to "main",
             "DISPATCH_PUSH_GUARD" to "$guard",
+            "DISPATCH_GH_REPO" to "example-owner/example-repo",
+            "PATH" to "$root/bin:${System.getenv("PATH")}",
         )
+    script(root.resolve("bin/gh"), "echo '[]'")
     return repository.runner.run(Command(listOf("git", "-C", "$folder") + arguments, environment + changes))
 }
 

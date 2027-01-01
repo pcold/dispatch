@@ -67,10 +67,13 @@ internal class GitHubReader(private val runner: ProcessRunner, private val setti
     fun openPullRequests(): Answer<List<ListedPullRequest>> =
         list("--state", "open", "--limit", "1000") { listed -> listed.filterNot { it.isFork } }
 
+    fun allOf(branch: String): Answer<List<ListedPullRequest>> =
+        list("--head", branch, "--state", "all") { listed -> listed.filterNot { it.isFork } }
+
     fun currentOf(branch: String): Answer<ListedPullRequest?> =
-        list("--head", branch, "--state", "all") { listed ->
+        allOf(branch).map { listed ->
             listOf(PullRequestState.OPEN, PullRequestState.MERGED, PullRequestState.CLOSED)
-                .firstNotNullOfOrNull { state -> listed.find { it.state == state && !it.isFork } }
+                .firstNotNullOfOrNull { state -> listed.find { it.state == state } }
         }
 
     fun isMerged(ticket: String): Answer<Boolean> {
