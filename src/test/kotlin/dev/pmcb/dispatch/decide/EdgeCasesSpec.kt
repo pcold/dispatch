@@ -131,6 +131,7 @@ class EdgeCasesSpec : FunSpec({
         check(edgeCaseTable(NESTED)) shouldBe refused("$NO_TEST | a | empty | b | Testxy |")
         val nestedFirst = edgeCaseTable("$NESTED`test_empty`", "`test_empty`")
         check(nestedFirst.replace("<th>Case</th>", "<th>Case$NESTED</th>")) shouldBe passed
+        check(nestedFirst.replace("<th>Case</th>", "<th>$NESTED</th>")) shouldBe passed
         check(edgeCaseTable("<table><tr><td>`test_empty`</td></tr></table>")) shouldBe passed
     }
 

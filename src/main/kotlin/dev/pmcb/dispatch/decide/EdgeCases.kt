@@ -41,7 +41,7 @@ private fun elementsIn(html: String): List<Element> =
 
 private fun rowsIn(table: List<Element>): List<TableRow> {
     val rows = table.takeWhile { it.depth > 0 }.startingAt("tr", depth = 1).map { it.startingAt("th", "td", depth = 1) }
-    val columns = rows.map { row -> row.indexOfFirst { it.tag() == "th" && testColumn.matches(it.upTo("/th")) } }
+    val columns = rows.map { row -> row.indexOfFirst { it.tag() == "th" && testColumn.matches(it.upTo("")) } }
     val column = columns.firstOrNull { it >= 0 } ?: return emptyList()
     return rows.drop(columns.indexOf(column) + 1).map { row ->
         val names = row.getOrNull(column).orEmpty().startingAt("code", depth = null).map { it.upTo("/code") }
