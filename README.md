@@ -960,7 +960,7 @@ tickets of a running `dispatch.sh`, because they do not see its sessions and sta
 - Its first lines are `tick: registered` or `tick: not registered`, and `last tick:` with a time in UTC or `never`. It
   looks for a schedule of `launchd` or `systemd` with the name of this machine file, and does not see one in a crontab.
 - `hold` and `release` are recorded on the newest pull request of the ticket, or on the Linear issue if there is none.
-  Without a pull request they and `cleanup` need `LINEAR_API_KEY`. The pull requests of a ticket are all with a branch of
+  Without a pull request they need `LINEAR_API_KEY`. The pull requests of a ticket are all with a branch of
   the engine for it, also closed ones. Only its reviews are also on unmerged ones with a title like `ABC-1: ...`.
 - `hold`, `release` and `cleanup` wait while a tick or another of them runs, and say so.
 - `cleanup` keeps the hold. It refuses a ticket while the end of its session is not decided, or while a part of it cannot
@@ -968,7 +968,7 @@ tickets of a running `dispatch.sh`, because they do not see its sessions and sta
   includes reviews on pull requests that only their title links and, unlike in `dispatch.sh`, those of the CI.
 - `cleanup` adds the newest local review of each commit to `local-reviews.jsonl`, with the same fields as `dispatch.sh`.
   `findings` is the text of the findings, and `time`, `verdict` and `model` are missing if the record does not have them.
-  Without `LINEAR_API_KEY`, the reviews on the Linear issue still count, and `cleanup` says so. Run it again with the key.
+  Unlike in `dispatch.sh`, `cleanup` always needs `LINEAR_API_KEY`. Without the key it refuses and changes nothing.
 
 It can keep the reviews, rounds, resumes, attempts, parks, holds, ready marks and sent events of a ticket on its pull
 request instead of in state files. Its account posts comments that start with "🤖 dispatch: Record of the engine" and
@@ -999,7 +999,7 @@ It can also decide whether the reviews of a ticket still make progress, but no c
 of `dispatch.sh` to the records on the pull request, with two differences. If the verdict of the review at the head is
 still BLOCK after `REVIEW_CAP` reviews, the ticket gets one more fix round and one more review, unless a DEFECT is back or
 the count did not drop. And a damaged record of any kind parks the ticket, because nobody can tell whether it was a
-review. The caller says when a new comment or another input starts the count again.
+review. The caller says when a new comment or another input starts the count again, which needs `LINEAR_API_KEY`.
 It can also decide the [ready check](#ready-check) and the next action of a pull request, but no command uses this yet.
 A test compares its table of actions with the one in this file. The caller says whether a local review has started.
 

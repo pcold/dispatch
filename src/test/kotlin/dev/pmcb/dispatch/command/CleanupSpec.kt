@@ -44,7 +44,7 @@ private val parked = Parked(HEAD, "size-limit", "", inputs = null)
 private val held = Hold(head = null, isHeld = true)
 private val done = Result(0, emptyList(), "")
 private const val UNREADABLE_SUMMARY = "<!-- claude-review -->\n**Verdict: CLEAN** at `0123456`"
-private const val STILL_COUNT = "ABC-1: reviews on Linear still count without LINEAR_API_KEY"
+private const val NEEDS_KEY = "dispatch: cleanup needs LINEAR_API_KEY in the environment\n"
 private const val KEPT = "ABC-1: kept local branch $BRANCH because it has unpushed commits"
 
 private fun CommandSandbox.cleanup() = dispatch("cleanup", "ABC-1")
@@ -410,50 +410,49 @@ class CleanupSpec : FunSpec({
         }
     }
 
-    test("cleanup without LINEAR_API_KEY is refused if there is no pull request") {
-        commandSandbox {
-            git.prepare()
-            environment -= "LINEAR_API_KEY"
+    listOf(null, "").forEach { key ->
+        listOf(null, "OPEN", "CLOSED", "MERGED").forEach { state ->
+            test("cleanup with the LINEAR_API_KEY '$key' changes nothing, pull request: $state") {
+                commandSandbox {
+                    git.prepare()
+                    sessions.save(record(pid = 41).copy(isDecided = true))
+                    PushGuard(git.runner, home, "ABC-1").install(worktree)
+                    if (state != null) pulls += FakePull(state = state, ownStatus = "FAILURE")
+                    if (state != null) recorded(attempt, parked, localReview(HEAD, 1))
+                    linear.comments += LinearComment("ABC-1", commentOf(listOf(localReview(FIX, 2))), isMine = true)
+                    val before = comments.mapValues { it.value.toList() } to linear.comments.toList()
+                    if (key == null) environment -= "LINEAR_API_KEY" else environment["LINEAR_API_KEY"] = key
 
-            cleanup() shouldBe
-                Result(1, emptyList(), "dispatch: ABC-1: could not clean up: LINEAR_API_KEY is missing\n")
+                    cleanup() shouldBe Result(1, emptyList(), NEEDS_KEY)
 
-            worktree.shouldExist()
-        }
-    }
-
-    listOf(emptyList(), listOf(attempt)).forEach { own ->
-        test("cleanup without LINEAR_API_KEY ends the records on Linear, records on the pull request: ${own.size}") {
-            commandSandbox {
-                linear.issues["ABC-1"] = "started"
-                linear.comments += LinearComment("ABC-1", commentOf(listOf(parked, held)), isMine = true)
-                pulls += FakePull()
-                if (own.isNotEmpty()) recorded(*own.toTypedArray())
-                environment -= "LINEAR_API_KEY"
-
-                repeat(2) { cleanup() shouldBe Result(0, listOf(STILL_COUNT), "") }
-
-                comments.getValue(7).single().lines().filter { "cleaned-up" in it } shouldHaveSize 1
-                environment["LINEAR_API_KEY"] = "lin_secret"
-                status() shouldContain "parked: "
-                status() shouldContain "held: ABC-1 "
+                    worktree.shouldExist()
+                    branches() shouldBe BRANCH
+                    home.resolve("push-guard/ABC-1").shouldExist()
+                    home.resolve("sessions/ABC-1.json").shouldExist()
+                    home.resolve("local-reviews.jsonl").shouldNotExist()
+                    (comments.mapValues { it.value.toList() } to linear.comments.toList()) shouldBe before
+                    statuses.shouldBeEmpty()
+                    log shouldBe ""
+                }
             }
         }
     }
 
-    test("cleanup without LINEAR_API_KEY says that the reviews on Linear still count, and one with it ends them") {
+    test("reviews on Linear stay ended after the merge if the first cleanup had no LINEAR_API_KEY") {
         commandSandbox {
             queue("ABC-1")
             linear.issues["ABC-1"] = "started"
             linear.comments += LinearComment("ABC-1", commentOf(listOf(localReview(HEAD, 2))), isMine = true)
-            pulls += FakePull(state = "MERGED")
+            pulls += FakePull()
             environment -= "LINEAR_API_KEY"
-
-            cleanup() shouldBe Result(0, listOf(STILL_COUNT), "")
-
+            cleanup() shouldBe Result(1, emptyList(), NEEDS_KEY)
             environment["LINEAR_API_KEY"] = "lin_secret"
             statusOf() shouldContain " reviews=1 defects=2 "
+
             cleanup() shouldBe done
+
+            statusOf() shouldContain " reviews=0 defects= "
+            pulls[0] = FakePull(state = "MERGED")
             statusOf() shouldContain " reviews=0 defects= "
         }
     }

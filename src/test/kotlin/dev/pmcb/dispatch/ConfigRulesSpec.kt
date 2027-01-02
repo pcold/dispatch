@@ -419,7 +419,16 @@ class ConfigRulesSpec : FunSpec({
         sandbox {
             config("PULL_LABEL=ready")
 
-            listOf("install", "status", "cleanup", "hold", "release").forEach { load(it) }
+            listOf("install", "status", "hold", "release").forEach { load(it) }
+        }
+    }
+
+    test("cleanup needs LINEAR_API_KEY, also without PULL_LABEL") {
+        refuses("cleanup needs LINEAR_API_KEY in the environment", "PULL_LABEL=", command = "cleanup")
+        sandbox {
+            environment["LINEAR_API_KEY"] = "hidden-value"
+
+            load("cleanup")[Setting.PULL_LABEL] shouldBe null
         }
     }
 

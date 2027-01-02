@@ -29,4 +29,7 @@ internal fun validate(settings: Settings, command: String) {
     if (pulls && settings[Setting.LINEAR_API_KEY] == null) {
         refuse("PULL_LABEL needs LINEAR_API_KEY in the environment")
     }
+    if (command == "cleanup" && settings[Setting.LINEAR_API_KEY] == null) {
+        refuse("cleanup needs LINEAR_API_KEY in the environment")
+    }
 }

@@ -33,19 +33,16 @@ internal class StateStore(
 
     fun reviewsOf(ticket: String, isRecording: Boolean): Answer<ReviewHistory> =
         pullsWithReviewsOf(ticket).flatMap { pulls ->
-            if (isRecording) {
-                recordReviews(ticket, pulls)
-            } else {
-                read(ticket, pulls).flatMap { state ->
-                    reader.newReviews(pulls, state).map { it.fold(state, TicketState::plus) }
-                }
+            if (isRecording) return@flatMap recordReviews(ticket, pulls)
+            read(ticket, pulls).flatMap { state ->
+                reader.newReviews(pulls, state).map { it.fold(state, TicketState::plus) }
             }
         }.map(::ReviewHistory)
 
     fun write(ticket: String, pulls: List<Int>, records: List<StateRecord>): Answer<TicketState> {
         val before = records.takeWhile { it !is ReviewReset && it !is CleanedUp }
         val end = records.getOrNull(before.size) ?: return change(ticket, pulls) { Answer.Known(records) }
-        if (end is ReviewReset && !linear.hasKey) return Answer.Missing("a reset needs LINEAR_API_KEY")
+        if (!linear.hasKey) return Answer.Missing("a reset or a cleanup needs LINEAR_API_KEY")
         return write(ticket, pulls, before)
             .flatMap { endReviews(ticket, end) }
             .flatMap { change(ticket, pulls) { Answer.Known(listOfNotNull(end as? CleanedUp)) } }
@@ -81,9 +78,7 @@ internal class StateStore(
             synchronized(StateStore::class.java) {
                 RandomAccessFile(lock.toFile(), "rw").use { file ->
                     file.channel.lock()
-                    read(ticket, pulls).flatMap { before ->
-                        recordsAfter(before).flatMap { add(ticket, pulls, before, it) }
-                    }
+                    read(ticket, pulls).flatMap { old -> recordsAfter(old).flatMap { add(ticket, pulls, old, it) } }
                 }
             }
         } catch (error: IOException) {

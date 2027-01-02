@@ -26,8 +26,7 @@ internal fun newCiReview(pull: Int, content: PullRequest, state: TicketState): A
         val last = state.lastOfCi(pull)
         when {
             last?.head == summary.head && last.ci?.isOf(summary) == true -> Answer.Known(null)
-            !content.threads.isComplete ->
-                Answer.Missing("GitHub did not list all threads of pull request #$pull")
+            !content.threads.isComplete -> Answer.Missing("GitHub did not list all threads of pull request #$pull")
             else -> Answer.Known(reviewOf(summary, content, last, state, pull))
         }
     }

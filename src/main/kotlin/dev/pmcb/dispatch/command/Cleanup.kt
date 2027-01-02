@@ -39,7 +39,6 @@ private data class LocalReview(
 internal class Cleanup(private val engine: Engine, private val output: PrintStream) {
     private val settings = engine.settings
     private val home = settings[Setting.DISPATCH_HOME]
-    private val isLinearKnown = settings[Setting.LINEAR_API_KEY] != null
 
     fun run(argument: String) {
         val none = "no state for ticket '$argument'"
@@ -52,13 +51,12 @@ internal class Cleanup(private val engine: Engine, private val output: PrintStre
         val pull = observed.pull.orRefuse(failure)
         observed.recorded.orRefuse(failure)
         val pulls = engine.pullsOf(ticket, pull).orRefuse(failure)
-        if (pulls.isEmpty() && !isLinearKnown) refuse("$failure: LINEAR_API_KEY is missing")
         val history = engine.store.reviewsOf(ticket, isRecording = false).orRefuse(failure)
         val withReviews = engine.store.pullsWithReviewsOf(ticket).orRefuse(failure)
         val state = engine.store.read(ticket, (pulls + withReviews).distinct()).orRefuse(failure)
         if (state.damaged.isNotEmpty()) refuse("$failure: damaged record: ${state.damaged.joinToString(" ")}")
         val own = engine.store.read(ticket, pulls).orRefuse(failure)
-        val isRecorded = !isLinearKnown || history.reviews.isNotEmpty() || own.cleanedUp() != own
+        val isRecorded = history.reviews.isNotEmpty() || own.cleanedUp() != own
         if (!checkout.hasWork && session == null && !isRecorded) refuse(none)
 
         removeWorktree(ticket, observed, checkout)
@@ -94,7 +92,6 @@ internal class Cleanup(private val engine: Engine, private val output: PrintStre
         val before = if (file.exists()) file.readText() else ""
         val news = lines - before.lines().toSet()
         val start = if (before.isEmpty() || before.endsWith("\n")) "" else "\n"
-        if (!isLinearKnown) output.println("$ticket: reviews on Linear still count without LINEAR_API_KEY")
         if (news.isNotEmpty()) file.appendText(news.joinToString("", start) { "$it\n" })
     }
 }

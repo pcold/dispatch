@@ -424,6 +424,7 @@ class ConfigSpec : FunSpec({
     listOf("install", "run", "once", "status", "cleanup", "hold", "release").forEach { command ->
         test("$command reads the config that origin has now") {
             sandbox {
+                environment["LINEAR_API_KEY"] = "hidden-value"
                 config("MAX_JOBS=2")
                 load("install")[Setting.MAX_JOBS] shouldBe 2
                 config("MAX_JOBS=3")

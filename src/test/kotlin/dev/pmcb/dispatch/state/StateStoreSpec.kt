@@ -315,12 +315,14 @@ class StateStoreSpec : FunSpec({
         }
     }
 
-    test("a reset without a key is refused, because it cannot reach the reviews on the issue") {
-        StoreTest().run {
-            write(localReview(HEAD, 1))
-            withoutKey.write(TICKET, listOf(7), listOf(ReviewReset(HEAD))).missing() shouldBe
-                "a reset needs LINEAR_API_KEY"
-            onPulls.getValue(7) shouldBe listOf(commentOf(listOf(localReview(HEAD, 1))))
+    listOf(ReviewReset(HEAD), CleanedUp(head = null)).forEach { end ->
+        test("${end::class.simpleName} without a key is refused, because it cannot reach the reviews on the issue") {
+            StoreTest().run {
+                write(localReview(HEAD, 1))
+                withoutKey.write(TICKET, listOf(7), listOf(parked, end)).missing() shouldBe
+                    "a reset or a cleanup needs LINEAR_API_KEY"
+                onPulls.getValue(7) shouldBe listOf(commentOf(listOf(localReview(HEAD, 1))))
+            }
         }
     }
 
