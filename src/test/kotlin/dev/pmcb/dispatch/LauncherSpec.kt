@@ -2,6 +2,7 @@ package dev.pmcb.dispatch
 
 import dev.pmcb.dispatch.process.Command
 import dev.pmcb.dispatch.process.Outcome
+import dev.pmcb.dispatch.process.SystemProcessRunner
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -10,6 +11,7 @@ import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createParentDirectories
 import kotlin.io.path.getPosixFilePermissions
+import kotlin.io.path.isExecutable
 import kotlin.io.path.readText
 import kotlin.io.path.setPosixFilePermissions
 import kotlin.io.path.writeText
@@ -39,6 +41,20 @@ class LauncherSpec : FunSpec({
     test("the program that runs a local review is installed with the launcher") {
         Path.of(launcher).parent.resolveSibling("local-review.mjs").readText() shouldBe
             Path.of("local-review.mjs").readText()
+    }
+
+    test("build-lock.sh of the installation runs a command and stops it when its job has ended") {
+        sandbox {
+            val lock = Path.of(launcher).parent.resolveSibling("build-lock.sh")
+            val path = "PATH" to System.getenv("PATH")
+            val job = Command(listOf("sh", "-c", "echo \$\$"))
+            val ended = SystemProcessRunner(mapOf(path)).run(job).output.trim()
+            val build = Command(listOf("$lock", "sh", "-c", "echo built; exit 3"), mapOf("BUILD_LOCK" to "$root/lock"))
+
+            SystemProcessRunner(mapOf(path)).run(build) shouldBe Outcome(3, "built\n")
+            SystemProcessRunner(mapOf(path, "DISPATCH_JOB_PID" to ended)).run(build).output shouldBe ""
+            Path.of(launcher).parent.resolveSibling("kill-tree.sh").isExecutable() shouldBe true
+        }
     }
 
     test("a git hook of the clone does not get the secrets") {
