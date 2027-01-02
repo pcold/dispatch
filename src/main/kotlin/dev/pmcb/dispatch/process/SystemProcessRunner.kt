@@ -34,7 +34,7 @@ class SystemProcessRunner(environment: Map<String, String>) : ProcessRunner {
         val builder = ProcessBuilder(command.words).directory(command.directory?.toFile())
         builder.redirectInput(input.toFile()).redirectOutput(output.toFile()).redirectError(errors.toFile())
         if (command.inheritsOutput) builder.redirectOutput(Redirect.INHERIT).redirectError(Redirect.INHERIT)
-        builder.environment().apply { clear() }.putAll(inherited + command.environment)
+        builder.environment().apply { clear() }.putAll(inherited - command.removed + command.environment)
         val process =
             try {
                 builder.start()

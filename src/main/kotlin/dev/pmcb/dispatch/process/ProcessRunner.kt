@@ -7,6 +7,10 @@ interface ProcessRunner {
     fun run(command: Command): Outcome
 }
 
+private val billingPrefixes = listOf("ANTHROPIC_", "CLAUDE_CODE_USE_", "CLAUDE_CODE_API_KEY")
+
+internal fun isBillingVariable(name: String): Boolean = billingPrefixes.any { name.startsWith(it) }
+
 data class Command(
     val words: List<String>,
     val environment: Map<String, String> = emptyMap(),
@@ -15,6 +19,7 @@ data class Command(
     val timeout: Duration? = null,
     val streamTo: Path? = null,
     val inheritsOutput: Boolean = false,
+    val removed: Set<String> = emptySet(),
 )
 
 data class Outcome(val exitCode: Int?, val output: String = "", val errors: String = "") {

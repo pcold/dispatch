@@ -6,6 +6,7 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
+import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
 import kotlin.io.path.createParentDirectories
 import kotlin.io.path.getPosixFilePermissions
@@ -33,6 +34,11 @@ class LauncherSpec : FunSpec({
             origin.runner.run(Command(listOf(launcher, "$root/machine.sh", "once"))) shouldBe
                 Outcome(1, errors = "dispatch: not ported yet: once\n")
         }
+    }
+
+    test("the program that runs a local review is installed with the launcher") {
+        Path.of(launcher).parent.resolveSibling("local-review.mjs").readText() shouldBe
+            Path.of("local-review.mjs").readText()
     }
 
     test("a git hook of the clone does not get the secrets") {

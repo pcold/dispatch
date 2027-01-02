@@ -1099,10 +1099,24 @@ Without a pull request it needs `LINEAR_API_KEY`. Before the event leaves, a rec
 
 It can also install the [push guard](#files-in-dispatch_home), with its own hook files, and run as its `pre-push` hook.
 No command uses this yet, and `dispatch.sh` does not accept these hooks. Do not use them for a session yet, because they
-run no [local review](#local-review), do not read the reviews of the CI and do not apply `REVIEW_CAP`. They keep the
-count of the pushes in `pushes` and `refused`, the files of `git-hook.sh`. Unlike that one, this hook refuses a push if
-a variable that it needs is missing, and a `CI_CAP` that is not set has its default. If the session's locale is not
-UTF-8, the project's `pre-push` hook gets `LC_ALL=C.UTF-8`.
+do not read the reviews of the CI and do not apply `REVIEW_CAP`. They keep the count of the pushes in `pushes` and
+`refused`, the files of `git-hook.sh`. Unlike that one, this hook refuses a push if a variable that it needs is missing,
+and a `CI_CAP` that is not set has its default. If the session's locale is not UTF-8, the project's `pre-push` hook gets
+`LC_ALL=C.UTF-8`.
+
+The hook runs the [local review](#local-review) with the `local-review.mjs` of the installation. This differs from
+`git-hook.sh`:
+
+- The start of a review and its result are records on the newest pull request of the ticket, or on the Linear issue if
+  there is none, and not in `state/ABC-12.reviews`. The findings that do not block are only printed. While these records
+  cannot be read or written, each push is refused.
+- If the DEFECTs of a review are together longer than 5,000 characters, the record cuts the long ones but keeps each one.
+  The push that ran the review prints them in full.
+- Without a pull request and `LINEAR_API_KEY`, there is no place for the records. The review then still decides the push,
+  but the hook says that it is not recorded, and another push of the same commit repeats it.
+- Every variable whose name starts with `ANTHROPIC_`, `CLAUDE_CODE_USE_` or `CLAUDE_CODE_API_KEY` is kept out of the
+  review, and not only the six names in `subscription-only.sh`.
+- While reviews keep finding a DEFECT, only `CI_CAP` limits the pushes, and nothing limits the reviews.
 
 Unlike `dispatch.sh`, its Linear client and the webhook ignore proxy variables such as `HTTPS_PROXY`. The Kotlin tests
 check each request to Linear against `tests/linear.graphql`.

@@ -15,6 +15,7 @@ private val json =
 internal data class TicketState(
     val reviews: List<Review> = emptyList(),
     val pastReviews: List<Review> = emptyList(),
+    val reviewStart: ReviewStart? = null,
     val rounds: List<Round> = emptyList(),
     val queuedRound: Round? = null,
     val resumes: Resumes? = null,
@@ -44,7 +45,7 @@ internal data class TicketState(
     operator fun plus(record: StateRecord): TicketState =
         when (record) {
             is Review -> withReview(record)
-            is ReviewReset -> copy(reviews = emptyList(), pastReviews = pastReviews + reviews)
+            is ReviewMark -> withMark(record)
             is Round ->
                 copy(
                     rounds = withoutQueuedRound().rounds.with(record) { it.of to it.number },
@@ -69,6 +70,12 @@ internal data class TicketState(
             damaged = damaged,
             sinceDamage = sinceDamage,
         )
+
+    private fun withMark(mark: ReviewMark): TicketState =
+        when (mark) {
+            is ReviewStart -> copy(reviewStart = mark)
+            is ReviewReset -> copy(reviews = emptyList(), pastReviews = pastReviews + reviews)
+        }
 
     private fun withMark(mark: PullRequestMark): TicketState =
         when (mark) {

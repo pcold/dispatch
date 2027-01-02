@@ -18,6 +18,13 @@ private val token = Regex("(sk-ant-|gh[a-z]_|github_pat_)[A-Za-z0-9_-]+")
 internal fun publicText(text: String, limit: Int): String =
     redacted(text).take(limit).encodeToByteArray().decodeToString()
 
+internal fun publicLines(texts: List<String>): String {
+    val whole = redacted(texts.joinToString("\n"))
+    if (whole.length <= TEXT_LIMIT) return whole
+    val share = TEXT_LIMIT / texts.size - 1
+    return texts.joinToString("\n") { publicText(it, share) }
+}
+
 internal fun redacted(text: String): String = text.replace(token, "[redacted]")
 
 internal object PublicText : KSerializer<String> by String.serializer() {
@@ -51,9 +58,15 @@ internal data class Review(
     val id: Any get() = ci ?: head
 }
 
+internal sealed interface ReviewMark : StateRecord
+
+@Serializable
+@SerialName("review-start")
+internal data class ReviewStart(override val head: String) : ReviewMark
+
 @Serializable
 @SerialName("review-reset")
-internal data class ReviewReset(override val head: String?) : StateRecord
+internal data class ReviewReset(override val head: String?) : ReviewMark
 
 internal enum class RoundKind { FIX, CONFLICT }
 

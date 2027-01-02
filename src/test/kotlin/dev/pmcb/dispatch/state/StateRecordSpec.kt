@@ -38,6 +38,7 @@ internal val everyKind: List<StateRecord> =
         Review(HEAD, CiNumber(7, 2), defects = 3, isRepeated = true, text = "- a.sh:5: \"x\"\n```\n{}\n$RECORD_HEADER"),
         localReview(HEAD, defects = 2)
             .copy(found = listOf(Defect("a.sh:5", CommentAnchor("discussion_r1"), isRepeated = true), Defect(null))),
+        ReviewStart(HEAD),
         ReviewReset(HEAD),
         Round(HEAD, RoundKind.FIX, number = 1, isForCommentsOnly = true),
         Round(HEAD, RoundKind.CONFLICT, number = 2, isForCommentsOnly = false, listOf(CommentAnchor("discussion_r1"))),
@@ -226,6 +227,18 @@ class StateRecordSpec : FunSpec({
         }
         val longest = Parked(HEAD, "\u0000".repeat(20_000), "\u0000".repeat(20_000), inputs)
         (commentOf(listOf(longest)).length < 65_536) shouldBe true
+    }
+
+    test("only texts that do not fit together are cut, each to the same length") {
+        publicLines(emptyList()) shouldBe ""
+        listOf(listOf("a", "b"), listOf("x".repeat(4_000), "y".repeat(999))).forEach {
+            publicLines(it) shouldBe it.joinToString("\n")
+        }
+        publicLines(listOf("x".repeat(4_000), "y".repeat(1_000))) shouldBe "${"x".repeat(2_499)}\n${"y".repeat(1_000)}"
+        publicLines(listOf("sk-ant-${"x".repeat(5_000)}", "y")) shouldBe "[redacted]\ny"
+        val many = publicLines(List(7) { "$it${"\u0000".repeat(5_000)}" })
+        many.lines().map { it.first() }.joinToString("") shouldBe "0123456"
+        publicText(many, limit = 5_000) shouldBe many
     }
 
     test("the newest record of a kind wins") {
