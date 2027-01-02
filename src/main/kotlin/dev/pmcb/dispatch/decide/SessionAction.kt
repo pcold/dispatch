@@ -2,7 +2,11 @@ package dev.pmcb.dispatch.decide
 
 import dev.pmcb.dispatch.observed.SessionRecord
 
-internal sealed interface SessionAction {
+internal sealed interface SessionAction : Action {
+    data object PrepareWorktree : SessionAction
+
+    data object StartSession : SessionAction
+
     data class SaveRecord(val record: SessionRecord) : SessionAction
 
     data class StopProcesses(val roots: List<Long>) : SessionAction

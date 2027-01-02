@@ -1147,6 +1147,21 @@ Without a pull request it needs `LINEAR_API_KEY`. Before the event leaves, a rec
 - While a record of a ticket is damaged, its events are not recorded, sent or withdrawn, because the mark of a sent
   one can be missing.
 
+It can also carry out the decided actions of each ticket in their order, but no command uses this yet. It can save
+records, report on the pull request, move the Linear issue, run `NOTIFY_CMD`, and queue, withdraw and send events. Any
+other action, such as a draft, a round or a park that is not split into its steps, still fails as not supported.
+
+- An action that is done already changes nothing, so a pass can be repeated. An action that fails is logged. It also
+  ends the actions of its ticket until the next pass, but not those of another ticket. Only the withdrawal of a ready
+  event, the draft right before a park, the commit status, the Linear issue and `NOTIFY_CMD` can fail without this end.
+- After the actions of all tickets, the waiting events of each ticket of the pass are sent.
+- While a record is damaged, the failed commit status of a ticket does not end, because the record of its park can be
+  the damaged one.
+- Before `NOTIFY_CMD` runs, a record marks the notification as done, so a repeated pass does not run it again. Unlike in
+  `dispatch.sh`, it does not run while that record cannot be written, for example without a pull request and
+  `LINEAR_API_KEY`. If it could not be started, the mark is taken back. A notification is lost if the engine is killed
+  right after the mark, or if the mark cannot be taken back.
+
 It can also install the [push guard](#files-in-dispatch_home), with its own hook files, and run as its `pre-push` hook.
 No command uses this yet, and `dispatch.sh` does not accept these hooks. Do not use them for a session yet, because they
 do not read the reviews of the CI and do not apply `REVIEW_CAP`. They keep the count of the pushes in `pushes` and
