@@ -17,6 +17,7 @@ import kotlin.time.Instant
 private const val LISTED_FIELDS =
     "number,title,state,headRefName,baseRefName,headRefOid,isDraft,isCrossRepository"
 
+private val fullCommit = Regex("[0-9a-f]{40}")
 private val gitHubJson =
     Json {
         ignoreUnknownKeys = true
@@ -45,6 +46,14 @@ private data class Commented(val comments: List<Written>) {
 
 @Serializable
 private data class Activity(val timestamp: Instant)
+
+@Serializable
+private data class Comparison(
+    @SerialName("merge_base_commit") val mergeBase: Commit,
+) {
+    @Serializable
+    data class Commit(val sha: String)
+}
 
 internal class GitHubReader(private val runner: ProcessRunner, private val settings: Settings) {
     private val answered = mutableMapOf<List<String>, Outcome>()
@@ -83,6 +92,15 @@ internal class GitHubReader(private val runner: ProcessRunner, private val setti
         val path = "repos/${settings[Setting.GH_REPO]}/activity"
         val words = listOf("api", "-X", "GET", path, "-f", "ref=refs/heads/$branch", "-F", "per_page=1")
         return answerOf(words) { gitHubJson.decodeFromString<List<Activity>>(it).firstOrNull()?.timestamp }
+    }
+
+    fun mergeBase(head: String): Answer<String> {
+        val range = "${settings[Setting.BASE_BRANCH]}...$head"
+        val words = listOf("api", "repos/${settings[Setting.GH_REPO]}/compare/$range?per_page=1&page=2")
+        return answerOf(words) { output ->
+            gitHubJson.decodeFromString<Comparison>(output).mergeBase.sha
+                .also { require(fullCommit.matches(it)) { "the merge base is not a full commit" } }
+        }
     }
 
     fun numbersOf(ticket: String): Answer<List<Int>> {

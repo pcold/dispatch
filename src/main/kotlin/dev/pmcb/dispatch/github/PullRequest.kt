@@ -22,8 +22,12 @@ internal const val PULL_REQUEST_QUERY =
           ... on ReadyForReviewEvent { createdAt actor { login __typename } }
           ... on ConvertToDraftEvent { createdAt actor { login __typename } }
         } }
+        labelEvents: timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) { nodes { __typename
+          ... on LabeledEvent { createdAt actor { login __typename } }
+          ... on UnlabeledEvent { createdAt actor { login __typename } }
+        } }
         reviewThreads(first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes {
-          id isResolved path line originalLine
+          id isResolved resolvedBy { login } path line originalLine
           first: comments(first: 1) { nodes { $${COMMENT_FIELDS} } }
           last: comments(last: 20) { nodes { state sentAt: publishedAt $${COMMENT_FIELDS} } }
         } }
@@ -72,6 +76,7 @@ internal data class PullRequest(
     @SerialName("bodyHTML") val descriptionHtml: String,
     val labels: Connection<Label>,
     @SerialName("timelineItems") private val marks: Connection<Mark>,
+    private val labelEvents: Connection<Mark> = Connection(emptyList()),
     @SerialName("reviewThreads") val threads: Connection<ReviewThread>,
     val comments: Connection<Comment>,
     val reviews: Connection<Comment> = Connection(emptyList()),
@@ -84,6 +89,11 @@ internal data class PullRequest(
         get() =
             (comments.nodes + reviews.nodes + threads.nodes.flatMap { it.last.nodes })
                 .filter { it.isByPerson }.maxOfOrNull { it.sentAt ?: it.createdAt }
+    val lastLabelChange: Instant? get() = labelEvents.nodes.lastByPerson
+    val lastPersonReady: Instant? get() = readyMarks.lastByPerson
+    val lastApproval: Instant?
+        get() = reviews.nodes.filter { it.isApprovalByPerson }.maxOfOrNull { it.sentAt ?: it.createdAt }
+    val threadsResolvedByPerson: Int get() = threads.nodes.count { it.isResolvedByPerson }
     val checks: Checks get() = Checks(checked.nodes.lastOrNull()?.commit)
 }
 
@@ -107,6 +117,11 @@ internal data class Mark(
     val isReady: Boolean get() = type == "ReadyForReviewEvent"
 }
 
+private val List<Mark>.lastByPerson: Instant? get() = filter { it.actor?.isPerson == true }.maxOfOrNull { it.at }
+
+@Serializable
+internal data class Resolver(val login: String)
+
 @Serializable
 internal data class ReviewThread(
     val id: String,
@@ -116,7 +131,9 @@ internal data class ReviewThread(
     val originalLine: Int?,
     val first: Connection<Comment>,
     val last: Connection<Comment>,
+    private val resolvedBy: Resolver? = null,
 ) {
+    val isResolvedByPerson: Boolean get() = isResolved && resolvedBy?.login?.endsWith("[bot]") == false
     val place: String get() = listOfNotNull(path, line ?: originalLine).joinToString(":")
     val lastComment: Comment? get() = last.nodes.lastOrNull()
     val isLeftToEngine: Boolean get() = lastComment?.let { it.isByWorker || it.isByReview } == true
@@ -149,10 +166,11 @@ internal data class Comment(
     val isCiSummary: Boolean get() = isByReview && body.startsWith("<!-- claude-review -->")
     val isByWorker: Boolean get() = viewerDidAuthor && body.startsWith(WORKER_MARK)
     val isRecord: Boolean get() = isByWorker && body.startsWith(RECORD_HEADER)
+    private val isByWriter: Boolean
+        get() = author?.isPerson == true && authorAssociation in writers && !isByWorker
     val isByPerson: Boolean
-        get() =
-            author?.isPerson == true && authorAssociation in writers && !isByWorker &&
-                minimizedReason.isNullOrEmpty() && body.isNotBlank() && state !in silentStates
+        get() = isByWriter && minimizedReason.isNullOrEmpty() && body.isNotBlank() && state !in silentStates
+    val isApprovalByPerson: Boolean get() = isByWriter && state == "APPROVED"
 
     fun linksTo(comment: Comment): Boolean =
         Regex("""(?U)${Regex.escape(anchorOf(comment.url).text)}\b""") in body

@@ -12,6 +12,7 @@ import kotlinx.serialization.encoding.Encoder
 import kotlin.time.Instant
 
 private const val TEXT_LIMIT = 5_000
+private val gap = Regex("""[\s\p{Cc}]+""")
 private val token = Regex("(sk-ant-|gh[a-z]_|github_pat_)[A-Za-z0-9_-]+")
 
 internal fun publicText(text: String, limit: Int): String =
@@ -91,13 +92,20 @@ internal data class Parked(
     val rule: String,
     val detail: String,
     val inputs: ParkInputs?,
-) : StateRecord
+    val blocker: String? = null,
+) : StateRecord {
+    val why: String get() = (if (detail.isBlank()) rule else "$rule: $detail").replace(gap, " ").trim()
+}
 
 internal enum class ParkInput { BASE, LABELS, COMMENTS, READY, APPROVAL, THREADS, BLOCKER }
 
 @Serializable
 @SerialName("unparked")
-internal data class Unparked(override val head: String?, val input: ParkInput) : StateRecord
+internal data class Unparked(
+    override val head: String?,
+    val input: ParkInput,
+    val finished: List<String> = emptyList(),
+) : StateRecord
 
 @Serializable
 @SerialName("hold")

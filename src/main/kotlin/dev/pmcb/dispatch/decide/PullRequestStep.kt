@@ -18,6 +18,10 @@ internal sealed interface PullRequestStep {
         override val mustSucceed: Boolean get() = false
     }
 
+    data class OpenDraft(val title: String, val body: String) : PullRequestStep {
+        override val mustSucceed: Boolean get() = false
+    }
+
     data object ResetPushes : PullRequestStep
 
     data class StartRound(val round: Round, val reason: String, val tasks: List<String>) : PullRequestStep

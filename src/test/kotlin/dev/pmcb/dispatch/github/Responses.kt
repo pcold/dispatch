@@ -120,8 +120,10 @@ fun thread(
     line: Int? = 5,
     original: Int? = 4,
     id: String = "T0",
+    resolvedBy: String? = null,
 ): String =
-    """{"id":"$id","isResolved":$resolved,"path":"a.sh","line":$line,"originalLine":$original,""" +
+    """{"id":"$id","resolvedBy":${resolvedBy?.let { """{"login":"$it"}""" }},""" +
+        """"isResolved":$resolved,"path":"a.sh","line":$line,"originalLine":$original,""" +
         """"first":${nodes(*listOfNotNull(first).toTypedArray())},"last":${nodes(*last)}}"""
 
 fun history(vararg pulls: String): String = """{"data":{"search":{"nodes":[${pulls.joinToString(",")}]}}}"""

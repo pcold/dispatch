@@ -14,7 +14,6 @@ import java.io.RandomAccessFile
 import java.nio.file.Path
 
 private const val STATUS_LIMIT = 140
-private val gap = Regex("""[\s\p{Cc}]+""")
 
 internal class StateStore(
     private val reader: GitHubReader,
@@ -79,10 +78,7 @@ internal class StateStore(
 }
 
 internal val Parked.note: String
-    get() {
-        val text = if (detail.isBlank()) rule else "$rule: $detail"
-        return publicText(text.replace(gap, " "), STATUS_LIMIT).trim()
-    }
+    get() = publicText(why, STATUS_LIMIT).trim()
 
 private fun <T> LinearAnswer<T>.toAnswer(): Answer<T> =
     when (this) {
