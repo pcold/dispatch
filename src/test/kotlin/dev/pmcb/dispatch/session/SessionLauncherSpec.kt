@@ -316,6 +316,28 @@ class SessionLauncherSpec : FunSpec({
         }
     }
 
+    test("a launched session can run the self-review that its prompt names from the installation") {
+        launchSandbox {
+            engine = Path.of(checkNotNull(System.getProperty("launcher"))).parent.parent
+            val claude = git.root.resolve("bin/claude").createParentDirectories()
+            claude.writeText("#!/bin/sh\ncat > '${git.root}/prompt'\necho \"$*\"\necho 'SELF_REVIEW: clean'\n")
+            claude.setPosixFilePermissions(PosixFilePermissions.fromString("rwx------"))
+            launch()
+            git.commit("a", "b\n")
+            val script = "\"\$DISPATCH_ENGINE/self-review.sh\""
+            home.resolve("logs/ABC-1-1.prompt.md").readText() shouldContain script
+            val environment =
+                starts.last().environment + ("PATH" to "${claude.parent}:${System.getenv("PATH")}")
+
+            val outcome = system.run(Command(listOf("bash", "-c", script), environment, git.folder))
+
+            outcome shouldBe Outcome(0, "-p --model opus --permission-mode default\nSELF_REVIEW: clean\n")
+            git.root.resolve("prompt").readText() shouldStartWith
+                "Review the whole diff \"git diff origin/main...HEAD\" of this repository"
+            home.resolve("push-guard/ABC-1/self-reviews").readText() shouldContain " clean\n"
+        }
+    }
+
     test("the variables of the job follow each setting") {
         launchSandbox {
             git.set(Setting.BUILD_LOCK, "/tmp/build lock")

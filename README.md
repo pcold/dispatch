@@ -1054,8 +1054,9 @@ differs from `dispatch.sh`:
   whose name starts with `ANTHROPIC_`, `CLAUDE_CODE_USE_` or `CLAUDE_CODE_API_KEY` is kept out of the session.
 - A session also does not start if `GIT_CONFIG_COUNT` or `DISPATCH_GIT_CONFIG_COUNT` is not a number, if its prompt is
   missing while `MODE` is empty, or if its job comes from a newer version of the engine.
-- `build-lock.sh` and `kill-tree.sh` stay bash, because sessions call the first one by its path. The installation has a
-  copy of both, so `"$DISPATCH_ENGINE/build-lock.sh"` works there too.
+- `build-lock.sh` and `self-review.sh` stay bash, because sessions call them by their path. The installation has a copy of
+  both, and of `kill-tree.sh` and `subscription-only.sh`, which they use. So `"$DISPATCH_ENGINE/build-lock.sh"` and
+  `"$DISPATCH_ENGINE/self-review.sh"` work there too.
 
 It can also launch a session as a detached job, but no command uses this yet. It writes the prompt of the attempt,
 installs the push guard, records the session and starts the job wrapper. It resumes the session of the last record if that

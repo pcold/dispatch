@@ -26,7 +26,7 @@ internal const val INIT = """echo "{\"type\":\"system\",\"subtype\":\"init\",\"s
 
 internal class LaunchSandbox(val git: GitSandbox) {
     val home: Path = git.root.resolve("d")
-    val engine: Path = git.root.resolve("engine")
+    var engine: Path = git.root.resolve("engine")
     val linear = FakeLinear().apply { issues["ABC-1"] = "unstarted" }
     var key: Secret? = Secret("lin_secret")
     val log = mutableListOf<String>()
