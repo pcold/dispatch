@@ -28,9 +28,7 @@ diffSize { testGlobs = listOf("**/src/test/**", "tests/**", "gradlew*", "gradle/
 // It would write to the git config that all worktrees of a clone share, and replace the hooks of a dispatcher.
 tasks.installGitHooks { enabled = false }
 
-distributions.main {
-    contents { from("local-review.mjs", "build-lock.sh", "kill-tree.sh", "self-review.sh", "subscription-only.sh") }
-}
+distributions.main { contents { from("local-review.mjs", "build-lock.sh", "kill-tree.sh") } }
 
 tasks.startScripts {
     // The JVM cannot set the umask of dispatch.sh, and reads and prints file names in the encoding of the locale.
