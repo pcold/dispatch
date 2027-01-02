@@ -3,11 +3,14 @@ package dev.pmcb.dispatch.process
 private const val SCANS = 50
 private const val PAUSE_MILLIS = 100L
 
-internal fun endWithDescendants(roots: () -> List<ProcessHandle>) {
+internal fun endWithDescendants(
+    isAlive: (ProcessHandle) -> Boolean = ProcessHandle::isAlive,
+    roots: () -> List<ProcessHandle>,
+): Boolean {
     val tree = mutableSetOf<ProcessHandle>()
-    listOf(ProcessHandle::destroy, ProcessHandle::destroyForcibly).any { end ->
+    return listOf(ProcessHandle::destroy, ProcessHandle::destroyForcibly).any { end ->
         val ended = mutableSetOf<ProcessHandle>()
-        generateSequence { livingOf(tree, roots()) }.take(SCANS).any { living ->
+        generateSequence { treeOf(tree, roots()).filter(isAlive) }.take(SCANS).any { living ->
             living.filter(ended::add).forEach { end(it) }
             if (living.isNotEmpty()) Thread.sleep(PAUSE_MILLIS)
             living.isEmpty()
@@ -15,8 +18,8 @@ internal fun endWithDescendants(roots: () -> List<ProcessHandle>) {
     }
 }
 
-private fun livingOf(tree: MutableSet<ProcessHandle>, roots: List<ProcessHandle>): List<ProcessHandle> {
+private fun treeOf(tree: MutableSet<ProcessHandle>, roots: List<ProcessHandle>): Set<ProcessHandle> {
     tree += roots
     tree += tree.flatMap { it.descendants().toList() }
-    return tree.filter { it.isAlive }
+    return tree
 }

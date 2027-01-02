@@ -9,8 +9,6 @@ import kotlin.time.Duration.Companion.nanoseconds
 
 private const val FIRST_PROCESS = 1L
 private const val START = 19
-private const val STOP_CHECKS = 25
-private const val STOP_PAUSE = 200L
 private val endedStates = setOf("Z", "X")
 
 internal class Processes(private val proc: File = File("/proc")) {
@@ -29,24 +27,8 @@ internal class Processes(private val proc: File = File("/proc")) {
         withWords(session) { words -> words.dropWhile { it != "--session" }.any { "\"$session\"" in it } }.firstOrNull()
 
     fun stop(pids: List<Long>): Boolean {
-        val starts = mutableMapOf<ProcessHandle, String?>()
-
-        fun add(process: ProcessHandle) {
-            starts.getOrPut(process) { startOf(process.pid()) }
-        }
-
-        fun living() = starts.filter { (process, start) -> start != null && startOf(process.pid()) == start }.keys
-
-        fun livingTree(): Set<ProcessHandle> {
-            living().flatMap { it.descendants().toList() }.forEach(::add)
-            return living()
-        }
-
-        pids.mapNotNull { ProcessHandle.of(it).getOrNull() }.forEach(::add)
-        return listOf(ProcessHandle::destroy, ProcessHandle::destroyForcibly).any { signal ->
-            livingTree().forEach { signal(it) }
-            (1..STOP_CHECKS).any { livingTree().isEmpty() || false.also { Thread.sleep(STOP_PAUSE) } }
-        }
+        val roots = pids.mapNotNull { ProcessHandle.of(it).getOrNull() }
+        return endWithDescendants(isAlive = { it.isAlive && startOf(it.pid()) != null }) { roots }
     }
 
     private fun withWords(session: String, matches: (List<String>) -> Boolean): List<Long> =

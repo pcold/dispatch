@@ -195,9 +195,9 @@ class ProcessesSpec : FunSpec({
 
     test("a stop fails if a process is still alive after SIGKILL") {
         RunningJobs(tempdir().toPath()).use { jobs ->
-            val pid = jobs.start("sleep 60; :")
+            val process = ProcessHandle.of(jobs.start("sleep 60; :")).get()
 
-            linux("$pid/stat" to "$pid (sh) D $fields\n").stop(listOf(pid)) shouldBe false
+            endWithDescendants(isAlive = { true }) { listOf(process) } shouldBe false
         }
     }
 
