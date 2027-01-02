@@ -41,6 +41,7 @@ tasks.test {
     inputs.files(tasks.installDist, "tests/run.sh", ".dispatch/config.sh", "example/config.sh", "example/machine.sh")
     inputs.files("README.md", "local-review.mjs", "gradle/diff-algorithm.patch", "gradle.properties")
     inputs.files("tests/linear.graphql", "transitions.txt", "git-hook.sh", "dispatch.sh", "subscription-only.sh")
+    inputs.files(".claude/settings.json")
     systemProperty("launcher", tasks.installDist.get().destinationDir.resolve("bin/dispatch").path)
 }
 

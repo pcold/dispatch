@@ -1057,6 +1057,10 @@ differs from `dispatch.sh`:
 - `build-lock.sh` and `kill-tree.sh` stay bash, because sessions call the first one by its path. The installation has a
   copy of both, so `"$DISPATCH_ENGINE/build-lock.sh"` works there too.
 
+It can also check that `claude` has the skill of [`MODE`](#mode) and install it from the project settings, but no command
+uses this yet. It keeps out every billing variable that the job wrapper keeps out. `dispatch.log` also says if
+`.claude/settings.json` cannot be read, or if a `claude` command was stopped because it took too long.
+
 It can also decide two questions of a session by rule, which `dispatch.sh` parks as `awaiting-human`. No command uses this
 yet. The session reports `DISPATCH_RESULT: parked <code>` and is resumed with the answer. As with the other
 [reasons](#parked-tickets), `stuck <code>` counts the same, and text can follow the code:
