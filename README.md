@@ -1057,6 +1057,22 @@ differs from `dispatch.sh`:
 - `build-lock.sh` and `kill-tree.sh` stay bash, because sessions call the first one by its path. The installation has a
   copy of both, so `"$DISPATCH_ENGINE/build-lock.sh"` works there too.
 
+It can also launch a session as a detached job, but no command uses this yet. It writes the prompt of the attempt,
+installs the push guard, records the session and starts the job wrapper. It resumes the session of the last record if that
+began. A new session moves its issue to In Progress in Linear. This differs from `dispatch.sh`:
+
+- The caller gives the last record of the ticket, and records the attempt on the pull request.
+- Whether the last session began is read from its log and its `.stderr` file at the next launch. Its record says whether
+  it was a resume, so the session also survives attempts that fail before Claude opens it.
+- The record is saved without a process before the start, and with it afterwards. If the start fails, the next pass
+  decides it as a session that has ended.
+- A job also gets `DISPATCH_BRANCH_PREFIX`, which the [local review](#local-review) of a push needs. It does not get
+  `DISPATCH_REVIEWS`, because there is no file of reviews.
+
+It can also check that `claude` has the skill of [`MODE`](#mode) and install it from the project settings, but no command
+uses this yet. It keeps out every billing variable that the job wrapper keeps out. `dispatch.log` also says if
+`.claude/settings.json` cannot be read, or if a `claude` command was stopped because it took too long.
+
 It can also decide two questions of a session by rule, which `dispatch.sh` parks as `awaiting-human`. No command uses this
 yet. The session reports `DISPATCH_RESULT: parked <code>` and is resumed with the answer. As with the other
 [reasons](#parked-tickets), `stuck <code>` counts the same, and text can follow the code:

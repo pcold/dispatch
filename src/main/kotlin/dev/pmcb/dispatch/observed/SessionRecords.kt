@@ -31,6 +31,7 @@ internal data class SessionRecord(
     val timers: StopTimers = StopTimers(),
     val stopReason: String? = null,
     val isDecided: Boolean = false,
+    val isResumed: Boolean = false,
 )
 
 internal data class ObservedSession(val record: SessionRecord, val isRunning: Boolean) {
