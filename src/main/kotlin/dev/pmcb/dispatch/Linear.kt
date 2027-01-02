@@ -155,7 +155,7 @@ internal fun newUuid(): String = "${UUID.randomUUID()}"
 internal fun suffix(reason: String?) = if (reason == null) "" else ": $reason"
 
 @Suppress("CaughtExceptionLogging") // -- text that is not the expected JSON is no answer
-private fun <T> readOrNull(read: () -> T): T? =
+internal fun <T> readOrNull(read: () -> T): T? =
     try {
         read()
     } catch (_: IllegalArgumentException) {
