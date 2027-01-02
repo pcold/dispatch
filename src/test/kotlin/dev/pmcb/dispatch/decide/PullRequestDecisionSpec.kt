@@ -43,11 +43,7 @@ private const val CAP = "of CI_CAP=2"
 private const val NO_PROGRESS = "the DEFECT count did not drop, from 1 to 1"
 private const val COMMENTS = "unanswered comments of a person: pull request"
 private val green = "commits" to checks(checkRun("SUCCESS"))
-private val open = "isDraft" to "false"
-private val conflict = "mergeable" to json("CONFLICTING")
 private val defect = "reviewThreads" to nodes(defectThread)
-private val blocked = "comments" to nodes(blockVerdict)
-private val commented = "comments" to nodes(comment("Rename it."))
 private val noProgress = arrayOf<StateRecord>(localReview(FIX, defects = 1), localReview(HEAD, defects = 1))
 private val asked = Attempt(HEAD, 1, isAskedForEdgeCases = true)
 private val gate = Setting.FINDINGS_GATE to "/gate"

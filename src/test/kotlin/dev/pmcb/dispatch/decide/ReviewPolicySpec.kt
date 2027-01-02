@@ -44,8 +44,6 @@ private fun local(name: Char, defects: Int) = localReview(head(name), defects)
 private fun ci(number: Int, name: Char, defects: Int, pullRequest: Int = 7) =
     ciReview(pullRequest, number, head(name), defects)
 
-private fun stateOf(vararg records: StateRecord) = records.fold(TicketState(), TicketState::plus)
-
 private fun decide(vararg records: StateRecord, pull: ObservedPullRequest? = null, cap: Long = CAP) =
     decideReviews(stateOf(*records), pull, cap)
 

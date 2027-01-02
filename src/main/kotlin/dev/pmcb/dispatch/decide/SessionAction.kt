@@ -7,11 +7,11 @@ internal sealed interface SessionAction {
 
     data class StopProcesses(val roots: List<Long>) : SessionAction
 
-    data class MakeDraft(val reason: String) : SessionAction
+    data class MakeDraft(val reason: String) : SessionAction, PullRequestStep
 
-    data class MarkDone(val pullRequest: Int, val head: String) : SessionAction
+    data class MarkDone(val pullRequest: Int, val head: String) : SessionAction, PullRequestStep
 
-    data class Park(val rule: String, val detail: String = "") : SessionAction
+    data class Park(val rule: String, val detail: String = "") : SessionAction, PullRequestStep
 
     data class MarkStuck(val reason: String) : SessionAction
 
