@@ -954,8 +954,9 @@ tickets of a running `dispatch.sh`, because they do not see its sessions and sta
 - `status` lists the tickets of `queue.txt`, the session records, the worktrees and the open pull requests of the engine.
   A hold on Linear does not show for any other ticket, and no hold or park on Linear shows without `LINEAR_API_KEY`. A
   ticket is `unknown`, with the reason, while a part that decides its status cannot be read or has a damaged record.
-  `status` does not wait for a tick. It does not show yet which ticket blocks a queued one, which tickets are queued by
-  their files only, or that a ticket is `done`.
+  `status` does not wait for a tick. It does not show yet which ticket blocks a queued one, or which tickets are queued
+  by their files only. It shows `done`, `in_review` and `ready_to_merge` from the records, but no command writes those
+  yet.
 - Its first lines are `tick: registered` or `tick: not registered`, and `last tick:` with a time in UTC or `never`. It
   looks for a schedule of `launchd` or `systemd` with the name of this machine file, and does not see one in a crontab.
 - `hold` and `release` are recorded on the newest pull request of the ticket, or on the Linear issue if there is none.
@@ -968,12 +969,12 @@ tickets of a running `dispatch.sh`, because they do not see its sessions and sta
   `findings` is the text of the findings, and `time`, `verdict` and `model` are missing if the record does not have them.
   Without `LINEAR_API_KEY`, the records on the Linear issue end too, but their reviews stay only there.
 
-It can keep the reviews, rounds, resumes, attempts, parks, holds, ready marks and sent events of a ticket on its pull
-request instead of in state files. Its account posts comments that start with "🤖 dispatch: Record of the engine" and
-have one JSON record per line. The newest record of a thing wins. A ticket without a pull request has them on its Linear
-issue, if `LINEAR_API_KEY` can create comments. A comment with a record that cannot be read is damaged until someone
-repairs or deletes it. The commit status `dispatch/state` shows why a ticket is parked. A lock file in `DISPATCH_HOME`
-makes the processes of one machine write in turn, so all of them must use the same one.
+It can keep the reviews, rounds, resumes, attempts, parks, holds, reported heads, ready marks and sent events of a
+ticket on its pull request instead of in state files. Its account posts comments that start with "🤖 dispatch: Record of
+the engine" and have one JSON record per line. The newest record of a thing wins. A ticket without a pull request has
+them on its Linear issue, if `LINEAR_API_KEY` can create comments. A comment with a record that cannot be read is
+damaged until someone repairs or deletes it. The commit status `dispatch/state` shows why a ticket is parked. A lock
+file in `DISPATCH_HOME` makes the processes of one machine write in turn, so all of them must use the same one.
 
 It can also read, create, update and remove the worktrees of tickets, but no command creates one yet. This needs `git`
 2.38 or later. It keeps no record of a worktree. A worktree of the repository in the folder of the ticket belongs to the
@@ -999,6 +1000,13 @@ the count did not drop. And a damaged record of any kind parks the ticket, becau
 review. The caller says when a new comment or another input starts the count again.
 It can also decide the [ready check](#ready-check) and the next action of a pull request, but no command uses this yet.
 A test compares its table of actions with the one in this file. The caller says whether a local review has started.
+For each action it gives the steps in their order: the records to save, the draft or ready mark, the event, and the round
+or the park. A step that fails ends them, and the next pass decides again. Only the withdrawal of an outdated ready event
+can fail without this. The time of the last push to the branch is asked for only if a person marked the pull request
+ready and the action makes it a draft. If that time is unknown, no round starts and no ticket is parked until the next
+pass. The record of its own ready mark names the pull request and the time of the ready mark before it. A session that
+reports ready while the verdict at the head is BLOCK, or while a comment of a person has no answer, gets its round or
+parks in the same way.
 
 It can also decide two questions of a session by rule, which `dispatch.sh` parks as `awaiting-human`. No command uses this
 yet. The session reports `DISPATCH_RESULT: parked <code>` and is resumed with the answer. As with the other

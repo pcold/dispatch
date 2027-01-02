@@ -46,7 +46,8 @@ internal val everyKind: List<StateRecord> =
         Parked(HEAD, "awaiting-human", "Which key, \u0000 <!-- 🤖 --> or @b?", inputs),
         Parked(head = null, rule = "review-cap", detail = "", inputs = null),
         Hold(head = null, isHeld = true),
-        ReadyMark(HEAD, noon, isByPerson = true),
+        ReadyMark(HEAD, 7, previous = noon),
+        Reported(HEAD, 7, ReportStage.IN_REVIEW),
         SentEvent(HEAD, "ABC-1-ready-$HEAD", isSent = true),
         SentEvent(head = null, "ABC-1-stuck-9", isSent = false, waiting, retryAt = 1_767_323_045),
     ) + ParkInput.entries.map { Unparked(HEAD, it) }
@@ -60,6 +61,8 @@ private fun read(vararg bodies: String) = bodies.fold(TicketState()) { state, bo
 private const val HELD = """{"kind":"hold","head":null,"isHeld":true}"""
 private const val RELEASED = """{"kind":"hold","head":null,"isHeld":false}"""
 
+private fun kindsOf(type: Class<*>): List<Class<*>> = type.permittedSubclasses?.flatMap(::kindsOf) ?: listOf(type)
+
 class StateRecordSpec : FunSpec({
     test("a review that was written without a time, a verdict and a model is read") {
         recordOf("""{"kind":"review","head":"$HEAD","ci":null,"defects":2,"isRepeated":false,"text":""}""") shouldBe
@@ -67,7 +70,7 @@ class StateRecordSpec : FunSpec({
     }
 
     test("every kind of record is the same after it is written and read") {
-        everyKind.map { it.javaClass }.toSet() shouldBe StateRecord::class.java.permittedSubclasses.toSet()
+        everyKind.map { it.javaClass }.toSet() shouldBe kindsOf(StateRecord::class.java).toSet()
         everyKind.forEach { record ->
             withClue(record) {
                 recordOf(record.toLine()) shouldBe record
