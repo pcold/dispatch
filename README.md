@@ -954,8 +954,9 @@ tickets of a running `dispatch.sh`, because they do not see its sessions and sta
 - `status` lists the tickets of `queue.txt`, the session records, the worktrees and the open pull requests of the engine.
   A hold on Linear does not show for any other ticket, and no hold or park on Linear shows without `LINEAR_API_KEY`. A
   ticket is `unknown`, with the reason, while a part that decides its status cannot be read or has a damaged record.
-  `status` does not wait for a tick. It does not show yet which ticket blocks a queued one, which tickets are queued by
-  their files only, or that a ticket is `done`.
+  `status` does not wait for a tick. It does not show yet which ticket blocks a queued one, or which tickets are queued
+  by their files only. It shows `done`, `in_review` and `ready_to_merge` from the records, but no command writes those
+  yet.
 - Its first lines are `tick: registered` or `tick: not registered`, and `last tick:` with a time in UTC or `never`. It
   looks for a schedule of `launchd` or `systemd` with the name of this machine file, and does not see one in a crontab.
 - `hold` and `release` are recorded on the newest pull request of the ticket, or on the Linear issue if there is none.
