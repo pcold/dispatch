@@ -3,7 +3,8 @@ package dev.pmcb.dispatch.github
 private const val PULL_REQUEST = "pull request"
 internal const val DEFECT = "DEFECT"
 internal const val NIT = "NIT"
-internal val findingFormat = Regex("""(?d)^(?:`(.+?:[0-9]+)` )?\*\*(.+?)\*\* (?:\[([a-z]+)] )?""")
+private const val CATEGORY_GROUP = 3
+internal val findingFormat = Regex("""(?d)^(?:`(.+?:[0-9]+)` )?\*\*(.+?)\*\* (?:\[([^]\n]*)](?=\s|$))?""")
 private val verdictFormat = Regex("""\*\*Verdict: ([A-Z ]+)\*\* at `([0-9a-f]{7,40})`""")
 private val countFormat = Regex("""- (.+): \s*0*[1-9][0-9]*\s*""")
 internal val historyFormat = Regex("^<!-- claude-review-history: ([0-9]+) ")
@@ -14,7 +15,7 @@ private val lineBreak = Regex("\r?\n")
 
 internal data class Finding(
     val severity: String,
-    val category: String,
+    val category: CategoryTag?,
     val place: String,
     val url: String,
     val blocks: Boolean,
@@ -84,11 +85,12 @@ internal class Findings(pull: PullRequest, private val labels: List<String>, pri
             (defersNits && severity == NIT && deferral in answer)
 }
 
-internal data class FindingTag(val place: String, val severity: String, val category: String)
+internal data class FindingTag(val place: String, val severity: String, val category: CategoryTag?)
 
 internal fun Comment.findingTag(labels: List<String>): FindingTag? {
     val match = findingFormat.find(body)?.takeIf { isByReview } ?: return null
-    val (place, severity, category) = match.destructured
+    val (place, severity) = match.destructured
+    val category = match.groups[CATEGORY_GROUP]?.let { Category.parse(it.value) }
     return FindingTag(place, severity, category).takeIf { severity in labels || severity == NIT }
 }
 

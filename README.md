@@ -1099,6 +1099,11 @@ completion count. A failed request is tried again the next time, not after an ho
 the archive or the trash, its ticket stays queued and the engine writes a missing or empty ticket file again, also if the
 category does not recur any more.
 
+It knows each category that the shared review gives a `DEFECT` or a `NIT`, also one with a hyphen such as `logic-error`,
+which `dispatch.sh` ignores. Any other tag after the severity of a finding, or in the marker line of a rule issue, counts
+for no rule. Each time, `dispatch.log` then has the tag, and the number of its findings with a link to the latest one, or
+the rule issue.
+
 The engine finds the issues of a category by a line of their description that has only the marker in backticks, such as
 `` `dispatch-rule:<owner>/<repo>:naming` ``. Do not change that line, unless `GH_REPO` changes. Then put the new value
 into the line of every rule issue, also of the canceled and completed ones. The rule issues that `dispatch.sh` filed
@@ -1165,6 +1170,11 @@ check each request to Linear against `tests/linear.graphql`.
 `./gradlew installDist` writes `build/install/dispatch/bin/dispatch`, which runs Java in a UTF-8 locale.
 `./gradlew check` runs the tests, lint and the checks below. It needs `origin/main`, JDK 25, and JDK 21 for
 [its plugins](https://github.com/pcold/gradle-conventions).
+
+The categories of findings are in `Category.kt`. `check` fails if they differ from the lists in
+[review-categories.ts](src/test/resources/dev/pmcb/dispatch/github/review-categories.ts), a copy of those in
+`pcold/actions`. If a list changes there, update both files. `check` does not read `pcold/actions` itself, so until then
+only the log shows a new category.
 
 [tests/kotlin-test-map.tsv](tests/kotlin-test-map.tsv) has a line for each ported bash test: its name, a tab, and the
 Kotlin tests that replace it, as `<spec class>#<test name>` with commas between them. `check` fails if one of these did

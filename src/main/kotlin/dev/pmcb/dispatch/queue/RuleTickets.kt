@@ -7,9 +7,13 @@ import dev.pmcb.dispatch.State
 import dev.pmcb.dispatch.StateType
 import dev.pmcb.dispatch.controlCharacter
 import dev.pmcb.dispatch.github.Answer
+import dev.pmcb.dispatch.github.Category
+import dev.pmcb.dispatch.github.CategoryTag
 import dev.pmcb.dispatch.github.GitHubReader
 import dev.pmcb.dispatch.github.NIT
+import dev.pmcb.dispatch.github.NitCategory
 import dev.pmcb.dispatch.github.PastFinding
+import dev.pmcb.dispatch.github.UnknownCategory
 import dev.pmcb.dispatch.observed.isTicket
 import dev.pmcb.dispatch.orElse
 import dev.pmcb.dispatch.replaceText
@@ -31,7 +35,7 @@ private const val CREATE =
         "issue { $ISSUE_FIELDS } } }"
 private const val LINKED_FINDINGS = 20
 private const val UUID_VERSION_INDEX = 14
-private val className = Regex("(?!other$)[a-z]+")
+private val ruleCategories = (Category.entries - NitCategory.OTHER).sortedBy { it.tag }
 
 internal class RuleTickets(
     private val linear: Linear,
@@ -49,15 +53,13 @@ internal class RuleTickets(
         val (teams, issues) = answer.orElse { return logNotAsked(it) }
         val teamId = teams.nodes.firstOrNull()?.id ?: return logNotAsked("it has no team $team")
         if (issues.pageInfo.hasNextPage) return logNotAsked("more issues than the engine reads")
-        val filed = issues.nodes.flatMap { issue -> issue.categories(marker).map { it to issue } }
-        val known = filed.groupBy({ it.first }, { it.second })
-        val recurring = pastFindings().groupBy { it.category }.filterKeys(className::matches).filterValues(::recurs)
-        return (known.keys + recurring.keys).sorted().flatMap { category ->
-            val earlier = known[category].orEmpty()
+        val history = pastFindings()
+        logUnknown(history, issues.nodes)
+        return ruleCategories.flatMap { category ->
+            val earlier = issues.nodes.filter { category in it.categories(marker) }
+            val found = history.filter { it.category == category }
             val waiting =
-                earlier.filter { it.isWaiting }.ifEmpty {
-                    listOfNotNull(recurring[category]?.let { create(category, it, earlier, teamId) })
-                }
+                earlier.filter { it.isWaiting }.ifEmpty { listOfNotNull(create(category, found, earlier, teamId)) }
             waiting.filter { isTicket(it.identifier, team) && hasFile(it, category) }.map { it.identifier }
         }.distinct()
     }
@@ -71,6 +73,19 @@ internal class RuleTickets(
             }
         }
 
+    private fun logUnknown(history: List<PastFinding>, issues: List<RuleIssue>) {
+        history.groupBy { it.category }.forEach { (category, found) ->
+            if (category !is UnknownCategory) return@forEach
+            val count = "findings that count for no rule: ${found.size}, the latest: ${found.last().url}"
+            logLine("rules: cannot parse the category \"${category.tag}\", $count")
+        }
+        issues.forEach { issue ->
+            issue.categories(marker).filterIsInstance<UnknownCategory>().forEach {
+                logLine("rules: cannot parse the category \"${it.tag}\" in the marker line of ${issue.identifier}")
+            }
+        }
+    }
+
     private fun recurs(findings: List<PastFinding>): Boolean {
         val (nits, others) = findings.partition { it.severity == NIT }
         return recurs(nits, settings[Setting.RULE_AFTER_NITS]) || recurs(others, settings[Setting.RULE_AFTER_DEFECTS])
@@ -79,30 +94,35 @@ internal class RuleTickets(
     private fun recurs(findings: List<PastFinding>, limit: Long): Boolean =
         limit > 0 && findings.distinctBy { it.pull }.size >= limit
 
-    private fun create(category: String, found: List<PastFinding>, known: List<RuleIssue>, teamId: String): RuleIssue? {
+    private fun create(
+        category: Category,
+        found: List<PastFinding>,
+        known: List<RuleIssue>,
+        teamId: String,
+    ): RuleIssue? {
         if (known.any { it.state.stateType != StateType.COMPLETED }) return null
         val start = known.maxOfOrNull { it.completedAt ?: Instant.DISTANT_FUTURE } ?: Instant.DISTANT_PAST
         val findings = found.filter { it.createdAt > start }
         if (!recurs(findings)) return null
         val input =
             mapOf(
-                "id" to sameIdInVersion4Form("$marker$category $start"),
+                "id" to sameIdInVersion4Form("$marker${category.tag} $start"),
                 "team" to teamId,
-                "title" to "Make the build fail on recurring review findings: $category",
+                "title" to "Make the build fail on recurring review findings: ${category.tag}",
                 "description" to descriptionOf(category, findings),
             )
         val answer = linear.ask(serializer<CreateData>(), CREATE, input)
         return answer.orElse { return logNotFiled(category, it) }.issueCreate.issue
     }
 
-    private fun descriptionOf(category: String, findings: List<PastFinding>): String {
+    private fun descriptionOf(category: Category, findings: List<PastFinding>): String {
         val pulls = "https://github.com/${settings[Setting.GH_REPO]}/pull"
         val links =
             findings.takeLast(LINKED_FINDINGS).joinToString("\n") {
                 "- ${it.severity} in [PR #${it.pull}]($pulls/${it.pull}): ${it.url}"
             }
         return """
-            |The AI review keeps finding problems of the category "$category" in different pull requests. Add a lint,
+            |The AI review keeps finding problems of the category "${category.tag}" in different pull requests. Add a lint,
             |formatter, test or harness rule that makes the build fail on this class of problem, so that it cannot come back.
             |
             |The latest findings:
@@ -111,17 +131,17 @@ internal class RuleTickets(
             |
             |The engine finds this ticket by the next line, so do not change it.
             |
-            |`$marker$category`
+            |`$marker${category.tag}`
             """.trimMargin()
     }
 
     @Suppress("CaughtExceptionLogging") // -- this logs it in dispatch.log
-    private fun hasFile(issue: RuleIssue, category: String): Boolean {
+    private fun hasFile(issue: RuleIssue, category: Category): Boolean {
         val file = tickets.resolve("${issue.identifier}.md")
         if (file.toFile().hasText) return true
         return try {
             file.replaceText("${issue.title.replace(controlCharacter, " ")}\n\n${issue.description.orEmpty()}\n")
-            logLine("${issue.identifier}: queued, because its rule issue for the category $category waits")
+            logLine("${issue.identifier}: queued, because its rule issue for the category ${category.tag} waits")
             true
         } catch (failed: IOException) {
             logLine("rules: could not write the file of ${issue.identifier}: $failed")
@@ -134,8 +154,8 @@ internal class RuleTickets(
         return emptyList()
     }
 
-    private fun logNotFiled(category: String, reason: String?): RuleIssue? {
-        logLine("rules: could not file a ticket for the category $category${suffix(reason)}")
+    private fun logNotFiled(category: Category, reason: String?): RuleIssue? {
+        logLine("rules: could not file a ticket for the category ${category.tag}${suffix(reason)}")
         return null
     }
 
@@ -174,11 +194,10 @@ private data class RuleIssue(
 ) {
     val isWaiting: Boolean get() = archivedAt == null && state.stateType.isBeforeStart
 
-    fun categories(marker: String): Set<String> {
+    fun categories(marker: String): Set<CategoryTag> {
         val lines = description.orEmpty().lines().map { it.trimEnd() }
         return lines.filter { it.startsWith("`$marker") && it.endsWith("`") }
-            .map { it.removeSurrounding("`").removePrefix(marker) }
-            .filter(className::matches)
+            .map { Category.parse(it.removeSurrounding("`").removePrefix(marker)) }
             .toSet()
     }
 }

@@ -52,7 +52,7 @@ class PullRequestSpec : FunSpec({
         )
         val gate = Findings(pull, listOf("DEFECT"), defersNits = false)
         gate.all.shouldContainExactly(
-            Finding("NIT", "docs", "README.md:12", RECORDED_FINDING, blocks = false, isAddressed = true),
+            Finding("NIT", NitCategory.DOCS, "README.md:12", RECORDED_FINDING, blocks = false, isAddressed = true),
         )
         gate.reviews shouldBe 2
         gate.unanswered.shouldBeEmpty()

@@ -16,7 +16,7 @@ internal const val REVIEW_HISTORY_QUERY =
 internal data class PastFinding(
     val pull: Int,
     val severity: String,
-    val category: String,
+    val category: CategoryTag?,
     val url: String,
     val createdAt: Instant,
 )

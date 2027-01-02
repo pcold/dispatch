@@ -42,8 +42,8 @@ class FindingsSpec : FunSpec({
     test("a finding is read from a thread and from a comment") {
         val gate = gate(threads(thread(review("**DEFECT** [naming] No."))), comments(outside()), labels = defaultLabels)
         gate.all.shouldContainExactly(
-            Finding("DEFECT", "naming", "a.sh:5", link("discussion_r1"), blocks = true, isAddressed = false),
-            Finding("NIT", "docs", "b c.sh:9", link("issuecomment-12"), blocks = false, isAddressed = false),
+            Finding("DEFECT", NitCategory.NAMING, "a.sh:5", link("discussion_r1"), blocks = true, isAddressed = false),
+            Finding("NIT", NitCategory.DOCS, "b c.sh:9", link("issuecomment-12"), blocks = false, isAddressed = false),
         )
     }
 
@@ -72,7 +72,7 @@ class FindingsSpec : FunSpec({
     }
 
     test("an unusual category or a line break in the text does not hide a finding") {
-        gate(comments(review("**DEFECT** [Docs] No."))).all.single().category shouldBe ""
+        gate(comments(review("**DEFECT** [Docs] No."))).all.single().category shouldBe UnknownCategory("Docs")
         gate(comments(review("**DEFECT** No.\r\n**NIT** No."))).open().shouldContainExactly("DEFECT at pull request")
         gate(comments(review("`a\rb.sh:1` **DEFECT** No."))).open().shouldContainExactly("DEFECT at a\rb.sh:1")
     }
