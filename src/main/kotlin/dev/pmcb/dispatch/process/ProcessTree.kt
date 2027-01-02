@@ -20,6 +20,6 @@ internal fun endWithDescendants(
 
 private fun treeOf(tree: MutableSet<ProcessHandle>, roots: List<ProcessHandle>): Set<ProcessHandle> {
     tree += roots
-    tree += tree.flatMap { it.descendants().toList() }
+    tree += tree.filter { it.isAlive }.flatMap { it.descendants().toList() }
     return tree
 }

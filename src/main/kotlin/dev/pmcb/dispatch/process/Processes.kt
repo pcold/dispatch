@@ -28,7 +28,14 @@ internal class Processes(private val proc: File = File("/proc")) {
 
     fun stop(pids: List<Long>): Boolean {
         val roots = pids.mapNotNull { ProcessHandle.of(it).getOrNull() }
-        return endWithDescendants(isAlive = { it.isAlive && startOf(it.pid()) != null }) { roots }
+        val zombies = mutableSetOf<ProcessHandle>()
+        return endWithDescendants(isAlive = { it.isAlive && (!isZombie(it) || zombies.add(it)) }) { roots }
+    }
+
+    private fun isZombie(process: ProcessHandle): Boolean {
+        if (bootFile.exists()) return startOf(process.pid()) == null
+        val info = process.info()
+        return info.command().isEmpty && info.user() == ProcessHandle.current().info().user()
     }
 
     private fun withWords(session: String, matches: (List<String>) -> Boolean): List<Long> =

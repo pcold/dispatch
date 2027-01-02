@@ -202,13 +202,15 @@ class ProcessesSpec : FunSpec({
     }
 
     test("no process, one that is gone and a zombie need no stop") {
-        RunningJobs(tempdir().toPath()).use { jobs ->
-            val pid = jobs.start("sleep 60; :")
+        val folder = tempdir().toPath()
+        RunningJobs(folder).use { jobs ->
+            val parent = jobs.start("sleep 0.5 & echo \$! > '$folder/zombie'; exec sleep 60")
+            val zombie = jobs.startedIn("zombie")
 
             Processes().stop(emptyList()) shouldBe true
             Processes().stop(listOf(Long.MAX_VALUE)) shouldBe true
-            linux("$pid/stat" to "$pid (sh) Z $fields\n").stop(listOf(pid)) shouldBe true
-            isAlive(pid) shouldBe true
+            Processes().stop(listOf(zombie)) shouldBe true
+            listOf(zombie, parent).map { ProcessHandle.of(it).isPresent } shouldBe listOf(true, true)
         }
     }
 
