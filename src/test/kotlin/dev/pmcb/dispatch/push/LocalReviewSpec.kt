@@ -126,6 +126,7 @@ class LocalReviewSpec : FunSpec({
         listOf("dispatch", "team/work").forEach { prefix ->
             withClue(prefix) {
                 pushSandbox {
+                    environment["DISPATCH_BRANCH_PREFIX"] = prefix
                     val head = reviewWith()
                     pulls += OpenedPull(branch = "$prefix/abc-1-fix-the-thing", state = "CLOSED")
                     val before = pushRefs(line(head, "refs/heads/$prefix/abc-1-fix-the-thing"))
@@ -137,6 +138,49 @@ class LocalReviewSpec : FunSpec({
                     reviewed.shouldContainExactly(head)
                 }
             }
+        }
+    }
+
+    test("a push to a branch with another name uses the records of the ticket") {
+        listOf("wip", "wip/abc-1-x", "team/abc-1-x/abc-1-y").forEach { branch ->
+            withClue(branch) {
+                pushSandbox {
+                    environment["DISPATCH_BRANCH_PREFIX"] = "team"
+                    val head = reviewWith()
+                    pulls += OpenedPull(branch = "team/abc-1-x")
+                    record(withDefect(head))
+                    pushRefs(line(head, "refs/heads/$branch")) shouldBe
+                        Run(1, reviewed(head, "1 DEFECT") + "- a.sh:5: DEFECT text\n" + FIX_IT.replace(BRANCH, branch))
+                    var earlier = ""
+                    review = { command ->
+                        earlier = Path.of(command.words.last()).readText()
+                        Outcome(0, result())
+                    }
+                    val next = commit("next")
+                    pushRefs(line(next, "refs/heads/$branch")).exitCode shouldBe 0
+                    earlier shouldBe "- a.sh:5: DEFECT text\n"
+                    recorded().reviews.map { it.head }.shouldContainExactly(head, next)
+                }
+            }
+        }
+    }
+
+    test("no DEFECT of a long result is lost") {
+        pushSandbox {
+            val head = reviewWith()
+            pulls += OpenedPull()
+            val findings = List(3) { """{"severity":"DEFECT","path":"$it.sh","body":"${"x".repeat(5_000)}"}""" }
+            review = { Outcome(0, result(*findings.toTypedArray(), verdict = "BLOCK", defects = 3)) }
+            val kept = List(3) { "- $it.sh: ${"x".repeat(1_657)}\n" }.joinToString("")
+            push(head).errors shouldContain "- DEFECT at 2.sh: ${"x".repeat(5_000)}\n"
+            push(head) shouldBe Run(1, reviewed(head, "3 DEFECT") + kept + FIX_IT)
+            var earlier = ""
+            review = { command ->
+                earlier = Path.of(command.words.last()).readText()
+                Outcome(0, result())
+            }
+            push(commit("next")).exitCode shouldBe 0
+            earlier shouldBe kept
         }
     }
 
@@ -371,6 +415,7 @@ class LocalReviewSpec : FunSpec({
     test("a wrong or missing setting of the local review refuses the push") {
         listOf(
             "DISPATCH_LOCAL_REVIEW" to "/review.yml", "DISPATCH_GH_REPO" to "", "DISPATCH_GH_REPO" to null,
+            "DISPATCH_BRANCH_PREFIX" to "", "DISPATCH_BRANCH_PREFIX" to null,
             "DISPATCH_ENGINE" to "", "DISPATCH_ENGINE" to null,
         ).forEach { (name, value) ->
             withClue("$name=$value") {

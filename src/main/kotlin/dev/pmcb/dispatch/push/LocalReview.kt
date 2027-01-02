@@ -10,6 +10,7 @@ import dev.pmcb.dispatch.state.Defect
 import dev.pmcb.dispatch.state.Review
 import dev.pmcb.dispatch.state.ReviewStart
 import dev.pmcb.dispatch.state.TicketState
+import dev.pmcb.dispatch.state.publicLines
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.PrintStream
@@ -100,7 +101,7 @@ internal class LocalReview(
                 ci = null,
                 defects = result.defects,
                 isRepeated = found.any { it.isRepeated },
-                text = defects.joinToString("\n") { "- ${it.place}: ${it.body}" },
+                text = publicLines(defects.map { "- ${it.place}: ${it.body}" }),
                 found = found,
                 at = Clock.System.now(),
                 verdict = result.verdict,

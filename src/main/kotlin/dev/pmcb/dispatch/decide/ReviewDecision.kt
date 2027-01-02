@@ -11,6 +11,7 @@ import dev.pmcb.dispatch.state.Review
 import dev.pmcb.dispatch.state.ReviewReset
 import dev.pmcb.dispatch.state.StateRecord
 import dev.pmcb.dispatch.state.TicketState
+import dev.pmcb.dispatch.state.publicLines
 
 internal val controlCharacter = Regex("\\p{Cntrl}")
 
@@ -55,7 +56,7 @@ private fun ciReview(pull: ObservedPullRequest, state: TicketState): Review? {
         CiNumber(pull.number, summary.number),
         summary.defects,
         isRepeated = summary.defects > 0 && last in state.reviews && isBack,
-        text = new.joinToString("\n") { "- ${listOfNotNull(it.place, it.body).joinToString(": ")}" },
+        text = publicLines(new.map { "- ${listOfNotNull(it.place, it.body).joinToString(": ")}" }),
         found = new.map { Defect(it.place, it.anchor) },
     )
 }

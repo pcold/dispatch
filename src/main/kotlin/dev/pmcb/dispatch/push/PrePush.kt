@@ -12,7 +12,6 @@ import java.io.IOException
 import java.io.PrintStream
 import java.nio.file.Path
 import kotlin.io.path.isExecutable
-import kotlin.io.path.name
 
 private const val BRANCHES = "refs/heads/"
 private const val REF_FIELDS = 4
@@ -69,7 +68,7 @@ internal class PrePush(
                     Setting.LOCAL_REVIEW to valueOf("DISPATCH_LOCAL_REVIEW"),
                     Setting.GH_REPO to valueOf("DISPATCH_GH_REPO"),
                     Setting.BASE_BRANCH to baseBranch,
-                    Setting.BRANCH_PREFIX to head.branch.substringBefore("/${guard.name.lowercase()}-", ""),
+                    Setting.BRANCH_PREFIX to valueOf("DISPATCH_BRANCH_PREFIX"),
                     Setting.LINEAR_API_KEY to variables["LINEAR_API_KEY"].orEmpty(),
                 ),
             )

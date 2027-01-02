@@ -70,6 +70,7 @@ internal class PushSandbox(val git: GitSandbox) {
             "DISPATCH_BASE_BRANCH" to "main",
             "DISPATCH_CI_CAP" to "10",
             "DISPATCH_PUSH_GUARD" to "$guard",
+            "DISPATCH_BRANCH_PREFIX" to "dispatch",
             "DISPATCH_GH_REPO" to "example-owner/example-repo",
             "DISPATCH_ENGINE" to "${git.root}/engine",
         )

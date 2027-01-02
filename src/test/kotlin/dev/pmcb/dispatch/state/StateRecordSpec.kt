@@ -202,6 +202,18 @@ class StateRecordSpec : FunSpec({
         (commentOf(listOf(longest)).length < 65_536) shouldBe true
     }
 
+    test("only texts that do not fit together are cut, each to the same length") {
+        publicLines(emptyList()) shouldBe ""
+        listOf(listOf("a", "b"), listOf("x".repeat(4_000), "y".repeat(999))).forEach {
+            publicLines(it) shouldBe it.joinToString("\n")
+        }
+        publicLines(listOf("x".repeat(4_000), "y".repeat(1_000))) shouldBe "${"x".repeat(2_499)}\n${"y".repeat(1_000)}"
+        publicLines(listOf("sk-ant-${"x".repeat(5_000)}", "y")) shouldBe "[redacted]\ny"
+        val many = publicLines(List(7) { "$it${"\u0000".repeat(5_000)}" })
+        many.lines().map { it.first() }.joinToString("") shouldBe "0123456"
+        publicText(many, limit = 5_000) shouldBe many
+    }
+
     test("the newest record of a kind wins") {
         read(recordComment(HELD), recordComment(RELEASED)).isHeld shouldBe false
         read(recordComment(HELD, RELEASED), recordComment(HELD)).isHeld shouldBe true

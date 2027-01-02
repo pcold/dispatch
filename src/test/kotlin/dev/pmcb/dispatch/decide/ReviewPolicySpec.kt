@@ -25,6 +25,7 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 
 private const val CAP = 5L
@@ -59,6 +60,7 @@ private fun reviewed(
     marks: String = "x",
     pullRequest: Int = 7,
     fields: Map<String, String> = emptyMap(),
+    defect: String = "No.",
 ): ObservedPullRequest {
     val lines =
         listOfNotNull(
@@ -71,7 +73,7 @@ private fun reviewed(
     val found =
         mapOf(
             "headRefOid" to "\"${head(name)}\"",
-            "reviewThreads" to nodes(*comments.map { thread(review("**DEFECT** No.", it)) }.toTypedArray()),
+            "reviewThreads" to nodes(*comments.map { thread(review("**DEFECT** $defect", it)) }.toTypedArray()),
             "comments" to nodes(review(lines.joinToString("\n"), "summary")),
         )
     val all = (found + fields).entries.map { it.toPair() }.toTypedArray()
@@ -277,6 +279,12 @@ class ReviewPolicySpec : FunSpec({
                 text = "- a.sh:5: **DEFECT** No.",
                 found = listOf(Defect("a.sh:5", CommentAnchor("discussion_r20"))),
             )
+    }
+
+    test("no DEFECT of a long review of the CI is lost") {
+        val review = newCiReview(reviewed(1, 'a', 3, defect = "x".repeat(5_000)), TicketState()).shouldNotBeNull()
+        review.text.lines().map { it.take(23) } shouldBe List(3) { "- a.sh:5: **DEFECT** xx" }
+        (review.text.length <= 5_000) shouldBe true
     }
 
     test("a review of the CI is new only if it is finished and has a higher number") {

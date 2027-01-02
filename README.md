@@ -1098,6 +1098,8 @@ The hook runs the [local review](#local-review) with the `local-review.mjs` of t
 - The start of a review and its result are records on the newest pull request of the ticket, or on the Linear issue if
   there is none, and not in `state/ABC-12.reviews`. The findings that do not block are only printed. While these records
   cannot be read or written, each push is refused.
+- If the DEFECTs of a review are together longer than 5,000 characters, the record cuts the long ones but keeps each one.
+  The push that ran the review prints them in full.
 - Without a pull request and `LINEAR_API_KEY`, there is no place for the records. The review then still decides the push,
   but the hook says that it is not recorded, and another push of the same commit repeats it.
 - While reviews keep finding a DEFECT, only `CI_CAP` limits the pushes, and nothing limits the reviews.
