@@ -1,6 +1,7 @@
 package dev.pmcb.dispatch.github
 
 import dev.pmcb.dispatch.process.Outcome
+import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContain
@@ -9,6 +10,7 @@ import io.kotest.matchers.collections.shouldContainInOrder
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Instant
 
 private const val RECORDED_FINDING = "https://github.com/example-owner/example-repo/pull/7#discussion_r1"
@@ -124,6 +126,52 @@ class PullRequestSpec : FunSpec({
         pullRequest("timelineItems" to marks).readyMarks.map { it.at.toString() }
             .shouldContainExactly("2026-01-02T01:00:00Z", "2026-01-02T03:00:00Z")
         pullRequest("timelineItems" to nodes()).readyMarks.shouldBeEmpty()
+    }
+
+    test("only a label change of a person counts") {
+        val gitHub = answering(page())
+        gitHub.reader().pullRequest(7)
+        gitHub.calls.single().joinToString(" ") shouldContain
+            "timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT])"
+
+        pullRequest().lastLabelChange shouldBe null
+        val person = """{"login":"person","__typename":"User"}"""
+        val bot = """{"login":"app","__typename":"Bot"}"""
+        listOf("LabeledEvent", "UnlabeledEvent").forEach {
+            pullRequest("labelEvents" to mark(it, person)).lastLabelChange shouldBe Instant.parse(REVIEWED_AT)
+            pullRequest("labelEvents" to mark(it, bot)).lastLabelChange shouldBe null
+            pullRequest("labelEvents" to mark(it, null)).lastLabelChange shouldBe null
+        }
+    }
+
+    test("only an approval of a person who can decide counts") {
+        fun approvalOf(review: String) = pullRequest("reviews" to nodes(review)).lastApproval
+        val time = Instant.parse(REVIEWED_AT)
+        approvalOf(comment("", state = "APPROVED")) shouldBe time
+        approvalOf(comment("Fine.", state = "APPROVED", minimized = "outdated")) shouldBe time
+        approvalOf(comment("", state = "APPROVED", sentAt = "2026-01-02T05:00:00Z")) shouldBe time + 5.hours
+        listOf(
+            comment("", state = "DISMISSED"),
+            comment("Fine.", state = "COMMENTED"),
+            comment("", state = "APPROVED", association = "CONTRIBUTOR"),
+            comment("", state = "APPROVED", type = "Bot"),
+            comment("", state = "APPROVED", login = null),
+        ).forEach { withClue(it) { approvalOf(it) shouldBe null } }
+        pullRequest().lastApproval shouldBe null
+    }
+
+    test("only a thread that a person resolved counts") {
+        fun countOf(vararg threads: String) = pullRequest("reviewThreads" to nodes(*threads)).threadsResolvedByPerson
+        val comment = comment("x", "discussion_r1")
+        val byPerson = thread(comment, resolved = true, resolvedBy = "person")
+        countOf() shouldBe 0
+        countOf(byPerson, byPerson, thread(comment)) shouldBe 2
+        listOf(
+            thread(comment, resolved = true, resolvedBy = "app[bot]"),
+            thread(comment, resolved = true, resolvedBy = null),
+            thread(comment, resolved = true).replace(""""resolvedBy":null,""", ""),
+            thread(comment, resolved = false, resolvedBy = "person"),
+        ).forEach { withClue(it) { countOf(it) shouldBe 0 } }
     }
 
     test("the last mark names its kind and its actor") {

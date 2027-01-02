@@ -22,6 +22,8 @@ internal data class TicketState(
     val lastPark: Parked? = null,
     val unpark: Unparked? = null,
     val queuedUnpark: Unparked? = null,
+    val newInput: String? = null,
+    val finishedBlockers: Set<String> = emptySet(),
     val hold: Hold? = null,
     val reported: Reported? = null,
     val readyMark: ReadyMark? = null,
@@ -52,8 +54,8 @@ internal data class TicketState(
             is Attempt -> copy(attempt = record, queuedRound = null, queuedUnpark = null)
             is Parked ->
                 withoutQueuedRound()
-                    .copy(queuedRound = null, lastPark = record, unpark = null, queuedUnpark = null)
-            is Unparked -> copy(unpark = record, queuedUnpark = record)
+                    .copy(queuedRound = null, lastPark = record, unpark = null, queuedUnpark = null, newInput = null)
+            is Unparked -> withUnpark(record)
             is Hold -> copy(hold = record)
             is CleanedUp -> cleanedUp()
             is PullRequestMark -> withMark(record)
@@ -70,9 +72,17 @@ internal data class TicketState(
 
     private fun withMark(mark: PullRequestMark): TicketState =
         when (mark) {
-            is Reported -> copy(reported = mark)
+            is Reported -> copy(reported = mark, newInput = null)
             is ReadyMark -> copy(readyMark = mark)
         }
+
+    private fun withUnpark(record: Unparked): TicketState =
+        copy(
+            unpark = record,
+            queuedUnpark = record,
+            newInput = lastPark?.let { newInputOf(it, record.input) },
+            finishedBlockers = finishedBlockers + record.finished,
+        )
 
     private fun withReview(review: Review): TicketState {
         val isPast = review.ci != null && pastReviews.any { it.ci == review.ci }
@@ -88,6 +98,9 @@ internal data class TicketState(
         return if (isIntact) after else after.copy(damaged = after.damaged + comment.url, sinceDamage = emptySet())
     }
 }
+
+private fun newInputOf(park: Parked, input: ParkInput): String =
+    "This ticket was parked: ${park.why}. Since then there is a new input: ${input.name.lowercase()}."
 
 internal fun commentsOf(records: List<StateRecord>, first: String? = null): List<String> =
     records.fold(listOfNotNull(first)) { bodies, record ->

@@ -87,6 +87,11 @@ internal fun planDraft(
     }
 }
 
+internal fun planMerged(ticket: String, number: Int, head: String, reason: String): PullRequestPlan.Steps {
+    val merged = TicketEvent(EventType.MERGED, ticket, "$number", number, head, reason)
+    return PullRequestPlan.Steps(listOf(WithdrawReady, Queue(merged)), reason)
+}
+
 private fun isByPerson(mark: Mark, observed: ObservedPullRequest, state: TicketState): Boolean {
     val own = state.readyMark?.takeIf { it.pullRequest == observed.number }
     val isOwn = own != null && observed.content.readyMarks.count { own.previous == null || it.at > own.previous } == 1
@@ -107,10 +112,7 @@ private class Planner(
         val inReview = save(reportOf(if (isConfirmed) ReportStage.READY_TO_MERGE else ReportStage.IN_REVIEW))
         val first = listOfNotNull(inReview, WithdrawReady)
         return when (act.action) {
-            Action.MERGE -> {
-                val merged = TicketEvent(EventType.MERGED, ticket, "$number", number, pull.head, act.reason)
-                steps(WithdrawReady, Queue(merged))
-            }
+            Action.MERGE -> planMerged(ticket, number, pull.head, act.reason)
             Action.CONFIRM -> {
                 val note = "PR #$number is ready to merge"
                 val ready = TicketEvent(EventType.READY, ticket, "$number-${input.head}", number, input.head, note)

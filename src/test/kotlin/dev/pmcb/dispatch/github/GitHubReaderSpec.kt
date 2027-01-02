@@ -232,4 +232,19 @@ class GitHubReaderSpec : FunSpec({
         }
         failing().reader().lastPush("b").missing() shouldBe "HTTP 502: Bad Gateway"
     }
+
+    test("the merge base of a head comes from the comparison with the base branch") {
+        val gitHub = answering("""{"merge_base_commit":{"sha":"$FIX"},"files":[]}""")
+        gitHub.reader(Setting.BASE_BRANCH to "release/1").mergeBase(HEAD).known() shouldBe FIX
+        gitHub.calls.single() shouldBe
+            listOf("gh", "api", "repos/example-owner/example-repo/compare/release/1...$HEAD?per_page=1&page=2")
+    }
+
+    test("a merge base that is no full commit is no answer") {
+        val shas = listOf("null", json(""), json("main"), json(FIX.take(7)), json("$FIX\n"), json(FIX.uppercase()))
+        (unreadable + shas.map { """{"merge_base_commit":{"sha":$it}}""" }).forEach {
+            withClue(it) { answering(it).reader().mergeBase(HEAD).missing() shouldContain "unreadable answer" }
+        }
+        failing().reader().mergeBase(HEAD).missing() shouldBe "HTTP 502: Bad Gateway"
+    }
 })

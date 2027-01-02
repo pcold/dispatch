@@ -45,12 +45,13 @@ internal val everyKind: List<StateRecord> =
         Attempt(HEAD, number = 4, isAskedForEdgeCases = true),
         Parked(HEAD, "awaiting-human", "Which key, \u0000 <!-- 🤖 --> or @b?", inputs),
         Parked(head = null, rule = "review-cap", detail = "", inputs = null),
+        Parked(HEAD, "blocked-by:ABC-3", detail = "", inputs, blocker = "ABC-2"),
         Hold(head = null, isHeld = true),
         ReadyMark(HEAD, 7, previous = noon),
         Reported(HEAD, 7, ReportStage.IN_REVIEW),
         SentEvent(HEAD, "ABC-1-ready-$HEAD", isSent = true),
         SentEvent(head = null, "ABC-1-stuck-9", isSent = false, waiting, retryAt = 1_767_323_045),
-    ) + ParkInput.entries.map { Unparked(HEAD, it) }
+    ) + ParkInput.entries.map { Unparked(HEAD, it) } + Unparked(HEAD, ParkInput.BLOCKER, listOf("ABC-2", "ABC-3"))
 
 internal fun commentOf(records: List<StateRecord>) = commentsOf(records).single()
 
@@ -136,6 +137,32 @@ class StateRecordSpec : FunSpec({
     test("a round without its comments is read as one that had none") {
         val line = """{"kind":"round","head":"$HEAD","of":"FIX","number":1,"isForCommentsOnly":true}"""
         recordOf(line) shouldBe Round(HEAD, RoundKind.FIX, 1, isForCommentsOnly = true)
+    }
+
+    test("a park and its end without the fields about blockers are read") {
+        recordOf("""{"kind":"parked","head":null,"rule":"size-limit","detail":"","inputs":null}""") shouldBe
+            Parked(head = null, "size-limit", detail = "", inputs = null, blocker = null)
+        recordOf("""{"kind":"unparked","head":null,"input":"BLOCKER"}""") shouldBe
+            Unparked(head = null, ParkInput.BLOCKER, finished = emptyList())
+    }
+
+    test("finished blockers add up until the cleanup") {
+        val first = TicketState() + Unparked(HEAD, ParkInput.BLOCKER, listOf("ABC-2"))
+        val second = first + Parked(HEAD, "nit-hold", "", inputs) + Unparked(HEAD, ParkInput.BLOCKER, listOf("ABC-3"))
+        second.finishedBlockers shouldBe setOf("ABC-2", "ABC-3")
+        (second + CleanedUp(HEAD)).finishedBlockers.shouldBeEmpty()
+    }
+
+    test("the new input is named until a session reports ready or parks") {
+        val parked = TicketState() + Parked(HEAD, "awaiting-human", "Which\n key?", inputs)
+        parked.newInput.shouldBeNull()
+        val unparked = parked + Unparked(HEAD, ParkInput.COMMENTS)
+        val note = "This ticket was parked: awaiting-human: Which key?. Since then there is a new input: comments."
+        unparked.newInput shouldBe note
+        (unparked + Attempt(HEAD, 2, isAskedForEdgeCases = false) + Resumes(HEAD, 1)).newInput shouldBe note
+        (unparked + Reported(HEAD, 7, ReportStage.DONE)).newInput.shouldBeNull()
+        (unparked + Parked(HEAD, "nit-hold", "", inputs)).newInput.shouldBeNull()
+        (unparked + CleanedUp(HEAD)).newInput.shouldBeNull()
     }
 
     test("tokens are redacted in every text of a record") {

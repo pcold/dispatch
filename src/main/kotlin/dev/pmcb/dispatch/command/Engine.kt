@@ -69,6 +69,7 @@ private fun TicketState.toRecordedState(): Answer<RecordedState> {
             parked = parked?.note,
             isHeld = isHeld,
             defects = reviews.map { it.defects },
+            finishedBlockers = finishedBlockers,
         ),
     )
 }

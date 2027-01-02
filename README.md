@@ -1008,9 +1008,8 @@ pass. The record of its own ready mark names the pull request and the time of th
 reports ready while the verdict at the head is BLOCK, or while a comment of a person has no answer, gets its round or
 parks in the same way.
 
-It can also decide the [fix and conflict rounds](#fix-rounds) and whether a comment of a person resumes a parked ticket,
-but no command uses this yet. The caller says which sessions run and which blocker is open or canceled, and only a round
-asks for this.
+It can also decide the [fix and conflict rounds](#fix-rounds), but no command uses this yet. The caller says which
+sessions run and which blocker is open or canceled, and only a round asks for this.
 
 - A round that must wait is not recorded, and the caps do not start again for it yet. The pull request becomes a draft
   as for any round. Otherwise the round is recorded before its session starts.
@@ -1022,13 +1021,26 @@ asks for this.
 - Unlike in `dispatch.sh`, a push by somebody else while a round waits ends the wait without a round. The new head is
   not the reported one, so the pull request stays a draft.
 - If a comment of a person starts the caps again, the pushes of the ticket are forgotten before the round is recorded.
-- Unlike in `dispatch.sh`, a hidden or empty comment does not resume a parked ticket, and it looks only at the pull
-  request that the caller read. It does not look at the other [inputs of a parked ticket](#parked-tickets) yet. The
-  caller must wait for a free slot before this resume.
-- The resume of a parked ticket makes its pull request a draft by the same rule as above, so the ready mark of a person
-  stays until a later push. Unlike in `dispatch.sh`, a ticket stays parked while the time of that push cannot be read,
-  and a comment on a closed pull request does not resume it. A resume that is already queued goes on after the pull
-  request was closed, without a draft. Only a merge drops it.
+
+It can also decide when a ticket parks and when a [parked ticket](#parked-tickets) resumes, but no command uses this yet.
+The record of the park on the pull request holds the reason, the inputs and the blocker that the session named. The caller
+reads the pull request, its merge base and the blockers, and must wait for a free slot before a resume.
+
+- The draft and the event come before the record. If the branch has commits but never had a pull request, a draft is
+  opened right before the record too. If that fails, the ticket is parked anyway, and the next pass tries again. After
+  that draft is opened, the caller must count the [local review](#local-review) of its head as started.
+- If GitHub does not say which pull request the branch has, a ticket is not parked, and a parked one stays as it is. If
+  only the merge base is unknown, the ticket parks without its inputs, and the next answer records them.
+- A finished blocker resumes the ticket once. The record of the end of the park names every blocker that was finished, so
+  that a session that reports one of them again is a question for a person.
+- The resume makes the pull request a draft by the same rule as a round, so the ready mark of a person stays until a
+  later push. Unlike in `dispatch.sh`, a ticket stays parked while the time of that push cannot be read.
+- Unlike in `dispatch.sh`, a hidden or empty comment does not count, all resolved threads count and not only the last 100,
+  and only the pull request that the caller read is compared. No input of a closed pull request resumes its ticket, but a
+  finished blocker does. A resume that is already queued goes on after the pull request was closed, without a draft. Only
+  a merge drops it.
+- The prompt names the new input until a session reports ready or parks. Unlike in `dispatch.sh`, a session that reports
+  `stuck` does not end this.
 
 It can also decide two questions of a session by rule, which `dispatch.sh` parks as `awaiting-human`. No command uses this
 yet. The session reports `DISPATCH_RESULT: parked <code>` and is resumed with the answer. As with the other
