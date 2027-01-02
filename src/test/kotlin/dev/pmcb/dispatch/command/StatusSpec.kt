@@ -192,16 +192,21 @@ class StatusSpec : FunSpec({
         }
     }
 
-    test("status counts the reviews of a pull request that only its title links to the ticket") {
+    test("status does not count the reviews of a pull request that only its title links to the ticket") {
         commandSandbox {
             git.prepare()
-            pulls += FakePull(branch = "other", title = "ABC-1: x")
+            pulls += FakePull(branch = "old/abc-1-x")
             recorded(localReview(EARLY, defects = 2))
             comments.getValue(7) += summaryOf(HEAD, number = 2, defects = 1)
-            pulls += FakePull(number = 8, branch = "other", title = "ABC-12: x")
+            pulls += FakePull(number = 8, branch = "other", title = "ABC-1: x")
             recorded(localReview(HEAD, defects = 9), pull = 8)
+            pulls += FakePull(number = 9, branch = "other", title = "ABC-1: x")
+            comments[9] = mutableListOf(UNREADABLE)
 
-            statusOf() shouldContain " reviews=3 defects=2,1 "
+            val result = dispatch("status")
+
+            result.errors shouldBe ""
+            result.output.last() shouldContain " reviews=3 defects=2,1 "
         }
     }
 
@@ -230,10 +235,10 @@ class StatusSpec : FunSpec({
         }
     }
 
-    test("status names the damaged record of a pull request that only its title links") {
+    test("status names the damaged record of a branch with another prefix") {
         commandSandbox {
             git.prepare()
-            pulls += FakePull(branch = "other", title = "ABC-1: x")
+            pulls += FakePull(branch = "old/abc-1-x")
             comments[7] = mutableListOf(UNREADABLE)
 
             val result = dispatch("status")
@@ -254,8 +259,10 @@ class StatusSpec : FunSpec({
                     recorded(localReview(HEAD, defects = 0))
                 },
                 "a pull request linked only by its title" to {
-                    pulls += FakePull(branch = "other", title = "ABC-1: x")
+                    pulls += FakePull(branch = "old/abc-1-x")
                     recorded(localReview(HEAD, defects = 1))
+                    pulls += FakePull(number = 9, branch = "other", title = "ABC-1: x")
+                    recorded(localReview(FIX, defects = 0), ReviewReset(FIX), pull = 9)
                 },
                 "open and closed ones with a review that nobody has recorded" to {
                     pulls += FakePull(number = 6, state = "CLOSED")

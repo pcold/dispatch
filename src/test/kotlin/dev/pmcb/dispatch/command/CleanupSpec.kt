@@ -288,10 +288,10 @@ class CleanupSpec : FunSpec({
         }
     }
 
-    test("cleanup ends the reviews of a pull request that only its title links, also after a newer merged one") {
+    test("cleanup ends the reviews of a branch with another prefix, also after a newer merged pull request") {
         commandSandbox {
             queue("ABC-1")
-            pulls += FakePull(branch = "other", title = "ABC-1: x")
+            pulls += FakePull(branch = "old/abc-1-x")
             recorded(localReview(HEAD, defects = 2))
             pulls += FakePull(number = 9, state = "MERGED")
             recorded(attempt, pull = 9)
@@ -306,7 +306,7 @@ class CleanupSpec : FunSpec({
         }
     }
 
-    test("cleanup ends the park of a ticket, also if a newer pull request is linked only by its title") {
+    test("cleanup ends the park of a ticket, also if a newer pull request has a branch with another prefix") {
         listOf(true, false).forEach { hasOwnPull ->
             withClue(hasOwnPull) {
                 commandSandbox {
@@ -318,7 +318,7 @@ class CleanupSpec : FunSpec({
                     } else {
                         linear.comments += LinearComment("ABC-1", commentOf(listOf(attempt, parked)), isMine = true)
                     }
-                    pulls += FakePull(number = 9, branch = "other", title = "ABC-1: x")
+                    pulls += FakePull(number = 9, branch = "old/abc-1-x")
                     status() shouldContain "parked: ABC-1 (size-limit) "
 
                     cleanup() shouldBe done
@@ -330,12 +330,12 @@ class CleanupSpec : FunSpec({
         }
     }
 
-    test("cleanup refuses a damaged record or an unreadable review on a pull request that only its title links") {
+    test("cleanup refuses a damaged record or an unreadable review on a branch with another prefix") {
         mapOf(UNREADABLE to "damaged record: ", UNREADABLE_SUMMARY to "the summary of the review cannot be read: ")
             .forEach { (comment, reason) ->
                 commandSandbox {
                     git.prepare()
-                    pulls += FakePull(number = 9, branch = "other", title = "ABC-1: x")
+                    pulls += FakePull(number = 9, branch = "old/abc-1-x")
                     comments[9] = mutableListOf(comment)
 
                     cleanup().errors shouldStartWith "dispatch: ABC-1: could not clean up: $reason"
@@ -344,6 +344,21 @@ class CleanupSpec : FunSpec({
                     comments.getValue(9) shouldContainExactly listOf(comment)
                 }
             }
+    }
+
+    test("cleanup neither reads nor changes a pull request that only its title links") {
+        listOf(UNREADABLE, UNREADABLE_SUMMARY, commentOf(listOf(localReview(HEAD, 1)))).forEach { comment ->
+            commandSandbox {
+                git.prepare()
+                pulls += FakePull(number = 9, branch = "other", title = "ABC-1: x")
+                comments[9] = mutableListOf(comment)
+
+                cleanup() shouldBe done
+
+                comments.getValue(9) shouldContainExactly listOf(comment)
+                home.resolve("local-reviews.jsonl").shouldNotExist()
+            }
+        }
     }
 
     test("cleanup ends the reviews of the CI on open and closed pull requests, recorded or not") {

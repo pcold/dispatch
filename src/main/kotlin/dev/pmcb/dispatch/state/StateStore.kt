@@ -32,7 +32,7 @@ internal class StateStore(
     }
 
     fun reviewsOf(ticket: String, isRecording: Boolean): Answer<ReviewHistory> =
-        pullsWithReviewsOf(ticket).flatMap { pulls ->
+        unmergedPullsOf(ticket).flatMap { pulls ->
             if (isRecording) return@flatMap recordReviews(ticket, pulls)
             read(ticket, pulls).flatMap { state ->
                 reader.newReviews(pulls, state).map { it.fold(state, TicketState::plus) }
@@ -41,8 +41,14 @@ internal class StateStore(
 
     fun write(ticket: String, pulls: List<Int>, records: List<StateRecord>): Answer<TicketState> {
         val before = records.takeWhile { it !is ReviewReset && it !is CleanedUp }
-        val end = records.getOrNull(before.size) ?: return change(ticket, pulls) { Answer.Known(records) }
-        if (!linear.hasKey) return Answer.Missing("a reset or a cleanup needs LINEAR_API_KEY")
+        val end = records.getOrNull(before.size)
+        if (end != null && !linear.hasKey) return Answer.Missing("a reset or a cleanup needs LINEAR_API_KEY")
+        val (reviews, others) = before.partition { it is Review }
+        if (reviews.isNotEmpty()) {
+            return unmergedPullsOf(ticket).flatMap { change(ticket, it) { Answer.Known(reviews) } }
+                .flatMap { write(ticket, pulls, others + records.drop(before.size)) }
+        }
+        if (end == null) return change(ticket, pulls) { Answer.Known(records) }
         return write(ticket, pulls, before)
             .flatMap { endReviews(ticket, end) }
             .flatMap { change(ticket, pulls) { Answer.Known(listOfNotNull(end as? CleanedUp)) } }
@@ -50,7 +56,7 @@ internal class StateStore(
     }
 
     private fun endReviews(ticket: String, end: StateRecord): Answer<Unit> =
-        pullsWithReviewsOf(ticket).flatMap { pulls ->
+        unmergedPullsOf(ticket).flatMap { pulls ->
             recordReviews(ticket, pulls).flatMap { state ->
                 (listOf(null) + pulls.sorted()).firstNotNullOfOrNull { pull ->
                     val last = pull?.let(state::lastOfCi)
@@ -62,18 +68,13 @@ internal class StateStore(
             }
         }
 
-    fun pullsWithReviewsOf(ticket: String): Answer<List<Int>> =
-        reader.unmergedPullRequestsOf(ticket).map { pulls -> pulls.map { it.number } }
+    fun unmergedPullsOf(ticket: String): Answer<List<Int>> = reader.unmergedPullsOf(ticket)
 
     private fun recordReviews(ticket: String, pulls: List<Int>): Answer<TicketState> =
         change(ticket, pulls) { before -> reader.newReviews(pulls, before) }
 
     @Suppress("CaughtExceptionLogging") // -- the caller logs the reason
-    private fun change(
-        ticket: String,
-        pulls: List<Int>,
-        recordsAfter: (TicketState) -> Answer<List<StateRecord>>,
-    ): Answer<TicketState> =
+    private fun change(ticket: String, pulls: List<Int>, recordsAfter: (TicketState) -> Answer<List<StateRecord>>) =
         try {
             synchronized(StateStore::class.java) {
                 RandomAccessFile(lock.toFile(), "rw").use { file ->

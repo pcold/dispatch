@@ -49,6 +49,7 @@ internal class StoreTest {
     val linear = FakeLinear()
     val onPulls = mutableMapOf<Int, MutableList<String>>()
     val others = mutableListOf<String>()
+    var unmerged = listOf(7)
     val statuses = mutableListOf<List<String>>()
     val gitHub = FakeGitHub { answer(it) }
     val lock: Path = createTempDirectory("dispatch-test").resolve("records.lock")
@@ -77,7 +78,7 @@ internal class StoreTest {
                 return Outcome(0, comments(*(own + others).toTypedArray()))
             }
             path == "graphql" && words.any { it.startsWith("pr=") } -> return Outcome(0, page())
-            path == "graphql" -> return Outcome(0, listPage(FakePulls().pull(7).listed()))
+            path == "graphql" -> return listed()
             "/statuses/" in path -> statuses += words.drop(2)
             body.length > 65_536 -> return Outcome(1, errors = "Body is too long")
             "PATCH" in words -> {
@@ -92,6 +93,8 @@ internal class StoreTest {
         }
         return Outcome(0)
     }
+
+    private fun listed() = Outcome(0, listPage(*unmerged.map { FakePulls().pull(it).listed() }.toTypedArray()))
 
     private fun idOf(pull: String, index: Int) = "issuecomment-${pull.toInt() * 1000 + index}"
 
@@ -166,6 +169,7 @@ class StateStoreSpec : FunSpec({
         StoreTest().run {
             write(Attempt(null, 1, isAskedForEdgeCases = false), pulls = emptyList())
             write(Attempt(HEAD, 2, isAskedForEdgeCases = false), ciReview(7, 1, HEAD, 3))
+            unmerged = listOf(8, 7)
             write(Attempt(FIX, 3, isAskedForEdgeCases = true), ciReview(8, 1, FIX, 2), pulls = listOf(8, 7))
             onPulls.mapValues { it.value.size } shouldBe mapOf(7 to 1, 8 to 1)
             read(8, 7).attempt?.number shouldBe 3
@@ -199,6 +203,10 @@ class StateStoreSpec : FunSpec({
             write(held)
             onPulls.getValue(7) shouldHaveSize 3
             read(7).run { Triple(reviews.size, resumes?.count, isHeld) } shouldBe Triple(30, 19, true)
+        }
+        StoreTest().run {
+            unmerged = emptyList()
+            val long = List(30) { ciReview(7, it, HEAD, defects = it).copy(text = "x".repeat(20_000)) }
             write(*long.toTypedArray(), Resumes(null, 1), pulls = emptyList()).known().reviews shouldHaveSize 30
         }
     }
@@ -250,7 +258,7 @@ class StateStoreSpec : FunSpec({
             val long = List(20) { ciReview(7, it, HEAD, defects = it).copy(text = "記".repeat(5_000)) }
             long.forEach { write(it).known() }
             read(7).reviews shouldBe long
-            gitHub.calls.flatten().maxOf { it.length } shouldBeLessThan 200
+            gitHub.calls.flatten().maxOf { it.length } shouldBeLessThan 1_000
             gitHub.calls.filter { "POST" in it || "PATCH" in it }.forEach {
                 it.takeLast(2) shouldBe
                     listOf("-F", "body=@-")

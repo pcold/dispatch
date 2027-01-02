@@ -2,6 +2,7 @@ package dev.pmcb.dispatch.push
 
 import dev.pmcb.dispatch.LinearComment
 import dev.pmcb.dispatch.Run
+import dev.pmcb.dispatch.command.UNREADABLE
 import dev.pmcb.dispatch.command.whileLocked
 import dev.pmcb.dispatch.git.BRANCH
 import dev.pmcb.dispatch.github.EARLY
@@ -77,9 +78,21 @@ class ReviewCapSpec : FunSpec({
         }
     }
 
-    test("a pull request of another branch counts if its title names the ticket") {
+    test("a pull request of another branch does not count, also if its title names the ticket") {
+        listOf("other", "dispatch/abc-12-x").forEach { branch ->
+            capSandbox(cap = 1) {
+                val linked = gitHub.pull(7, branch = branch, title = "ABC-1: x")
+                record(linked, localReview(HEAD, defects = 1))
+                gitHub.summary(linked, summaryOf(HEAD, 1, defects = 1))
+                gitHub.comment(gitHub.pull(8, branch = branch, title = "ABC-1: x")) { own(UNREADABLE, it) }
+                push(commit("x")) shouldBe Run(0, "")
+            }
+        }
+    }
+
+    test("a pull request counts if its branch names the ticket, with any prefix and title") {
         capSandbox(cap = 1) {
-            gitHub.summary(gitHub.pull(7, branch = "other", title = "ABC-1: x"), summaryOf(HEAD, 1, defects = 0))
+            gitHub.summary(gitHub.pull(7, branch = "old/ABC-1-x", title = "ABC-2: x"), summaryOf(HEAD, 1, defects = 0))
             push(commit("x")) shouldBe used(1)
         }
     }

@@ -125,13 +125,14 @@ class GitHubReaderSpec : FunSpec({
         gitHub.calls.single().shouldContainInOrder("--state", "open", "--limit", "1000")
     }
 
-    test("the unmerged pull requests of a ticket are found by title or branch on every page") {
+    test("the unmerged pull requests of a ticket are found by their branch on every page") {
         val open = listed(branch = "dispatch/ABC-12-x", number = 1, state = "OPEN")
-        val closed = listed(title = "ABC-12: x", number = 2, state = "CLOSED")
-        val fork = listed(title = "ABC-12: x", number = 3, state = "OPEN", fork = true)
-        val other = listed(title = "ABC-121: x", branch = "dispatch/abc-121-x", number = 4, state = "OPEN")
-        val gitHub = answering(listPage(open, fork, other, hasNext = true) + listPage(closed))
-        gitHub.reader().unmergedPullRequestsOf("ABC-12").known().map { it.number } shouldBe listOf(1, 2)
+        val closed = listed(branch = "old/abc-12-x", number = 2, state = "CLOSED")
+        val fork = listed(branch = "dispatch/abc-12-x", number = 3, state = "OPEN", fork = true)
+        val other = listed(title = "ABC-12: x", branch = "dispatch/abc-121-x", number = 4, state = "OPEN")
+        val titled = listed(title = "ABC-12: x", number = 5, state = "OPEN")
+        val gitHub = answering(listPage(open, fork, other, hasNext = true) + listPage(titled, closed))
+        gitHub.reader().unmergedPullsOf("ABC-12").known() shouldBe listOf(1, 2)
         val words = gitHub.calls.single()
         words.shouldContainInOrder("gh", "api", "graphql", "--paginate")
         words.shouldContainInOrder("owner=example-owner", "repo=example-repo")
@@ -139,19 +140,19 @@ class GitHubReaderSpec : FunSpec({
     }
 
     test("a repository without unmerged pull requests has none of the ticket") {
-        answering(listPage()).reader().unmergedPullRequestsOf("ABC-12").known().shouldBeEmpty()
+        answering(listPage()).reader().unmergedPullsOf("ABC-12").known().shouldBeEmpty()
     }
 
     test("a list of unmerged pull requests that is not complete is no answer") {
         val noRepository = """{"data":{"repository":null}}"""
         val noPages = listPage().replace("false", "null")
         (unreadable + noRepository + noPages + listPage().dropLast(1) + listPage("null")).forEach {
-            answering(it).reader().unmergedPullRequestsOf("ABC-12").missing()
+            answering(it).reader().unmergedPullsOf("ABC-12").missing()
         }
-        answering(listPage(hasNext = true)).reader().unmergedPullRequestsOf("ABC-12").missing() shouldContain
+        answering(listPage(hasNext = true)).reader().unmergedPullsOf("ABC-12").missing() shouldContain
             "a page of the pull requests is missing"
         val failed = FakeGitHub { Outcome(1, listPage(), "HTTP 502\n") }
-        failed.reader().unmergedPullRequestsOf("ABC-12").missing() shouldBe "HTTP 502"
+        failed.reader().unmergedPullsOf("ABC-12").missing() shouldBe "HTTP 502"
     }
 
     test("a repository without pull requests has none") {

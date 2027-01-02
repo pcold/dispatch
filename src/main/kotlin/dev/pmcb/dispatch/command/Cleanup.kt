@@ -52,8 +52,8 @@ internal class Cleanup(private val engine: Engine, private val output: PrintStre
         observed.recorded.orRefuse(failure)
         val pulls = engine.pullsOf(ticket, pull).orRefuse(failure)
         val history = engine.store.reviewsOf(ticket, isRecording = false).orRefuse(failure)
-        val withReviews = engine.store.pullsWithReviewsOf(ticket).orRefuse(failure)
-        val state = engine.store.read(ticket, (pulls + withReviews).distinct()).orRefuse(failure)
+        val unmerged = engine.store.unmergedPullsOf(ticket).orRefuse(failure)
+        val state = engine.store.read(ticket, (pulls + unmerged).distinct()).orRefuse(failure)
         if (state.damaged.isNotEmpty()) refuse("$failure: damaged record: ${state.damaged.joinToString(" ")}")
         val own = engine.store.read(ticket, pulls).orRefuse(failure)
         val isRecorded = history.reviews.isNotEmpty() || own.cleanedUp() != own

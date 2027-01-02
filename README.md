@@ -963,11 +963,10 @@ tickets of a running `dispatch.sh`, because they do not see its sessions and sta
 - `hold` and `release` are recorded on the newest pull request of the ticket, or on the Linear issue if there is none.
   Without a pull request they need `LINEAR_API_KEY`. The pull requests of a ticket are all with a branch of
   the engine for it, also if they are closed or the ticket has another title now.
-  Only its reviews are also on unmerged ones with a title like `ABC-1: ...`.
 - `hold`, `release` and `cleanup` wait while a tick or another of them runs, and say so.
 - `cleanup` keeps the hold. It refuses a ticket while the end of its session is not decided, or while a part of it cannot
   be read or has a damaged record. The records stay in their comments, but those before the cleanup do not count.
-  This includes reviews on pull requests that only their title links and, unlike in `dispatch.sh`, those of the CI.
+  Unlike in `dispatch.sh`, this includes the reviews of the CI.
 - `cleanup` adds the newest local review of each commit to `local-reviews.jsonl`, with the same fields as `dispatch.sh`.
   `findings` is the text of the findings, and `time`, `verdict` and `model` are missing if the record does not have them.
   Unlike in `dispatch.sh`, `cleanup` always needs `LINEAR_API_KEY`. Without the key it refuses and changes nothing.
@@ -998,7 +997,7 @@ only while its process runs. If a session ends without an exit code, its leftove
 is queued again.
 
 It can also decide whether the reviews of a ticket still make progress, but no command uses this yet. It applies the rules
-of `dispatch.sh` to the records on the pull request, with two differences. If the verdict of the review at the head is
+of `dispatch.sh` to the records on the pull request, with some differences. If the verdict of the review at the head is
 still BLOCK after `REVIEW_CAP` reviews, the ticket gets one more fix round and one more review, unless a DEFECT is back or
 the count did not drop. And a damaged record of any kind parks the ticket, because nobody can tell whether it was a
 review. The caller says when a new comment or another input starts the count again, which needs `LINEAR_API_KEY`.
@@ -1051,12 +1050,12 @@ branch while `LOCAL_REVIEW` is set. They count the pushes in `pushes` and `refus
 that one, this hook refuses a push if a variable that it needs is missing, and an unset `CI_CAP` or `REVIEW_CAP` has its
 default. If the session's locale is not UTF-8, the project's `pre-push` hook gets `LC_ALL=C.UTF-8`.
 
-The hook refuses a push to a branch that is not one of the ticket, such as `dispatch/abc-1-x` for `ABC-1`, and also its
-deletion. It applies `REVIEW_CAP` to the local reviews and those of the CI together, on all open and closed pull
-requests of the ticket. It finds them by their branch or by a title that starts with `ABC-1:`. Merged ones and those of
-forks do not count. First, it records each new CI review on the newest one. If the summary of the CI was deleted, its
-new reviews add to those before. The hook refuses the push if GitHub or Linear gives no complete answer, or if a record
-is damaged and the reviews did not start again after it. `status` shows the same count, but records nothing.
+The hook refuses a push to a branch that is not one of the ticket, such as `dispatch/abc-1-x` for `ABC-1`, or its
+deletion. It applies `REVIEW_CAP` to local and CI reviews together, on all open and closed pull requests with such a
+branch. Merged ones and forks do not count, and a title is not enough. It first records each new CI review on the newest
+one. If the CI summary was deleted, its new reviews add to those before. It refuses a push if GitHub or Linear gives no
+complete answer, or if a record is damaged and the reviews did not restart after it. `status` shows this count, but
+records nothing.
 
 Its Linear client reads and writes only records so far. Unlike `dispatch.sh`, it and the webhook ignore proxy variables
 such as `HTTPS_PROXY`. The Kotlin tests check each request to Linear against `tests/linear.graphql`.

@@ -57,12 +57,12 @@ internal class GitHubReader(private val runner: ProcessRunner, private val setti
         return answerOf(listOf("api", "graphql", "--paginate") + variables, ::pullRequestOf)
     }
 
-    fun unmergedPullRequestsOf(ticket: String): Answer<List<ListedPullRequest>> {
+    fun unmergedPullsOf(ticket: String): Answer<List<Int>> {
         val words = listOf("api", "graphql", "--paginate") + repositoryFields + listOf("-f", "query=$UNMERGED_QUERY")
         return answerOf(words) { output ->
             val pages = pagesOf<ListPage>(output).map { it.data.repository.pullRequests }
             require(pages.lastOrNull()?.pageInfo?.hasNextPage == false) { "a page of the pull requests is missing" }
-            pages.flatMap { it.nodes }.filter { !it.isFork && it.isOf(ticket) }
+            pages.flatMap { it.nodes }.filter { !it.isFork && isBranchOf(ticket, it.branch) }.map { it.number }
         }
     }
 

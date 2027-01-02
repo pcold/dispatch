@@ -11,9 +11,11 @@ import dev.pmcb.dispatch.github.FakeGitHub
 import dev.pmcb.dispatch.github.FakePull
 import dev.pmcb.dispatch.github.FakePulls
 import dev.pmcb.dispatch.github.HEAD
+import dev.pmcb.dispatch.github.TICKET_BRANCH
 import dev.pmcb.dispatch.github.comment
 import dev.pmcb.dispatch.github.known
 import dev.pmcb.dispatch.github.missing
+import dev.pmcb.dispatch.github.own
 import dev.pmcb.dispatch.github.review
 import dev.pmcb.dispatch.github.summaryOf
 import dev.pmcb.dispatch.github.thread
@@ -23,6 +25,7 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldStartWith
 import java.nio.file.Path
 import kotlin.io.path.createTempDirectory
@@ -300,6 +303,45 @@ class CiReviewsSpec : FunSpec({
             state().pastReviews.size shouldBe 2
             gitHub.summary(pull, summaryOf(FIX, number = 3, defects = 0))
             update().known().run { count to reviews } shouldBe (1L to listOf(ciReview(7, 3, FIX, defects = 0)))
+        }
+    }
+
+    test("a review after a reset counts, whichever pull requests the caller names") {
+        listOf("other" to "ABC-1: x", TICKET_BRANCH to "x").forEach { (branch, title) ->
+            listOf(listOf(7), listOf(9), listOf(5), emptyList()).forEach { pulls ->
+                withClue("$branch $pulls") {
+                    reviewTest {
+                        gitHub.pull(5, state = "MERGED")
+                        gitHub.comment(gitHub.pull(9, branch = branch, title = title)) {
+                            own(commentOf(listOf(localReview(EARLY, defects = 1), ReviewReset(EARLY))), it)
+                        }
+                        write(ciReview(7, 3, EARLY, defects = 0), ReviewReset(EARLY))
+
+                        val review = ciReview(7, 4, HEAD, defects = 1)
+                        store.write(TICKET, pulls, listOf(review, Resumes(null, 1))).known().resumes?.count shouldBe 1
+
+                        update().known().run { count to reviews } shouldBe (1L to listOf(review))
+                    }
+                }
+            }
+        }
+    }
+
+    test("a review goes to the Linear issue if every pull request of the ticket is merged") {
+        reviewTest {
+            pull.state = "MERGED"
+            write(localReview(HEAD, defects = 1))
+            pull.records().shouldBeEmpty()
+            update().known().count shouldBe 1
+        }
+    }
+
+    test("a review is not written while the pull requests of the ticket cannot be listed") {
+        reviewTest {
+            gitHub.isLastPageMissing = true
+            store.write(TICKET, listOf(7), listOf(localReview(HEAD, defects = 1))).missing() shouldContain
+                "a page of the pull requests is missing"
+            pull.records().shouldBeEmpty()
         }
     }
 

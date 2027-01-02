@@ -37,16 +37,13 @@ internal class Reviews(
 
     fun update(): ReviewHistory {
         val ticket = guard.name
-        val history =
-            when (val answer = store.reviewsOf(ticket, isRecording = true)) {
-                is Answer.Known -> answer.value
-                is Answer.Missing -> {
-                    errors.println(answer.reason)
-                    refuse("refused to push to $remote: could not read or record the reviews of $ticket. Push again.")
-                }
+        return when (val answer = store.reviewsOf(ticket, isRecording = true)) {
+            is Answer.Known -> answer.value.apply { damage?.let { refuse("refused to push, because $it. $STOP") } }
+            is Answer.Missing -> {
+                errors.println(answer.reason)
+                refuse("refused to push to $remote: could not read or record the reviews of $ticket. Push again.")
             }
-        history.damage?.let { refuse("refused to push, because $it. $STOP") }
-        return history
+        }
     }
 
     fun requireRoom(history: ReviewHistory) {
