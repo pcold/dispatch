@@ -15,6 +15,7 @@ import dev.pmcb.dispatch.events.TicketEvent
 import dev.pmcb.dispatch.github.Answer
 import dev.pmcb.dispatch.github.Mark
 import dev.pmcb.dispatch.github.PullRequest
+import dev.pmcb.dispatch.github.PullRequestState
 import dev.pmcb.dispatch.github.orNull
 import dev.pmcb.dispatch.observed.ObservedPullRequest
 import dev.pmcb.dispatch.slotLimit
@@ -72,7 +73,8 @@ internal fun planDraft(
     next: (List<PullRequestStep>) -> PullRequestPlan,
 ): PullRequestPlan {
     val (number, pull) = observed
-    val mark = pull.readyMarks.lastOrNull()?.takeIf { !pull.isDraft && isByPerson(it, observed, state) }
+    val isReady = pull.state == PullRequestState.OPEN && !pull.isDraft
+    val mark = pull.readyMarks.lastOrNull()?.takeIf { isReady && isByPerson(it, observed, state) }
     val isPushed = mark == null || lastPush?.orNull()?.let { it > mark.at } == true
     val unread = (lastPush as? Answer.Missing)?.takeIf { mark != null }
     return when {
@@ -81,7 +83,7 @@ internal fun planDraft(
             val problem = "could not read when the branch of PR #$number was last pushed: ${unread.reason}"
             PullRequestPlan.Steps(emptyList(), reason, problem)
         }
-        else -> next(listOfNotNull(MakeDraft(reason).takeIf { !pull.isDraft && isPushed }))
+        else -> next(listOfNotNull(MakeDraft(reason).takeIf { isReady && isPushed }))
     }
 }
 

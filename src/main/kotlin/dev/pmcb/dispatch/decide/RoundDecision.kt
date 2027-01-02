@@ -57,9 +57,10 @@ internal fun decideUnpark(
 ): PullRequestPlan {
     val inputs = state.parked?.inputs
     val newest = pull.content.lastPersonComment
-    val isNew = inputs != null && newest != null && (inputs.comment == null || newest > inputs.comment)
+    val isNewer = inputs != null && newest != null && (inputs.comment == null || newest > inputs.comment)
+    val isNew = isNewer && pull.content.state == PullRequestState.OPEN
     val input = state.queuedUnpark?.input ?: ParkInput.COMMENTS.takeIf { isNew }
-    if (input == null || pull.content.isFork || pull.content.state != PullRequestState.OPEN) {
+    if (input == null || pull.content.isFork || pull.content.state == PullRequestState.MERGED) {
         return PullRequestPlan.Steps(emptyList(), "")
     }
     val change = "a change: ${input.text}"

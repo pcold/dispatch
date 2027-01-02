@@ -35,6 +35,7 @@ import kotlin.time.Instant
 
 private val unparked = Unparked(HEAD, ParkInput.COMMENTS)
 private val before = at(-1)
+private val closed = "state" to json("CLOSED")
 private val attempt = Attempt(HEAD, 1, isAskedForEdgeCases = false)
 
 private fun parked(rule: String = "awaiting-human", comment: Instant? = before) =
@@ -114,11 +115,24 @@ class UnparkSpec : FunSpec({
     }
 
     test("a comment on a closed pull request does nothing") {
-        val closed = "state" to json("CLOSED")
-        listOf(listOf(parked()), listOf(parked("review-cap")), listOf(parked(), unparked)).forEach { records ->
+        listOf(listOf(parked()), listOf(parked("review-cap")), listOf(attempt, parked())).forEach { records ->
             withClue(records) {
                 plan(commented, closed, records = records) shouldBe Steps(emptyList(), "")
                 plan(commented, closed, markedByPerson, records = records) shouldBe Steps(emptyList(), "")
+            }
+        }
+        unpark(commented, closed, records = listOf(parked(), unparked)) shouldBe listOf(resumed().last())
+    }
+
+    test("a queued resume goes on without a draft after its pull request was closed") {
+        val queued = listOf(parked(), unparked)
+        val held = queued + Hold(HEAD, isHeld = true)
+        listOf(arrayOf(closed), arrayOf(closed, commented), arrayOf(closed, markedByPerson)).forEach { fields ->
+            withClue(fields.toList()) {
+                unpark(*fields, records = queued) shouldBe listOf(resumed().last())
+                unpark(*fields, records = held).shouldBeEmpty()
+                unpark(*fields, records = held + Hold(HEAD, isHeld = false)) shouldBe listOf(resumed().last())
+                unpark(*fields, records = queued + attempt).shouldBeEmpty()
             }
         }
     }
