@@ -22,6 +22,7 @@ import kotlin.io.path.createTempFile
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.exists
 import kotlin.io.path.readLines
+import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
@@ -41,9 +42,10 @@ private val engineVariables =
     )
 private val resultLine =
     Regex("^[*`]*SELF_REVIEW: *([a-z]+)", setOf(RegexOption.MULTILINE, RegexOption.UNIX_LINES))
+private val blanks = Regex("[ \t]+")
 
 private class EarlierReview(line: String) {
-    private val fields = line.split(' ')
+    private val fields = line.trim().split(blanks)
     val push = fields.firstOrNull()
     val diff = fields.getOrNull(1)
     val isBlocking = fields.getOrNull(2) == BLOCKING
@@ -117,9 +119,10 @@ internal class SelfReview(
         val git = Git(runner, worktree)
         requireDiff(git)
         val diff = diffId(git, worktree)
-        val pushed = linesOf(guard.resolve("pushes")).lastOrNull().orEmpty().ifEmpty { "none" }
+        val pushed = linesOf(guard.resolve("pushes")).lastOrNull().orEmpty().trim().ifEmpty { "none" }
         val records = guard.resolve("self-reviews")
-        val earlier = linesOf(records).map(::EarlierReview).filter { it.push == pushed }
+        val saved = if (records.exists()) records.readText() else ""
+        val earlier = saved.lines().map(::EarlierReview).filter { it.push == pushed }
         requireRoom(earlier, diff)
         if (kind == INTERROGATE) requireHighRisk(git)
         log("self-review ${earlier.size + 1} before this push ($kind)")
@@ -129,7 +132,8 @@ internal class SelfReview(
             console.output.println(output)
             fail("it reported no result")
         }
-        records.writeText("$pushed $diff $result\n", options = arrayOf(CREATE, APPEND))
+        val lineEnd = if (saved.isEmpty() || saved.endsWith('\n')) "" else "\n"
+        records.writeText("$lineEnd$pushed $diff $result\n", options = arrayOf(CREATE, APPEND))
         console.output.println(output)
     }
 

@@ -295,6 +295,23 @@ class SelfReviewSpec : FunSpec({
             }
             record("none abc\nnone")
             refusal() shouldBe TWO
+            record(" none abc blocking\n\tnone\tabd  blocking\n")
+            refusal() shouldBe TWO
+        }
+    }
+
+    test("a record after a line without its end counts") {
+        selfReviewSandbox {
+            record("old abc clean")
+            pushed("old\nnew \n")
+            finds("blocking")
+            review().succeeded shouldBe true
+            refusal() shouldBe UNCHANGED
+            change("a.sh")
+            review().succeeded shouldBe true
+            change("a.sh")
+            refusal() shouldBe TWO
+            recorded.map { it.substringBefore(' ') } shouldBe listOf("old", "new", "new")
         }
     }
 
