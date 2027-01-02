@@ -1,8 +1,10 @@
 package dev.pmcb.dispatch.decide
 
+import dev.pmcb.dispatch.Setting
 import dev.pmcb.dispatch.Settings
 import dev.pmcb.dispatch.decide.PullRequestStep.MarkReady
 import dev.pmcb.dispatch.decide.PullRequestStep.Queue
+import dev.pmcb.dispatch.decide.PullRequestStep.ResetPushes
 import dev.pmcb.dispatch.decide.PullRequestStep.Save
 import dev.pmcb.dispatch.decide.PullRequestStep.StartRound
 import dev.pmcb.dispatch.decide.PullRequestStep.WithdrawReady
@@ -13,14 +15,17 @@ import dev.pmcb.dispatch.events.TicketEvent
 import dev.pmcb.dispatch.github.Answer
 import dev.pmcb.dispatch.github.Mark
 import dev.pmcb.dispatch.github.PullRequest
+import dev.pmcb.dispatch.github.PullRequestState
 import dev.pmcb.dispatch.github.orNull
 import dev.pmcb.dispatch.observed.ObservedPullRequest
+import dev.pmcb.dispatch.slotLimit
 import dev.pmcb.dispatch.state.EventType
 import dev.pmcb.dispatch.state.ReadyMark
 import dev.pmcb.dispatch.state.ReportStage
 import dev.pmcb.dispatch.state.Reported
 import dev.pmcb.dispatch.state.RoundKind
 import dev.pmcb.dispatch.state.TicketState
+import kotlin.time.Instant
 import dev.pmcb.dispatch.decide.PullRequestAction as Action
 
 internal sealed interface PullRequestPlan {
@@ -32,29 +37,60 @@ internal fun planPullRequest(
     input: PullRequestReading,
     state: TicketState,
     settings: Settings,
-): PullRequestPlan =
-    when (val decision = decidePullRequest(input, state, settings)) {
+): PullRequestPlan {
+    val started = state.withoutQueuedRound()
+    return when (val decision = decidePullRequest(input, started, settings)) {
         is PullRequestDecision.Read -> decision
         is PullRequestDecision.Act -> {
             val pull = input.pull.orNull()
             if (pull == null || decision.action == Action.LEAVE) {
                 PullRequestPlan.Steps(emptyList(), decision.reason, decision.undeclared)
             } else {
-                Planner(input, pull, state, decision).plan(ticket)
+                Planner(input, pull, started, decision, settings).plan(ticket)
             }
         }
     }
+}
 
 internal fun planReported(input: PullRequestReading, state: TicketState, settings: Settings): PullRequestPlan {
-    val done = MarkDone(input.number, input.head)
     val pull = input.pull.orNull()
-    val refusal = pull?.let { decideRefusal(input, it, state, settings) }
+    val started = state.withoutQueuedRound()
+    val refusal = pull?.let { decideRefusal(input, it, started, settings) }
     return if (pull == null || refusal == null) {
-        PullRequestPlan.Steps(listOf(done), "")
+        PullRequestPlan.Steps(listOf(MarkDone(input.number, input.head)), "")
     } else {
-        val planner = Planner(input.copy(head = pull.head), pull, state, refusal)
-        planner.draft(listOfNotNull(done, planner.save()))
+        val refused = input.copy(head = pull.head)
+        val planner = Planner(refused, pull, started, refusal, settings)
+        planner.draft(listOfNotNull(MarkDone(refused.number, refused.head), planner.save()))
     }
+}
+
+internal fun planDraft(
+    observed: ObservedPullRequest,
+    state: TicketState,
+    lastPush: Answer<Instant?>?,
+    reason: String,
+    next: (List<PullRequestStep>) -> PullRequestPlan,
+): PullRequestPlan {
+    val (number, pull) = observed
+    val isReady = pull.state == PullRequestState.OPEN && !pull.isDraft
+    val mark = pull.readyMarks.lastOrNull()?.takeIf { isReady && isByPerson(it, observed, state) }
+    val isPushed = mark == null || lastPush?.orNull()?.let { it > mark.at } == true
+    val unread = (lastPush as? Answer.Missing)?.takeIf { mark != null }
+    return when {
+        mark != null && lastPush == null -> PullRequestDecision.Read.LAST_PUSH
+        unread != null -> {
+            val problem = "could not read when the branch of PR #$number was last pushed: ${unread.reason}"
+            PullRequestPlan.Steps(emptyList(), reason, problem)
+        }
+        else -> next(listOfNotNull(MakeDraft(reason).takeIf { isReady && isPushed }))
+    }
+}
+
+private fun isByPerson(mark: Mark, observed: ObservedPullRequest, state: TicketState): Boolean {
+    val own = state.readyMark?.takeIf { it.pullRequest == observed.number }
+    val isOwn = own != null && observed.content.readyMarks.count { own.previous == null || it.at > own.previous } == 1
+    return mark.actor?.isPerson == true && !isOwn
 }
 
 private class Planner(
@@ -62,6 +98,7 @@ private class Planner(
     private val pull: PullRequest,
     private val state: TicketState,
     private val act: PullRequestDecision.Act,
+    private val settings: Settings,
 ) {
     private val number = input.number
 
@@ -90,40 +127,51 @@ private class Planner(
     }
 
     fun draft(first: List<PullRequestStep>): PullRequestPlan {
-        val push = input.lastPush
-        val mark = pull.readyMarks.lastOrNull()?.takeIf { !pull.isDraft && it.isByPerson() }
-        val isPushed = mark == null || push?.orNull()?.let { it > mark.at } == true
-        val unread = (push as? Answer.Missing)?.takeIf { mark != null }
-        val next = listOfNotNull(MakeDraft(act.reason).takeIf { !pull.isDraft && isPushed }, next())
-        return when {
-            mark != null && push == null -> PullRequestDecision.Read.LAST_PUSH
-            unread == null -> PullRequestPlan.Steps(first + next, act.reason)
-            else -> {
-                val problem = "could not read when the branch of PR #$number was last pushed: ${unread.reason}"
-                PullRequestPlan.Steps(first, act.reason, problem)
+        val plan =
+            planDraft(ObservedPullRequest(number, pull), state, input.lastPush, act.reason) { drafted ->
+                when {
+                    act.action == Action.ROUND -> round(RoundKind.FIX, drafted)
+                    act.action == Action.CONFLICT -> round(RoundKind.CONFLICT, drafted)
+                    else -> {
+                        val park = Park(REVIEW_CAP, act.reason).takeIf { act.action == Action.PARK }
+                        PullRequestPlan.Steps(drafted + listOfNotNull(park), act.reason)
+                    }
+                }
             }
-        }
+        return if (plan is PullRequestPlan.Steps) plan.copy(steps = first + plan.steps) else plan
     }
 
     fun save(report: Reported? = null): Save? {
         val isOfTicket = !pull.isFork && pull.branch == input.branch
         val review = if (isOfTicket) newCiReview(ObservedPullRequest(number, pull), state) else null
-        val records = act.capReset.ifEmpty { listOfNotNull(review) }
-        return (listOfNotNull(report.takeIf { it != state.reported }) + records).ifEmpty { null }?.let(::Save)
+        val records = listOfNotNull(report.takeIf { it != state.reported }, review.takeIf { act.capReset.isEmpty() })
+        return records.ifEmpty { null }?.let(::Save)
     }
 
-    private fun next(): PullRequestStep? =
-        when (act.action) {
-            Action.ROUND -> StartRound(RoundKind.FIX, input.head, act.reason)
-            Action.CONFLICT -> StartRound(RoundKind.CONFLICT, input.head, act.reason)
-            Action.PARK -> Park(REVIEW_CAP, act.reason)
-            Action.LEAVE, Action.MERGE, Action.CONFIRM, Action.READY, Action.DRAFT, Action.WAIT -> null
+    private fun round(kind: RoundKind, first: List<PullRequestStep>): PullRequestPlan {
+        val start = input.start ?: return PullRequestDecision.Read.ROUND_START
+        val findings = findingsOf(pull, settings)
+        val round = nextRound(kind, input.head, findings, state)
+        val name = "${kind.text} round ${round.number}: ${act.reason}"
+        val sessions = start.sessions.orNull()
+        val limit = settings.slotLimit
+        return when {
+            sessions == null || sessions.ownSlots >= settings[Setting.MAX_JOBS] || state.isHeld ->
+                PullRequestPlan.Steps(first, name, (start.sessions as? Answer.Missing)?.reason)
+            start.canceledBlocker != null -> {
+                val rule = "$BLOCKER_CANCELED${start.canceledBlocker}"
+                PullRequestPlan.Steps(first + Park(rule), rule)
+            }
+            start.openBlocker != null -> PullRequestPlan.Steps(first, "blocked by ${start.openBlocker}")
+            limit != null && sessions.machineSlots >= limit ->
+                PullRequestPlan.Steps(first, "waits for a free slot in ${settings[Setting.SLOT_DIR]}")
+            else -> {
+                val save = listOfNotNull(ResetPushes.takeIf { act.capReset.isNotEmpty() }, Save(act.capReset + round))
+                val isSaved = round == state.queuedRound
+                val begin = StartRound(round, name, roundTasks(kind, findings, settings))
+                PullRequestPlan.Steps(first + (if (isSaved) emptyList() else save) + begin, name)
+            }
         }
-
-    private fun Mark.isByPerson(): Boolean {
-        val own = state.readyMark?.takeIf { it.pullRequest == number }
-        val isOwn = own != null && pull.readyMarks.count { own.previous == null || it.at > own.previous } == 1
-        return actor?.isPerson == true && !isOwn
     }
 
     private fun reportOf(stage: ReportStage) = Reported(input.head, number, stage)

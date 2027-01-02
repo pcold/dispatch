@@ -1008,6 +1008,28 @@ pass. The record of its own ready mark names the pull request and the time of th
 reports ready while the verdict at the head is BLOCK, or while a comment of a person has no answer, gets its round or
 parks in the same way.
 
+It can also decide the [fix and conflict rounds](#fix-rounds) and whether a comment of a person resumes a parked ticket,
+but no command uses this yet. The caller says which sessions run and which blocker is open or canceled, and only a round
+asks for this.
+
+- A round that must wait is not recorded, and the caps do not start again for it yet. The pull request becomes a draft
+  as for any round. Otherwise the round is recorded before its session starts.
+- A round counts as started only when a new attempt is recorded after it, so a round whose start failed is decided
+  again. The same is true for the resume of a ticket that is no longer parked.
+- A session that reports ready keeps its job until its end is decided. So if that is the only job, a round for a refused
+  ready starts in the next pass. The engine keeps the head that it refused, even if the session reported an older
+  commit.
+- Unlike in `dispatch.sh`, a push by somebody else while a round waits ends the wait without a round. The new head is
+  not the reported one, so the pull request stays a draft.
+- If a comment of a person starts the caps again, the pushes of the ticket are forgotten before the round is recorded.
+- Unlike in `dispatch.sh`, a hidden or empty comment does not resume a parked ticket, and it looks only at the pull
+  request that the caller read. It does not look at the other [inputs of a parked ticket](#parked-tickets) yet. The
+  caller must wait for a free slot before this resume.
+- The resume of a parked ticket makes its pull request a draft by the same rule as above, so the ready mark of a person
+  stays until a later push. Unlike in `dispatch.sh`, a ticket stays parked while the time of that push cannot be read,
+  and a comment on a closed pull request does not resume it. A resume that is already queued goes on after the pull
+  request was closed, without a draft. Only a merge drops it.
+
 It can also decide two questions of a session by rule, which `dispatch.sh` parks as `awaiting-human`. No command uses this
 yet. The session reports `DISPATCH_RESULT: parked <code>` and is resumed with the answer. As with the other
 [reasons](#parked-tickets), `stuck <code>` counts the same, and text can follow the code:

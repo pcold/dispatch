@@ -17,10 +17,12 @@ internal data class TicketState(
     val pastReviews: List<Review> = emptyList(),
     val reviewStart: ReviewStart? = null,
     val rounds: List<Round> = emptyList(),
+    val queuedRound: Round? = null,
     val resumes: Resumes? = null,
     val attempt: Attempt? = null,
     val lastPark: Parked? = null,
     val unpark: Unparked? = null,
+    val queuedUnpark: Unparked? = null,
     val hold: Hold? = null,
     val reported: Reported? = null,
     val readyMark: ReadyMark? = null,
@@ -31,6 +33,8 @@ internal data class TicketState(
     val parked: Parked? get() = lastPark.takeIf { unpark == null }
     val isHeld: Boolean get() = hold?.isHeld == true
 
+    fun withoutQueuedRound(): TicketState = copy(rounds = rounds.filterNot { it == queuedRound })
+
     fun hadRound(kind: RoundKind, head: String): Boolean =
         rounds.any { it.of == kind && it.head == head && !it.isForCommentsOnly }
 
@@ -40,11 +44,17 @@ internal data class TicketState(
         when (record) {
             is Review -> withReview(record)
             is ReviewMark -> withMark(record)
-            is Round -> copy(rounds = rounds.with(record) { it.of to it.number })
+            is Round ->
+                copy(
+                    rounds = withoutQueuedRound().rounds.with(record) { it.of to it.number },
+                    queuedRound = record.takeIf { attempt != null },
+                )
             is Resumes -> copy(resumes = record)
-            is Attempt -> copy(attempt = record)
-            is Parked -> copy(lastPark = record, unpark = null)
-            is Unparked -> copy(unpark = record)
+            is Attempt -> copy(attempt = record, queuedRound = null, queuedUnpark = null)
+            is Parked ->
+                withoutQueuedRound()
+                    .copy(queuedRound = null, lastPark = record, unpark = null, queuedUnpark = null)
+            is Unparked -> copy(unpark = record, queuedUnpark = record)
             is Hold -> copy(hold = record)
             is CleanedUp -> cleanedUp()
             is PullRequestMark -> withMark(record)
