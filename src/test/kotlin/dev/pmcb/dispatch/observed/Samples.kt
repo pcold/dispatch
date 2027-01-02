@@ -25,6 +25,11 @@ internal class SessionFolders(val root: Path) {
     val slots: Path = root.resolve("slots")
     private val processes = processesIn(root.resolve("proc"))
 
+    fun job(pid: Long, session: String, base: String = "$root/d/logs/ABC-1-2") {
+        val words = listOf("java", "-cp", "a.jar", "Main", "--session", base, "x.exit", """{"session":"$session"}""")
+        root.resolve("proc/$pid/cmdline").writeText(words.joinToString("") { "$it\u0000" })
+    }
+
     fun engine(home: String = "d", slots: Path? = this.slots): SessionRecords {
         val settings =
             mapOf<Setting<*>, String>(

@@ -9,6 +9,7 @@ internal data class SessionReading(
     val branchHead: String?,
     val exitCode: Int?,
     val output: String,
+    val begunSession: String?,
     val refusedPush: String?,
     val reviewStop: String?,
     val routine: RoutineFacts,

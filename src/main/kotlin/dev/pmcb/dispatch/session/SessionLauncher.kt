@@ -10,12 +10,7 @@ import dev.pmcb.dispatch.observed.SessionRecords
 import dev.pmcb.dispatch.process.ProcessRunner
 import dev.pmcb.dispatch.process.Processes
 import dev.pmcb.dispatch.push.PushGuard
-import dev.pmcb.dispatch.readOrNull
 import dev.pmcb.dispatch.replaceText
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
-import java.io.File
 import java.io.IOException
 import java.nio.file.Path
 import kotlin.io.path.deleteIfExists
@@ -23,7 +18,6 @@ import kotlin.io.path.exists
 import kotlin.time.Clock
 
 private const val NOT_RUNNING = 0L
-private val eventJson = Json { ignoreUnknownKeys = true }
 
 internal class SessionLauncher(
     private val runner: ProcessRunner,
@@ -112,25 +106,3 @@ internal class SessionLauncher(
             "DISPATCH_PUSH_GUARD" to "$guard",
         )
 }
-
-private fun SessionRecord.begunSession(): String? {
-    val errors = File("${log.removeSuffix(".jsonl")}.stderr")
-    return firstIn(File(log), ::sessionOfInit)
-        ?: session.takeIf {
-            isResumed &&
-                firstIn(errors) { line -> line.takeIf { "No conversation found" in it } } == null
-        }
-}
-
-private fun firstIn(file: File, find: (String) -> String?): String? =
-    if (file.exists()) file.useLines { it.firstNotNullOfOrNull(find) } else null
-
-private fun sessionOfInit(line: String): String? =
-    readOrNull { eventJson.decodeFromString<Event>(line) }
-        ?.takeIf { it.subtype == "init" }?.session?.ifEmpty { null }
-
-@Serializable
-private data class Event(
-    val subtype: String = "",
-    @SerialName("session_id") val session: String = "",
-)
