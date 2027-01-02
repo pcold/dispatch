@@ -1042,6 +1042,9 @@ reads the pull request, its merge base and the blockers, and must wait for a fre
 - The prompt names the new input until a session reports ready or parks. Unlike in `dispatch.sh`, a session that reports
   `stuck` does not end this.
 
+It can also write the prompt of a session, with the same text as `dispatch.sh` for the same inputs. No command uses this
+yet.
+
 It can also decide two questions of a session by rule, which `dispatch.sh` parks as `awaiting-human`. No command uses this
 yet. The session reports `DISPATCH_RESULT: parked <code>` and is resumed with the answer. As with the other
 [reasons](#parked-tickets), `stuck <code>` counts the same, and text can follow the code:
