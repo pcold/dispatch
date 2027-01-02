@@ -247,6 +247,22 @@ class StateRecordSpec : FunSpec({
         state.rounds.size shouldBe 2
     }
 
+    test("a round and an unpark are queued until the next attempt") {
+        val attempt = Attempt(HEAD, 1, isAskedForEdgeCases = false)
+        val round = Round(HEAD, RoundKind.FIX, 1, isForCommentsOnly = false)
+        val unpark = Unparked(HEAD, ParkInput.LABELS)
+        val queued = TicketState() + attempt + round + unpark
+        queued.queuedRound shouldBe round
+        queued.queuedUnpark shouldBe unpark
+        queued.withoutQueuedRound().rounds.shouldBeEmpty()
+        val started = queued + attempt.copy(number = 2)
+        started.queuedRound.shouldBeNull()
+        started.queuedUnpark.shouldBeNull()
+        started.withoutQueuedRound().rounds shouldBe listOf(round)
+        (TicketState() + round).queuedRound.shouldBeNull()
+        (queued + Parked(HEAD, "review-cap", "", inputs)).queuedUnpark.shouldBeNull()
+    }
+
     test("a ticket is parked until it is unparked") {
         val park = Parked(HEAD, "review-cap", "", inputs)
         val unparked = TicketState() + park + Unparked(HEAD, ParkInput.LABELS)

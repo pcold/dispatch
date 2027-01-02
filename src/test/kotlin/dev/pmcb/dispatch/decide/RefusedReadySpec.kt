@@ -3,6 +3,7 @@ package dev.pmcb.dispatch.decide
 import dev.pmcb.dispatch.Setting
 import dev.pmcb.dispatch.decide.PullRequestDecision.Read
 import dev.pmcb.dispatch.decide.PullRequestPlan.Steps
+import dev.pmcb.dispatch.decide.PullRequestStep.ResetPushes
 import dev.pmcb.dispatch.decide.PullRequestStep.Save
 import dev.pmcb.dispatch.decide.PullRequestStep.StartRound
 import dev.pmcb.dispatch.decide.SessionAction.MakeDraft
@@ -29,6 +30,7 @@ import kotlin.time.Instant
 
 private const val VERDICT = "verdict BLOCK at 0123456"
 private const val UNADDRESSED = "unaddressed review findings: $VERDICT"
+private const val NAMED = "fix round 1: $UNADDRESSED"
 private val done = MarkDone(7, HEAD)
 private val accepted = Steps(listOf(done), "")
 private val known = ciReview(7, 1, HEAD, 1)
@@ -52,9 +54,9 @@ private fun refused(vararg steps: PullRequestStep, reason: String) = Steps(listO
 
 class RefusedReadySpec : FunSpec({
     test("a BLOCK verdict at the head refuses ready") {
-        val round = StartRound(RoundKind.FIX, HEAD, UNADDRESSED)
-        end(blocked) shouldBe refused(round, reason = UNADDRESSED)
-        end(open, blocked) shouldBe refused(MakeDraft(UNADDRESSED), round, reason = UNADDRESSED)
+        val round = begin(round(RoundKind.FIX), UNADDRESSED, VERDICT_TASK)
+        end(blocked) shouldBe refused(*round, reason = NAMED)
+        end(open, blocked) shouldBe refused(MakeDraft(UNADDRESSED), *round, reason = NAMED)
     }
 
     test("any other result of the ready check accepts ready") {
@@ -87,11 +89,11 @@ class RefusedReadySpec : FunSpec({
 
     test("the verdict at the head counts although the session reported an older commit") {
         end(blocked, head = FIX) shouldBe
-            Steps(listOf(MarkDone(7, FIX), StartRound(RoundKind.FIX, HEAD, UNADDRESSED)), UNADDRESSED)
+            Steps(listOf(MarkDone(7, FIX), *begin(round(RoundKind.FIX), UNADDRESSED, VERDICT_TASK)), NAMED)
     }
 
     test("a verdict counts at a head without checks or a local review") {
-        val expected = refused(StartRound(RoundKind.FIX, HEAD, UNADDRESSED), reason = UNADDRESSED)
+        val expected = refused(*begin(round(RoundKind.FIX), UNADDRESSED, VERDICT_TASK), reason = NAMED)
         end("commits" to checks(), blocked) shouldBe expected
         val local = arrayOf<Pair<Setting<*>, String>>(Setting.LOCAL_REVIEW to "review.yml")
         end(blocked, records = listOf(known, localReview(FIX, 0)), settings = local) shouldBe expected
@@ -112,15 +114,26 @@ class RefusedReadySpec : FunSpec({
 
     test("a refused ready with a conflict starts a conflict round first") {
         val reason = "PR #7 has merge conflicts"
-        end(blocked, conflict) shouldBe refused(StartRound(RoundKind.CONFLICT, HEAD, reason), reason = reason)
+        end(blocked, conflict) shouldBe
+            refused(
+                *begin(conflictRound, reason, MERGE_TASK, VERDICT_TASK),
+                reason = "conflict round 1: $reason",
+            )
         end(blocked, conflict, records = listOf(known, round(RoundKind.CONFLICT))) shouldBe
-            refused(StartRound(RoundKind.FIX, HEAD, UNADDRESSED), reason = UNADDRESSED)
+            refused(*begin(round(RoundKind.FIX), UNADDRESSED, VERDICT_TASK), reason = NAMED)
     }
 
     test("a comment of a person refuses ready and starts the caps again") {
         val reason = "unanswered comments of a person: pull request"
+        val round = roundFor(HEAD, "issuecomment-8")
+        val task = "- comment of a person (pull request): https://github.com/o/r/pull/7#issuecomment-8"
         end(commented, pushes = 2) shouldBe
-            refused(Save(listOf(ReviewReset(HEAD))), StartRound(RoundKind.FIX, HEAD, reason), reason = reason)
+            refused(
+                ResetPushes,
+                Save(listOf(ReviewReset(HEAD), round)),
+                StartRound(round, "fix round 1: $reason", listOf(task)),
+                reason = "fix round 1: $reason",
+            )
     }
 
     test("a refused ready saves a new review of the CI") {
@@ -129,11 +142,11 @@ class RefusedReadySpec : FunSpec({
     }
 
     test("a refused ready keeps the mark of a person until a later push") {
-        val round = StartRound(RoundKind.FIX, HEAD, UNADDRESSED)
+        val round = begin(round(RoundKind.FIX), UNADDRESSED, VERDICT_TASK)
         end(open, blocked, markedByPerson) shouldBe Read.LAST_PUSH
-        end(open, blocked, markedByPerson, lastPush = Known(at(1))) shouldBe refused(round, reason = UNADDRESSED)
+        end(open, blocked, markedByPerson, lastPush = Known(at(1))) shouldBe refused(*round, reason = NAMED)
         end(open, blocked, markedByPerson, lastPush = Known(at(3))) shouldBe
-            refused(MakeDraft(UNADDRESSED), round, reason = UNADDRESSED)
+            refused(MakeDraft(UNADDRESSED), *round, reason = NAMED)
     }
 
     test("a refused ready is done if nobody knows whether the mark of a person stays") {

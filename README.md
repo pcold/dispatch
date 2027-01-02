@@ -1008,6 +1008,18 @@ pass. The record of its own ready mark names the pull request and the time of th
 reports ready while the verdict at the head is BLOCK, or while a comment of a person has no answer, gets its round or
 parks in the same way.
 
+It can also decide the [fix and conflict rounds](#fix-rounds) and whether a comment of a person resumes a parked ticket,
+but no command uses this yet. The caller says which sessions run and which blocker is open or canceled, and only a round
+asks for this.
+
+- A round that must wait makes the pull request a draft and records nothing. Otherwise the round is recorded before its
+  session starts. It counts as started only when a new attempt is recorded after it, so a round whose start failed is
+  decided again. The same is true for the resume of a ticket that is no longer parked.
+- If a comment of a person starts the caps again, the pushes of the ticket are forgotten before the round is recorded.
+- Unlike in `dispatch.sh`, a hidden or empty comment does not resume a parked ticket, and it looks only at the pull
+  request that the caller read. It does not look at the other [inputs of a parked ticket](#parked-tickets) yet. The
+  caller must wait for a free slot before this resume.
+
 It can also decide two questions of a session by rule, which `dispatch.sh` parks as `awaiting-human`. No command uses this
 yet. The session reports `DISPATCH_RESULT: parked <code>` and is resumed with the answer. As with the other
 [reasons](#parked-tickets), `stuck <code>` counts the same, and text can follow the code:

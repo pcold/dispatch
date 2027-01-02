@@ -80,6 +80,10 @@ internal data class PullRequest(
 ) {
     val readyMarks: List<Mark> get() = marks.nodes.filter { it.isReady }
     val lastMark: Mark? get() = marks.nodes.lastOrNull()
+    val lastPersonComment: Instant?
+        get() =
+            (comments.nodes + reviews.nodes + threads.nodes.flatMap { it.last.nodes })
+                .filter { it.isByPerson }.maxOfOrNull { it.createdAt }
     val checks: Checks get() = Checks(checked.nodes.lastOrNull()?.commit)
 }
 

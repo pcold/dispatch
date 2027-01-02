@@ -6,6 +6,7 @@ import dev.pmcb.dispatch.decide.PullRequestDecision.Read
 import dev.pmcb.dispatch.decide.PullRequestPlan.Steps
 import dev.pmcb.dispatch.decide.PullRequestStep.MarkReady
 import dev.pmcb.dispatch.decide.PullRequestStep.Queue
+import dev.pmcb.dispatch.decide.PullRequestStep.ResetPushes
 import dev.pmcb.dispatch.decide.PullRequestStep.Save
 import dev.pmcb.dispatch.decide.PullRequestStep.StartRound
 import dev.pmcb.dispatch.decide.PullRequestStep.WithdrawReady
@@ -24,6 +25,7 @@ import dev.pmcb.dispatch.github.nodes
 import dev.pmcb.dispatch.github.pullRequest
 import dev.pmcb.dispatch.github.thread
 import dev.pmcb.dispatch.observed.ObservedPullRequest
+import dev.pmcb.dispatch.observed.Sessions
 import dev.pmcb.dispatch.process.Outcome
 import dev.pmcb.dispatch.state.Attempt
 import dev.pmcb.dispatch.state.EventType
@@ -66,6 +68,17 @@ internal val running = "commits" to checks(checkRun(null, status = "QUEUED"))
 private val failed = "commits" to checks(checkRun("FAILURE"))
 private val defect = "reviewThreads" to nodes(defectThread)
 private val fixed = Round(HEAD, RoundKind.FIX, 1, isForCommentsOnly = false)
+internal val conflictRound = Round(HEAD, RoundKind.CONFLICT, 1, isForCommentsOnly = false)
+internal val MERGE_TASK =
+    """
+    - The pull request has merge conflicts with main. If GitHub reports none any more, skip this item. Otherwise:
+      - Do not wait for checks first. None is running, and CI may not start while there is a conflict.
+      - Run "git fetch origin" and "git merge origin/main". Never rebase, and never force-push.
+      - Resolve each conflict only with what main and the branch already have, if that is enough. Commit the merge
+        without any other change. Fixes for findings and failed checks go into commits of their own after it.
+      - Then run this, and push once when it passes: make test
+      - Wait for the checks at the new head. Ask for a new review only if the last verdict was not carried to it.
+    """.trimIndent()
 internal val inReview = reported(ReportStage.IN_REVIEW)
 internal val toInReview = Save(listOf(inReview))
 
@@ -91,6 +104,7 @@ internal fun reading(
     head: String = HEAD,
     pushes: Int = 0,
     lastPush: Answer<Instant?>? = null,
+    start: RoundStart? = RoundStart(Known(Sessions(emptyMap(), emptyList()))),
 ) = PullRequestReading(
     TicketColumn.IN_REVIEW,
     number = 7,
@@ -100,10 +114,14 @@ internal fun reading(
     pushes,
     hasReviewStarted = false,
     lastPush = lastPush,
+    start = start,
 )
 
 internal fun settings(vararg texts: Pair<Setting<*>, String>) =
-    Settings(mapOf<Setting<*>, String>(Setting.LOCAL_REVIEW to "", Setting.CI_CAP to "2") + texts)
+    Settings(
+        mapOf<Setting<*>, String>(Setting.LOCAL_REVIEW to "", Setting.CI_CAP to "2", Setting.GATES to "make test") +
+            texts,
+    )
 
 internal fun stateOf(vararg records: StateRecord) = records.fold(TicketState(), TicketState::plus)
 
@@ -120,6 +138,13 @@ private fun plan(
 )
 
 private fun PullRequestPlan.steps() = shouldBeInstanceOf<Steps>().steps
+
+internal const val VERDICT_TASK =
+    "- verdict BLOCK at 0123456, which only a new commit or a new review can change: " +
+        "https://github.com/o/r/pull/7#issuecomment-1"
+
+internal fun begin(round: Round, reason: String, vararg tasks: String): Array<PullRequestStep> =
+    arrayOf(Save(listOf(round)), StartRound(round, "${round.of.text} round ${round.number}: $reason", tasks.toList()))
 
 private fun draftSteps(reason: String) = Steps(listOf(WithdrawReady, MakeDraft(reason)), reason)
 
@@ -173,7 +198,7 @@ private fun Case.decide(isDraft: Boolean): Pair<PullRequestDecision.Act, List<Pu
     val state = stateOf(reported(ReportStage.IN_REVIEW, head), *records.toTypedArray())
     val settings = settings(*settings.toList().toTypedArray())
     return decidePullRequest(reading, state, settings).shouldBeInstanceOf<PullRequestDecision.Act>() to
-        planPullRequest("ABC-1", reading, state, settings).steps().filterNot { it is Save }
+        planPullRequest("ABC-1", reading, state, settings).steps().filterNot { it is Save || it is ResetPushes }
 }
 
 class PullRequestPlanSpec : FunSpec({
@@ -190,7 +215,7 @@ class PullRequestPlanSpec : FunSpec({
                     )
                     val last =
                         mapOf(
-                            PullRequestAction.ROUND to StartRound(RoundKind.FIX, case.head, act.reason),
+                            PullRequestAction.ROUND to steps.last().takeIf { it is StartRound },
                             PullRequestAction.PARK to Park("review-cap", act.reason),
                             PullRequestAction.READY to MarkReady(ReadyMark(HEAD, 7, previous = null)),
                         )[act.action]
@@ -210,7 +235,10 @@ class PullRequestPlanSpec : FunSpec({
     test("a merge conflict starts its round or parks after the pull request is a draft") {
         val reason = "PR #7 has merge conflicts"
         plan(open, conflict) shouldBe
-            Steps(listOf(WithdrawReady, MakeDraft(reason), StartRound(RoundKind.CONFLICT, HEAD, reason)), reason)
+            Steps(
+                listOf(WithdrawReady, MakeDraft(reason), *begin(conflictRound, reason, MERGE_TASK)),
+                "conflict round 1: $reason",
+            )
         val capped = "$reason, and no round is left because of CI_CAP=2"
         plan(open, conflict, pushes = 2) shouldBe
             Steps(listOf(WithdrawReady, MakeDraft(capped), Park("review-cap", capped)), capped)
@@ -295,8 +323,14 @@ class PullRequestPlanSpec : FunSpec({
     }
 
     test("a new comment of a person starts the caps again with the same save") {
-        plan(commented, records = listOf(reported(ReportStage.DONE)), pushes = 2).steps().first() shouldBe
-            Save(listOf(inReview, ReviewReset(HEAD)))
+        val steps = plan(commented, records = listOf(reported(ReportStage.DONE)), pushes = 2).steps()
+        steps.dropLast(1) shouldBe
+            listOf(
+                toInReview,
+                WithdrawReady,
+                ResetPushes,
+                Save(listOf(ReviewReset(HEAD), roundFor(HEAD, "issuecomment-8"))),
+            )
     }
 
     test("the mark of a person stays until a later push") {
@@ -330,7 +364,7 @@ class PullRequestPlanSpec : FunSpec({
         plan(open, blocked, markedByPerson, records = reviewed, lastPush = pushed).steps() shouldBe
             listOf(
                 WithdrawReady,
-                StartRound(RoundKind.FIX, HEAD, "unaddressed review findings: verdict BLOCK at 0123456"),
+                *begin(fixed, "unaddressed review findings: verdict BLOCK at 0123456", VERDICT_TASK),
             )
         plan(open, blocked, markedByPerson, records = reviewed + fixed, lastPush = pushed).steps().last() shouldBe
             Park(

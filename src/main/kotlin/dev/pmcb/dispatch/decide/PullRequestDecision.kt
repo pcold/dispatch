@@ -9,6 +9,7 @@ import dev.pmcb.dispatch.github.PullRequest
 import dev.pmcb.dispatch.github.PullRequestState
 import dev.pmcb.dispatch.github.orNull
 import dev.pmcb.dispatch.observed.ObservedPullRequest
+import dev.pmcb.dispatch.observed.Sessions
 import dev.pmcb.dispatch.process.Outcome
 import dev.pmcb.dispatch.state.RoundKind
 import dev.pmcb.dispatch.state.StateRecord
@@ -32,6 +33,13 @@ internal data class PullRequestReading(
     val added: Answer<String>? = null,
     val gate: Outcome? = null,
     val lastPush: Answer<Instant?>? = null,
+    val start: RoundStart? = null,
+)
+
+internal data class RoundStart(
+    val sessions: Answer<Sessions>,
+    val openBlocker: String? = null,
+    val canceledBlocker: String? = null,
 )
 
 internal sealed interface PullRequestDecision {
@@ -42,7 +50,7 @@ internal sealed interface PullRequestDecision {
         val undeclared: String? = null,
     ) : PullRequestDecision
 
-    enum class Read : PullRequestDecision, PullRequestPlan { DIFF, FINDINGS_GATE, LAST_PUSH }
+    enum class Read : PullRequestDecision, PullRequestPlan { DIFF, FINDINGS_GATE, LAST_PUSH, ROUND_START }
 }
 
 internal fun decidePullRequest(input: PullRequestReading, state: TicketState, settings: Settings): PullRequestDecision {
@@ -63,6 +71,9 @@ internal fun decideRefusal(
     return open?.let { OpenPullRequest(atHead, it, state, settings).refusal() }
 }
 
+internal fun findingsOf(pull: PullRequest, settings: Settings) =
+    Findings(pull, settings[Setting.FINDING_LABELS], defersNits = settings[Setting.DEFER_NITS])
+
 private fun columnOf(pull: PullRequest?, branch: String) =
     when {
         pull == null -> PullRequestColumn.UNREADABLE
@@ -81,7 +92,7 @@ private class OpenPullRequest(
 ) {
     private val observed = ObservedPullRequest(input.number, pull)
     private val isConflicting = pull.mergeable == Mergeable.CONFLICTING
-    private val findings = Findings(pull, settings[Setting.FINDING_LABELS], defersNits = settings[Setting.DEFER_NITS])
+    private val findings = findingsOf(pull, settings)
     private val lastRound = state.rounds.lastOrNull()
     private val checked =
         readyCheck(pull, findings, input.head, settings[Setting.REVIEW_CHECKS], lastRound)

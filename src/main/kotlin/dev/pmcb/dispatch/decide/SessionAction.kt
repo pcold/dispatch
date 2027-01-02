@@ -19,5 +19,5 @@ internal sealed interface SessionAction {
 
     data object MergeBase : SessionAction
 
-    data class Resume(val resumes: Int, val reason: String, val answer: String = "") : SessionAction
+    data class Resume(val resumes: Int, val reason: String, val answer: String = "") : SessionAction, PullRequestStep
 }
