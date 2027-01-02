@@ -1069,6 +1069,18 @@ began. A new session moves its issue to In Progress in Linear. This differs from
 - A job also gets `DISPATCH_BRANCH_PREFIX`, which the [local review](#local-review) of a push needs. It does not get
   `DISPATCH_REVIEWS`, because there is no file of reviews.
 
+It can also read what a detached job has done and stop its processes, but no command uses this yet. It reads the exit file,
+the size and the results of the log, whether the session began and why a push was refused. It sends SIGTERM to the whole
+process tree and, after 5 seconds, SIGKILL. The stop fails if a process is still alive 5 seconds later. This differs from
+`dispatch.sh`:
+
+- A job runs while the process of its record has the same start since the same boot. Only if it does not, and the end of
+  the session is not decided, the job is looked up by the session ID in its arguments. So a job whose process was not
+  saved does not get a second session.
+- On Linux the arguments come from `/proc` and on macOS from the system, not from `ps`.
+- An exit file without a number gives no exit code. The session then ends when its processes are gone.
+- A file of the session that cannot be read gives no answer about that session, and not an empty result.
+
 It can also check that `claude` has the skill of [`MODE`](#mode) and install it from the project settings, but no command
 uses this yet. It keeps out every billing variable that the job wrapper keeps out. `dispatch.log` also says if
 `.claude/settings.json` cannot be read, or if a `claude` command was stopped because it took too long.

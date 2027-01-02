@@ -60,6 +60,37 @@ class SessionRecordsSpec : FunSpec({
         }
     }
 
+    test("a job whose process was not saved is found by its session id") {
+        folders {
+            job(LIVING, "s-1")
+            val unsaved = record(pid = 0, start = "")
+
+            engine().isRunning(unsaved) shouldBe true
+            engine().own().getValue("ABC-1").known().record shouldBe record()
+            engine().isRunning(unsaved.copy(session = "s-2")) shouldBe false
+            engine().isRunning(unsaved.copy(isDecided = true)) shouldBe false
+        }
+    }
+
+    test("a job is found under a path that is not ASCII") {
+        folders {
+            job(LIVING, "s-1", "$root/d\u00e9/logs/ABC-1-2")
+
+            engine("d\u00e9").isRunning(record(pid = 0, start = "")) shouldBe true
+            engine("d\u00e9").isRunning(record()) shouldBe true
+        }
+    }
+
+    test("a job without a saved session is found only by its process") {
+        folders {
+            job(LIVING, "")
+
+            engine().isRunning(record().copy(session = "")) shouldBe true
+            engine().isRunning(record(start = "901").copy(session = "")) shouldBe false
+            engine().isRunning(record(pid = 0, start = "").copy(session = "")) shouldBe false
+        }
+    }
+
     test("no folder and no record mean no session") {
         folders {
             engine().read().known() shouldBe Sessions(emptyMap(), emptyList())

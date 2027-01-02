@@ -76,7 +76,9 @@ internal class SessionRecords(settings: Settings, private val processes: Process
         val record = recordJson.decodeFromString<SessionRecord>(file.readText())
         require(record.ticket == file.nameWithoutExtension) { "it is a record of another ticket" }
         val isRunning = record.bootId == boot && processes.startOf(record.pid) == record.processStart
-        return ObservedSession(record, isRunning = isRunning)
+        val found = if (isRunning || record.isDecided) null else processes.jobOf(record.session)
+        val start = found?.let(processes::startOf) ?: return ObservedSession(record, isRunning = isRunning)
+        return ObservedSession(record.copy(pid = found, processStart = start, bootId = boot), isRunning = true)
     }
 }
 
