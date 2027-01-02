@@ -7,6 +7,12 @@ interface ProcessRunner {
     fun run(command: Command): Outcome
 }
 
+internal val billingVariables =
+    setOf(
+        "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+        "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+    )
+
 data class Command(
     val words: List<String>,
     val environment: Map<String, String> = emptyMap(),
@@ -15,6 +21,7 @@ data class Command(
     val timeout: Duration? = null,
     val streamTo: Path? = null,
     val inheritsOutput: Boolean = false,
+    val removed: Set<String> = emptySet(),
 )
 
 data class Outcome(val exitCode: Int?, val output: String = "", val errors: String = "") {

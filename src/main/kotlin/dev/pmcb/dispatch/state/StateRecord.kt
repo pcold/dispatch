@@ -50,9 +50,15 @@ internal data class Review(
     val id: Any get() = ci ?: head
 }
 
+internal sealed interface ReviewMark : StateRecord
+
+@Serializable
+@SerialName("review-start")
+internal data class ReviewStart(override val head: String) : ReviewMark
+
 @Serializable
 @SerialName("review-reset")
-internal data class ReviewReset(override val head: String?) : StateRecord
+internal data class ReviewReset(override val head: String?) : ReviewMark
 
 internal enum class RoundKind { FIX, CONFLICT }
 

@@ -12,11 +12,19 @@ pluginManagement {
             isIgnoreExitValue = arguments.first() == "rev-parse"
         }.standardOutput.asText.get().trim()
     checkout.mkdirs()
-    if (git("rev-parse", "HEAD", version) != "$commit\n$commit") {
+    // The size check must count the same lines with every git configuration, so this patch names the diff algorithm.
+    val patch = file("gradle/diff-algorithm.patch")
+    val patched = "refs/patched/" + git("hash-object", patch.path)
+    val ids = git("rev-parse", "HEAD^", "HEAD", version, patched).lines()
+    if (ids.first() != commit || ids.size != 4 || ids.drop(1).distinct().size != 1) {
         git("init", "-q")
         git("fetch", "-q", "--depth=1", "https://github.com/pcold/gradle-conventions.git", commit)
-        git("checkout", "-q", "--detach", commit)
-        git("update-ref", "refs/tags/$version", commit)
+        git("checkout", "-q", "--force", "--detach", commit)
+        git("apply", "--index", patch.path)
+        val author = arrayOf("-c", "user.name=dispatch", "-c", "user.email=dispatch@localhost")
+        val plain = arrayOf("-c", "commit.gpgSign=false", "-c", "core.hooksPath=/dev/null")
+        git(*author, *plain, "commit", "-q", "-m", "Pin the diff algorithm")
+        listOf("refs/tags/$version", patched).forEach { git("update-ref", it, "HEAD") }
     }
     includeBuild(checkout.path)
 }

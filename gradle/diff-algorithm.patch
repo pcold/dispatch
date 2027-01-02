@@ -1,0 +1,13 @@
+diff --git a/src/main/kotlin/conventions/DiffSizeTask.kt b/src/main/kotlin/conventions/DiffSizeTask.kt
+index 1bd6fb5..aa65624 100644
+--- a/src/main/kotlin/conventions/DiffSizeTask.kt
++++ b/src/main/kotlin/conventions/DiffSizeTask.kt
+@@ -61,7 +61,7 @@ abstract class DiffSizeTask : DefaultTask() {
+ 
+     private fun count(root: Path, mergeBase: String): Int {
+         var total = 0
+-        val fields = Git.require(root.toFile(), "diff", "--numstat", "-z", "-M", mergeBase).split('\u0000')
++        val fields = Git.require(root.toFile(), "diff", "--diff-algorithm=myers", "--numstat", "-z", "-M", mergeBase).split('\u0000')
+         var index = 0
+         while (index < fields.size) {
+             val record = fields[index]
