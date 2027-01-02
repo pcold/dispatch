@@ -45,17 +45,19 @@ internal class RuleTickets(
 
     fun fileAndListWaiting(): List<String> {
         if (settings[Setting.LINEAR_API_KEY] == null) return emptyList()
-        val recurring = pastFindings().groupBy { it.category }.filterKeys(className::matches).filterValues(::recurs)
-        if (recurring.isEmpty()) return emptyList()
         val answer = linear.ask(serializer<RuleData>(), FIND, mapOf("team" to team, "marker" to marker))
         val (teams, issues) = answer.orElse { return logNotAsked(it) }
         val teamId = teams.nodes.firstOrNull()?.id ?: return logNotAsked("it has no team $team")
         if (issues.pageInfo.hasNextPage) return logNotAsked("more issues than the engine reads")
-        return recurring.toSortedMap().flatMap { (category, found) ->
-            val known = issues.nodes.filter { it.hasLine("`$marker$category`") }
-            val issue = known.find { it.isWaiting } ?: create(category, found, known, teamId)
-            listOfNotNull(issue?.identifier?.takeIf { isTicket(it, team) && hasFile(issue, category) })
-        }
+        val filed = issues.nodes.flatMap { issue -> issue.categories(marker).map { it to issue } }
+        val known = filed.groupBy({ it.first }, { it.second })
+        val recurring = pastFindings().groupBy { it.category }.filterKeys(className::matches).filterValues(::recurs)
+        return (known.keys + recurring.keys).sorted().mapNotNull { category ->
+            val earlier = known[category].orEmpty()
+            val issue =
+                earlier.find { it.isWaiting } ?: recurring[category]?.let { create(category, it, earlier, teamId) }
+            issue?.identifier?.takeIf { isTicket(it, team) && hasFile(issue, category) }
+        }.distinct()
     }
 
     private fun pastFindings(): List<PastFinding> =
@@ -170,5 +172,11 @@ private data class RuleIssue(
 ) {
     val isWaiting: Boolean get() = archivedAt == null && state.stateType.isBeforeStart
 
-    fun hasLine(line: String): Boolean = description.orEmpty().lines().any { it.trimEnd() == line }
+    fun categories(marker: String): Set<String> {
+        val lines = description.orEmpty().lines().map { it.trimEnd() }
+        return lines.filter { it.startsWith("`$marker") && it.endsWith("`") }
+            .map { it.removeSurrounding("`").removePrefix(marker) }
+            .filter(className::matches)
+            .toSet()
+    }
 }

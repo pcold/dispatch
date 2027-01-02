@@ -147,18 +147,15 @@ class RuleTicketsSpec : FunSpec({
             listOf("", "other", "Naming", "two words", "logic-error", "../naming").forEach { found(it, 1, 2, 3) }
 
             filed().shouldBeEmpty()
-
-            server.posts.shouldBeEmpty()
         }
     }
 
-    test("pull requests without findings file nothing and Linear is not asked") {
+    test("pull requests without findings file nothing") {
         ruleTest {
             filed().shouldBeEmpty()
             pulls += listOf(reviewed(1), reviewed(2))
             filed().shouldBeEmpty()
 
-            server.posts.shouldBeEmpty()
             log.shouldBeEmpty()
         }
     }
@@ -181,6 +178,7 @@ class RuleTicketsSpec : FunSpec({
             filed(Setting.LINEAR_API_KEY to "").shouldBeEmpty()
 
             gitHub.calls.shouldBeEmpty()
+            server.posts.shouldBeEmpty()
             log.shouldBeEmpty()
         }
     }
@@ -250,15 +248,43 @@ class RuleTicketsSpec : FunSpec({
         }
     }
 
-    test("a rule issue in the archive or the trash is declined and not queued") {
+    test("a waiting rule ticket is listed also if its category does not recur any more") {
         ruleTest {
             found("naming", 1, 2)
             file()
-            fileOf("ABC-101").deleteExisting()
+            file(Setting.RULE_AFTER_DEFECTS to "0") shouldBe listOf("ABC-101")
+
+            pulls.clear()
+            file() shouldBe listOf("ABC-101")
+
+            gitHub.answer = { Outcome(1, errors = "HTTP 502\n") }
+            file() shouldBe listOf("ABC-101")
+
+            close("started")
+            file().shouldBeEmpty()
+        }
+    }
+
+    test("an issue with the markers of two categories is listed once") {
+        ruleTest {
+            val text = "`${MARKER}docs`\n`${MARKER}naming`"
+            server.filed += FiledIssue("a", "ABC-1", TITLE, text)
+
+            file() shouldBe listOf("ABC-1")
+        }
+    }
+
+    test("a rule issue in the archive or the trash is declined and only a person deletes its ticket file") {
+        ruleTest {
+            found("naming", 1, 2)
+            file()
             server.filed += server.filed.removeLast().copy(archivedAt = "2026-01-03T00:00:00.000Z")
 
             file().shouldBeEmpty()
+            fileOf("ABC-101").readText() shouldStartWith TITLE
 
+            fileOf("ABC-101").deleteExisting()
+            file().shouldBeEmpty()
             fileOf("ABC-101").exists() shouldBe false
             server.filed.size shouldBe 1
         }
