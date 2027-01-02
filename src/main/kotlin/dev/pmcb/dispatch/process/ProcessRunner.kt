@@ -16,8 +16,10 @@ data class Command(
     val environment: Map<String, String> = emptyMap(),
     val directory: Path? = null,
     val input: String = "",
+    val inputFrom: Path? = null,
     val timeout: Duration? = null,
     val streamTo: Path? = null,
+    val errorsTo: Path? = null,
     val inheritsOutput: Boolean = false,
     val removed: Set<String> = emptySet(),
 )

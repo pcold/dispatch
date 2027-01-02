@@ -28,7 +28,7 @@ diffSize { testGlobs = listOf("**/src/test/**", "tests/**", "gradlew*", "gradle/
 // It would write to the git config that all worktrees of a clone share, and replace the hooks of a dispatcher.
 tasks.installGitHooks { enabled = false }
 
-distributions.main { contents { from("local-review.mjs") } }
+distributions.main { contents { from("local-review.mjs", "build-lock.sh", "kill-tree.sh") } }
 
 tasks.startScripts {
     // The JVM cannot set the umask of dispatch.sh, and reads and prints file names in the encoding of the locale.
@@ -40,7 +40,7 @@ tasks.test {
     environment("LC_ALL", "C.UTF-8")
     inputs.files(tasks.installDist, "tests/run.sh", ".dispatch/config.sh", "example/config.sh", "example/machine.sh")
     inputs.files("README.md", "local-review.mjs", "gradle/diff-algorithm.patch", "gradle.properties")
-    inputs.files("tests/linear.graphql", "transitions.txt", "git-hook.sh", "dispatch.sh")
+    inputs.files("tests/linear.graphql", "transitions.txt", "git-hook.sh", "dispatch.sh", "subscription-only.sh")
     systemProperty("launcher", tasks.installDist.get().destinationDir.resolve("bin/dispatch").path)
 }
 

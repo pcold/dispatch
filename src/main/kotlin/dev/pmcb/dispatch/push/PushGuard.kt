@@ -9,6 +9,7 @@ import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.createDirectories
 import kotlin.io.path.deleteRecursively
 import kotlin.io.path.isExecutable
+import kotlin.io.path.isRegularFile
 import kotlin.io.path.moveTo
 import kotlin.io.path.readText
 import kotlin.io.path.setPosixFilePermissions
@@ -25,6 +26,9 @@ private val script by lazy {
     checkNotNull(PushGuard::class.java.getResource("/push-guard-hook.sh")) { "no hook" }.readText()
 }
 
+internal fun isPushGuard(hook: Path): Boolean =
+    hook.isRegularFile() && hook.isExecutable() && hook.readText() == script
+
 internal class PushGuard(private val runner: ProcessRunner, home: Path, ticket: String) {
     private val folder = home.resolve("push-guard").resolve(ticket)
 
@@ -36,13 +40,11 @@ internal class PushGuard(private val runner: ProcessRunner, home: Path, ticket: 
         git.read("config", "-f", config, "--replace-all", "push.default", "simple")
         val ofProject = worktree.resolve(git.read("rev-parse", "--git-path", "hooks").removeSuffix("\n"))
         val needed = hooks + frequentHooks.filter { ofProject.resolve(it).isExecutable() }
-        needed.map(installed::resolve).filterNot(::isIntact).forEach(::replace)
+        needed.map(installed::resolve).filterNot(::isPushGuard).forEach(::replace)
     }
 
     @OptIn(ExperimentalPathApi::class)
     fun remove() = folder.deleteRecursively()
-
-    private fun isIntact(hook: Path) = hook.isExecutable() && hook.readText() == script
 
     private fun replace(hook: Path) {
         val copy = folder.resolve("hook.tmp")
