@@ -28,9 +28,9 @@ class SystemProcessRunner(environment: Map<String, String>) : ProcessRunner {
 
     @Suppress("CaughtExceptionLogging") // -- the caller gets the exit code that a shell gives for a missing program
     private fun run(command: Command, files: Path): Outcome {
-        val input = files.resolve("input").apply { writeText(command.input) }
+        val input = command.inputFrom ?: files.resolve("input").apply { writeText(command.input) }
         val output = command.streamTo ?: files.resolve("output")
-        val errors = files.resolve("errors")
+        val errors = command.errorsTo ?: files.resolve("errors")
         val builder = ProcessBuilder(command.words).directory(command.directory?.toFile())
         builder.redirectInput(input.toFile()).redirectOutput(output.toFile()).redirectError(errors.toFile())
         if (command.inheritsOutput) builder.redirectOutput(Redirect.INHERIT).redirectError(Redirect.INHERIT)
@@ -39,13 +39,15 @@ class SystemProcessRunner(environment: Map<String, String>) : ProcessRunner {
             try {
                 builder.start()
             } catch (error: IOException) {
+                command.errorsTo?.writeText("${error.message}\n")
                 return Outcome(127, errors = "${error.message}\n")
             }
         val exitCode = exitCodeOf(process, command)
-        return Outcome(exitCode, if (command.streamTo == null) textOf(output) else "", textOf(errors))
+        return Outcome(exitCode, textOf(output, command.streamTo), textOf(errors, command.errorsTo))
     }
 
-    private fun textOf(file: Path): String = if (file.exists()) file.readText() else ""
+    private fun textOf(file: Path, ofCaller: Path?): String =
+        if (ofCaller == null && file.exists()) file.readText() else ""
 
     private fun exitCodeOf(process: Process, command: Command): Int? {
         val limit = command.timeout ?: return process.waitFor()

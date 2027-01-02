@@ -5,10 +5,12 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.longs.shouldBeLessThan
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
+import io.kotest.matchers.string.shouldContain
 import java.time.Duration
 import java.time.Instant
 import kotlin.io.path.exists
 import kotlin.io.path.readText
+import kotlin.io.path.writeText
 import kotlin.jvm.optionals.getOrNull
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -55,6 +57,31 @@ class SystemProcessRunnerSpec : FunSpec({
             SystemProcessRunner(mapOf(path)).run(command) shouldBe Outcome(0)
 
             file.readText() shouldBe "first\nsecond\n"
+        }
+    }
+
+    test("a command reads a file of its caller and writes its errors to another one while it runs") {
+        sandbox {
+            val input = root.resolve("input").apply { writeText("text\n") }
+            val errors = root.resolve("errors")
+            val script = "echo first >&2; until grep -q first '$errors'; do sleep 0.02; done; cat"
+            val command = Command(shell(script), inputFrom = input, errorsTo = errors, timeout = 20_000.milliseconds)
+
+            SystemProcessRunner(mapOf(path)).run(command) shouldBe Outcome(0, "text\n")
+
+            errors.readText() shouldBe "first\n"
+            input.readText() shouldBe "text\n"
+        }
+    }
+
+    test("the file for the errors says that a program is missing") {
+        sandbox {
+            val errors = root.resolve("errors")
+            val command = Command(listOf("no-such-program-of-dispatch"), errorsTo = errors)
+
+            SystemProcessRunner(mapOf(path)).run(command).exitCode shouldBe 127
+
+            errors.readText() shouldContain "no-such-program-of-dispatch"
         }
     }
 

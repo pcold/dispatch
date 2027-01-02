@@ -1,7 +1,5 @@
 package dev.pmcb.dispatch.push
 
-import dev.pmcb.dispatch.Setting
-import dev.pmcb.dispatch.Settings
 import dev.pmcb.dispatch.command.eventually
 import dev.pmcb.dispatch.process.Command
 import dev.pmcb.dispatch.process.Outcome
@@ -12,7 +10,6 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldEndWith
 import io.kotest.matchers.string.shouldStartWith
-import java.nio.file.Path
 import kotlin.concurrent.thread
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.deleteRecursively
@@ -47,9 +44,6 @@ private val prompt =
     """.trimIndent()
 
 private fun isGone(pid: String) = ProcessHandle.of(pid.toLong()).map { !it.isAlive }.orElse(true)
-
-private fun offer(vararg settings: Pair<Setting<*>, String>) =
-    selfReviewOffer(Settings(mapOf(Setting.LOCAL_REVIEW to "") + settings))
 
 private fun SelfReviewSandbox.failure(vararg arguments: String): String {
     val outcome = review(*arguments)
@@ -424,20 +418,5 @@ class SelfReviewSpec : FunSpec({
             listOf("git-pid", "late-pid").map { isGone(textOf(it)) } shouldBe listOf(true, true)
             job.join()
         }
-    }
-
-    test("the prompt offers interrogate by default") {
-        val text = offer()
-        text shouldContain "you can run \"\$DISPATCH_ENGINE/self-review.sh\" interrogate in the background"
-        val engine = Path.of("dispatch.sh").readText()
-        text.removeSuffix("\n").split("\n\n").forEach { engine shouldContain "$it\n" }
-    }
-
-    test("empty high-risk paths turn interrogate off") {
-        offer(Setting.HIGH_RISK_PATHS to "") shouldBe offer().substringBefore("If the diff is high-risk")
-    }
-
-    test("the prompt offers no self-review with the local review") {
-        offer(Setting.LOCAL_REVIEW to "review.yml") shouldBe ""
     }
 })

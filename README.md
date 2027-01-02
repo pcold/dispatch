@@ -1042,6 +1042,21 @@ reads the pull request, its merge base and the blockers, and must wait for a fre
 - The prompt names the new input until a session reports ready or parks. Unlike in `dispatch.sh`, a session that reports
   `stuck` does not end this.
 
+It can also write the prompt of a session, with the same text as `dispatch.sh` for the same inputs. No command uses this
+yet.
+
+It can also run one session in a job wrapper, as `job.sh` does, but no command uses this yet. The wrapper runs detached,
+in a process group of its own, so it goes on after the process that started it ends. It writes the same exit codes: 97 if
+the worktree is missing, and 98 if the session did not start, with the reason in the `.stderr` file of the session. This
+differs from `dispatch.sh`:
+
+- The names of the billing variables are part of the program, so there is no list that can be missing. Every variable
+  whose name starts with `ANTHROPIC_`, `CLAUDE_CODE_USE_` or `CLAUDE_CODE_API_KEY` is kept out of the session.
+- A session also does not start if `GIT_CONFIG_COUNT` or `DISPATCH_GIT_CONFIG_COUNT` is not a number, if its prompt is
+  missing while `MODE` is empty, or if its job comes from a newer version of the engine.
+- `build-lock.sh` and `kill-tree.sh` stay bash, because sessions call the first one by its path. The installation has a
+  copy of both, so `"$DISPATCH_ENGINE/build-lock.sh"` works there too.
+
 It can also decide two questions of a session by rule, which `dispatch.sh` parks as `awaiting-human`. No command uses this
 yet. The session reports `DISPATCH_RESULT: parked <code>` and is resumed with the answer. As with the other
 [reasons](#parked-tickets), `stuck <code>` counts the same, and text can follow the code:
