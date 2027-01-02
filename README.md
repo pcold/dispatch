@@ -428,7 +428,8 @@ the engine leaves it alone, and it must be resolved as any other thread.
 
 **Log.** `findings.jsonl` in `DISPATCH_HOME` has one line for each finding that the engine has seen in a pull request that a
 session reported as ready, also if it is resolved. The fields are `ticket`, `pr`, `severity`, `category`, `at` and `url`.
-`category` is the tag of the review, such as `naming`, and is empty for a finding without one.
+`category` is the tag of the review, such as `naming`. It is empty for a finding without one, or with a tag that has
+other characters than the letters `a` to `z`, such as `logic-error`.
 
 ### Rules against recurring findings
 
@@ -438,8 +439,9 @@ lint, a formatter, a test or a harness rule. This needs a [Linear API key](#line
 - The engine counts the pull requests in `findings.jsonl` that have a finding of the category. It files the ticket once
   `RULE_AFTER_NITS` of them have a `NIT`, or `RULE_AFTER_DEFECTS` of them have a finding with another label. Several
   findings in one pull request count once.
-- Findings without a category, or with the category `other`, do not count, because they are not one class of problem. The
-  shared review tags only NITs at the moment, so `RULE_AFTER_DEFECTS` has no effect until it also tags the others.
+- Findings without a category, or with the category `other`, do not count, because they are not one class of problem.
+  `dispatch.sh` reads only tags of plain letters, so a finding with a tag such as `logic-error` has no category there. The
+  [Kotlin port](#kotlin-port) reads these tags too.
 - The ticket is a Linear issue of `LINEAR_TEAM` with the priority Urgent, and links the latest 20 findings and their pull
   requests. The engine writes it to `tickets/` and puts it on the first line of the queue.
 - A category has one ticket at a time. While its issue is open, new findings do not count. The same applies for good if
@@ -1111,6 +1113,11 @@ completion count. A failed request is tried again the next time, not after an ho
 the archive or the trash, its ticket stays queued and the engine writes a missing or empty ticket file again, also if the
 category does not recur any more.
 
+It knows each category that the shared review gives a `DEFECT` or a `NIT`, also one with a hyphen such as `logic-error`,
+which `dispatch.sh` ignores. Any other tag after the severity of a finding, or in the marker line of a rule issue, counts
+for no rule. Each time, `dispatch.log` then has the tag, and the number of its findings with a link to the latest one, or
+the rule issue.
+
 The engine finds the issues of a category by a line of their description that has only the marker in backticks, such as
 `` `dispatch-rule:<owner>/<repo>:naming` ``. Do not change that line, unless `GH_REPO` changes. Then put the new value
 into the line of every rule issue, also of the canceled and completed ones. The rule issues that `dispatch.sh` filed
@@ -1177,6 +1184,11 @@ check each request to Linear against `tests/linear.graphql`.
 `./gradlew installDist` writes `build/install/dispatch/bin/dispatch`, which runs Java in a UTF-8 locale.
 `./gradlew check` runs the tests, lint and the checks below. It needs `origin/main`, JDK 25, and JDK 21 for
 [its plugins](https://github.com/pcold/gradle-conventions).
+
+The categories of findings are in `Category.kt`. `check` fails if they differ from the lists in
+[review-categories.ts](src/test/resources/dev/pmcb/dispatch/github/review-categories.ts), a copy of those in
+`pcold/actions`. If a list changes there, update both files. `check` does not read `pcold/actions` itself, so until then
+only the log shows a new category.
 
 [tests/kotlin-test-map.tsv](tests/kotlin-test-map.tsv) has a line for each ported bash test: its name, a tab, and the
 Kotlin tests that replace it, as `<spec class>#<test name>` with commas between them. `check` fails if one of these did

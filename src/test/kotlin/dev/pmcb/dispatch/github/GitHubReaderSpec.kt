@@ -178,8 +178,8 @@ class GitHubReaderSpec : FunSpec({
 
         gitHub.reader().reviewHistory().known() shouldBe
             listOf(
-                PastFinding(7, "DEFECT", "naming", link("discussion_r1"), Instant.parse(REVIEWED_AT)),
-                PastFinding(7, "NIT", "", link("issuecomment-12"), Instant.parse(REVIEWED_AT)),
+                PastFinding(7, "DEFECT", NitCategory.NAMING, link("discussion_r1"), Instant.parse(REVIEWED_AT)),
+                PastFinding(7, "NIT", null, link("issuecomment-12"), Instant.parse(REVIEWED_AT)),
             )
     }
 

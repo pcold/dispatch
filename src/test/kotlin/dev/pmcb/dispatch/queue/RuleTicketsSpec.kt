@@ -7,11 +7,13 @@ import dev.pmcb.dispatch.Setting
 import dev.pmcb.dispatch.github.FakeGitHub
 import dev.pmcb.dispatch.github.finding
 import dev.pmcb.dispatch.github.history
+import dev.pmcb.dispatch.github.link
 import dev.pmcb.dispatch.github.reviewed
 import dev.pmcb.dispatch.process.Outcome
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.engine.spec.tempdir
 import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.string.shouldStartWith
@@ -144,9 +146,66 @@ class RuleTicketsSpec : FunSpec({
 
     test("a category that is no class of problem files nothing") {
         ruleTest {
-            listOf("", "other", "Naming", "two words", "logic-error", "../naming").forEach { found(it, 1, 2, 3) }
+            listOf("", "other", "Naming", "two words", "../naming").forEach { found(it, 1, 2, 3) }
 
             filed().shouldBeEmpty()
+        }
+    }
+
+    test("a category with a hyphen files a ticket and is found again by its marker") {
+        ruleTest {
+            found("logic-error", 1, 2)
+
+            file() shouldBe listOf("ABC-101")
+            file() shouldBe listOf("ABC-101")
+
+            server.filed.single().title shouldBe "${TITLE}logic-error"
+            fileOf("ABC-101").readText().lines() shouldContain "`${MARKER}logic-error`"
+        }
+    }
+
+    test("findings with an unknown category are logged with their number and the latest one") {
+        ruleTest {
+            found("new-one", 2, 1)
+            found("new-one", 3, severity = "NIT", day = 9)
+            found("Docs\u0007", 4)
+            found("", 5, 6)
+            found("other", 5, 6)
+
+            filed().shouldBeEmpty()
+
+            val start = "rules: cannot parse the category"
+            log shouldBe
+                listOf(
+                    "$start \"new-one\", findings that count for no rule: 3, the latest: ${link("r3")}",
+                    "$start \"Docs \", findings that count for no rule: 1, the latest: ${link("r4")}",
+                )
+        }
+    }
+
+    test("an unknown category in a marker line is logged and its issue is no rule ticket") {
+        ruleTest {
+            val lines = listOf("namings", "", "other", "docs").joinToString("\n") { "`$MARKER$it`" }
+            server.filed += FiledIssue("a", "ABC-1", TITLE, lines, state = "canceled")
+            server.filed += FiledIssue("b", "ABC-2", TITLE, "`${MARKER}Logic-error`")
+
+            file().shouldBeEmpty()
+
+            log shouldBe
+                listOf("namings" to 1, "" to 1, "Logic-error" to 2).map { (tag, number) ->
+                    "rules: cannot parse the category \"$tag\" in the marker line of ABC-$number"
+                }
+        }
+    }
+
+    test("a line that only starts and ends like a marker line is not logged") {
+        ruleTest {
+            val lines = listOf("`${MARKER}naming` is checked by `lint.sh`", "`$MARKER` or `${MARKER}docs`")
+            server.filed += FiledIssue("a", "ABC-1", "Follow-up", lines.joinToString("\n"))
+
+            file().shouldBeEmpty()
+
+            log.shouldBeEmpty()
         }
     }
 
