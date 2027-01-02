@@ -45,7 +45,7 @@ private val resultLine =
 private val blanks = Regex("[ \t]+")
 
 private class EarlierReview(line: String) {
-    private val fields = line.trim().split(blanks)
+    private val fields = line.trim(' ', '\t').split(blanks)
     val push = fields.firstOrNull()
     val diff = fields.getOrNull(1)
     val isBlocking = fields.drop(2) == listOf(BLOCKING)
@@ -122,7 +122,7 @@ internal class SelfReview(
         val pushed = linesOf(guard.resolve("pushes")).lastOrNull().orEmpty().trim().ifEmpty { "none" }
         val records = guard.resolve("self-reviews")
         val saved = if (records.exists()) records.readText() else ""
-        val earlier = saved.lines().map(::EarlierReview).filter { it.push == pushed }
+        val earlier = saved.split('\n').map(::EarlierReview).filter { it.push == pushed }
         requireRoom(earlier, diff)
         if (kind == INTERROGATE) requireHighRisk(git)
         log("self-review ${earlier.size + 1} before this push ($kind)")
