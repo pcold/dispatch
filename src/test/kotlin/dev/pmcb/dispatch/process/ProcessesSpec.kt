@@ -180,6 +180,19 @@ class ProcessesSpec : FunSpec({
         }
     }
 
+    test("a child that a process starts after SIGTERM is killed even if the process ends before SIGKILL") {
+        val folder = tempdir().toPath()
+        RunningJobs(folder).use { jobs ->
+            val late = "late() { (trap '' TERM; exec sleep 60) & echo \$! > '$folder/late'; sleep 1; exit; }"
+            val root = jobs.start("$late; trap late TERM; echo \$\$ > '$folder/root'; while :; do sleep 0.1; done")
+            jobs.startedIn("root") shouldBe root
+
+            Processes().stop(listOf(root)) shouldBe true
+
+            listOf(root, jobs.startedIn("late")).map(::isAlive) shouldBe listOf(false, false)
+        }
+    }
+
     test("a stop fails if a process is still alive after SIGKILL") {
         RunningJobs(tempdir().toPath()).use { jobs ->
             val pid = jobs.start("sleep 60; :")

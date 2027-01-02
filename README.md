@@ -1075,8 +1075,9 @@ the size and the results of the log, whether the session began and why a push wa
 process tree and, after 5 seconds, SIGKILL. The stop fails if a process is still alive 5 seconds later. This differs from
 `dispatch.sh`:
 
-- A job runs while the process of its record has the same start since the same boot. Only if it does not, the job is
-  looked up by the session ID in its arguments. So a job whose process was not saved does not get a second session.
+- A job runs while the process of its record has the same start since the same boot. Only if it does not, and the end of
+  the session is not decided, the job is looked up by the session ID in its arguments. So a job whose process was not
+  saved does not get a second session.
 - On Linux the arguments come from `/proc` and on macOS from the system, not from `ps`.
 - An exit file without a number gives no exit code. The session then ends when its processes are gone.
 - A file of the session that cannot be read gives no answer about that session, and not an empty result.
