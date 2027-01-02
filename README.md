@@ -1000,6 +1000,8 @@ of `dispatch.sh` to the records on the pull request, with two differences. If th
 still BLOCK after `REVIEW_CAP` reviews, the ticket gets one more fix round and one more review, unless a DEFECT is back or
 the count did not drop. And a damaged record of any kind parks the ticket, because nobody can tell whether it was a
 review. The caller says when a new comment or another input starts the count again.
+It can also decide the [ready check](#ready-check) and the next action of a pull request, but no command uses this yet.
+A test compares its table of actions with the one in this file. The caller says whether a local review has started.
 
 It can also decide two questions of a session by rule, which `dispatch.sh` parks as `awaiting-human`. No command uses this
 yet. The session reports `DISPATCH_RESULT: parked <code>` and is resumed with the answer. As with the other
@@ -1036,18 +1038,16 @@ Without a pull request it needs `LINEAR_API_KEY`. Before the event leaves, a rec
 It can also install the [push guard](#files-in-dispatch_home), with its own hook files, and run as its `pre-push` hook.
 No command uses this yet, and `dispatch.sh` does not accept these hooks. Do not use them for a session yet, because they
 run no [local review](#local-review) and do not check that the reviews make progress. So the hook refuses each push of a
-branch while `LOCAL_REVIEW` is set. They keep the count of the pushes in `pushes` and `refused`, the files of
-`git-hook.sh`. Unlike that one, this hook refuses a push if a variable that it needs is missing, and a `CI_CAP` or
-`REVIEW_CAP` that is not set has its default. If the session's locale is not UTF-8, the project's `pre-push` hook gets
-`LC_ALL=C.UTF-8`.
+branch while `LOCAL_REVIEW` is set. They count the pushes in `pushes` and `refused`, the files of `git-hook.sh`. Unlike
+that one, this hook refuses a push if a variable that it needs is missing, and an unset `CI_CAP` or `REVIEW_CAP` has its
+default. If the session's locale is not UTF-8, the project's `pre-push` hook gets `LC_ALL=C.UTF-8`.
 
 The hook refuses a push to a branch that is not one of the ticket, such as `dispatch/abc-1-x` for `ABC-1`, and also its
-deletion. It applies `REVIEW_CAP` to the local reviews and those of the CI together. They are those of all open and closed
-pull requests of the ticket, which the hook finds by their branch or a title that starts with `ABC-1:`. Merged pull
-requests and those of forks do not count. Before it counts, it records each new review of the CI on the newest of these
-pull requests. If the CI starts to count again because its summary was deleted, its reviews count in addition to those
-before. The hook refuses the push if GitHub or Linear gives no complete answer, or if a record is damaged and the reviews
-did not start again after it. `status` shows the count and the DEFECTs of the same history, but records nothing.
+deletion. It applies `REVIEW_CAP` to the local reviews and those of the CI together, on all open and closed pull
+requests of the ticket. It finds them by their branch or by a title that starts with `ABC-1:`. Merged ones and those of
+forks do not count. First, it records each new CI review on the newest one. If the summary of the CI was deleted, its
+new reviews add to those before. The hook refuses the push if GitHub or Linear gives no complete answer, or if a record
+is damaged and the reviews did not start again after it. `status` shows the same count, but records nothing.
 
 Its Linear client reads and writes only records so far. Unlike `dispatch.sh`, it and the webhook ignore proxy variables
 such as `HTTPS_PROXY`. The Kotlin tests check each request to Linear against `tests/linear.graphql`.

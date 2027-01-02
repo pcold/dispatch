@@ -1,11 +1,14 @@
 package dev.pmcb.dispatch.state
 
 import dev.pmcb.dispatch.OwnComment
+import dev.pmcb.dispatch.github.CommentAnchor
 import dev.pmcb.dispatch.github.EARLY
 import dev.pmcb.dispatch.github.FIX
 import dev.pmcb.dispatch.github.HEAD
 import dev.pmcb.dispatch.github.RECORD_HEADER
+import dev.pmcb.dispatch.github.anchorOf
 import dev.pmcb.dispatch.github.summaryId
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
@@ -27,7 +30,7 @@ internal fun ciReview(pullRequest: Int, number: Int, head: String, defects: Int)
     Review(head, ciNumber(pullRequest, number), defects, isRepeated = false, text = "")
 
 private fun ciNumber(pullRequest: Int, number: Int) =
-    CiNumber(pullRequest, number.toLong(), summaryId(pullRequest), number)
+    CiNumber(pullRequest, number.toLong(), CommentAnchor(summaryId(pullRequest)), number)
 
 private val waiting =
     EventBody("ABC-1-stuck-9", 1_767_323_045, EventType.STUCK, "ABC-1", pr = "", sha = "", note = "\"x\"\n")
@@ -39,10 +42,10 @@ internal val everyKind: List<StateRecord> =
         localReview(HEAD, defects = 1).copy(at = noon, verdict = "BLOCK", model = "opus"),
         Review(HEAD, ciNumber(7, 2), defects = 3, isRepeated = true, text = "- a.sh:5: \"x\"\n```\n{}\n$RECORD_HEADER"),
         localReview(HEAD, defects = 2)
-            .copy(found = listOf(Defect("a.sh:5", "discussion_r1", isRepeated = true), Defect(null))),
+            .copy(found = listOf(Defect("a.sh:5", CommentAnchor("discussion_r1"), isRepeated = true), Defect(null))),
         ReviewReset(HEAD),
         Round(HEAD, RoundKind.FIX, number = 1, isForCommentsOnly = true),
-        Round(HEAD, RoundKind.CONFLICT, number = 2, isForCommentsOnly = false),
+        Round(HEAD, RoundKind.CONFLICT, number = 2, isForCommentsOnly = false, listOf(CommentAnchor("discussion_r1"))),
         Resumes(head = null, count = 0),
         Attempt(HEAD, number = 4, isAskedForEdgeCases = true),
         Parked(HEAD, "awaiting-human", "Which key, \u0000 <!-- 🤖 --> or @b?", inputs),
@@ -133,6 +136,11 @@ class StateRecordSpec : FunSpec({
         recordOf(line) shouldBe localReview(HEAD, defects = 2)
     }
 
+    test("a round without its comments is read as one that had none") {
+        val line = """{"kind":"round","head":"$HEAD","of":"FIX","number":1,"isForCommentsOnly":true}"""
+        recordOf(line) shouldBe Round(HEAD, RoundKind.FIX, 1, isForCommentsOnly = true)
+    }
+
     test("tokens are redacted in every text of a record") {
         val tokens = listOf("ghp_secret1", "gho_a-b_c", "github_pat_11AB_c", "sk-ant-oat01-x_y")
         tokens.forEach { token ->
@@ -146,6 +154,38 @@ class StateRecordSpec : FunSpec({
             records.forEach { it.toLine() shouldNotContain token }
             recordOf(records.first().toLine()) shouldBe
                 Parked(HEAD, "blocked-by:[redacted]", "A or [redacted]?", inputs = null)
+        }
+    }
+
+    test("every identifier is the same after it is written and read") {
+        val body = EventBody("ABC-1-ready-7-$HEAD", 1, EventType.READY, "ABC-1", pr = "7", sha = HEAD, note = "")
+        val anchors =
+            listOf("issuecomment-8", "discussion_r1", "pullrequestreview-5")
+                .map { anchorOf("https://github.com/o/flight_tracker/pull/7#$it") }
+        anchors.map { it.text }.shouldContainExactly("issuecomment-8", "discussion_r1", "pullrequestreview-5")
+        listOf(
+            ciReview(7, 2, HEAD, defects = 3).copy(found = anchors.map { Defect("a.sh:5", it) }),
+            Round(HEAD, RoundKind.FIX, 1, isForCommentsOnly = true, anchors),
+            Parked(HEAD, "blocked-by:ABC-2", "", inputs),
+            SentEvent(HEAD, body.id, isSent = false, body),
+            SentEvent(HEAD, "ABC-1-parked-4-1767323045", isSent = true),
+        ).forEach { withClue(it) { recordOf(it.toLine()) shouldBe it } }
+    }
+
+    test("a comment is recorded as a plain text") {
+        val found = listOf(Defect("a.sh:5", CommentAnchor("discussion_r1")))
+        localReview(HEAD, defects = 1).copy(found = found).toLine() shouldContain
+            """{"place":"a.sh:5","comment":"discussion_r1"}"""
+    }
+
+    test("only the anchor of a comment is the identity of one") {
+        val token = "ghp_secret1"
+        listOf("", "x", token, "issuecomment-", "issuecomment-8 $token", "$token-8", "discussion_r8#").forEach {
+            withClue(it) {
+                shouldThrow<IllegalArgumentException> { CommentAnchor(it) }
+                val line = Round(HEAD, RoundKind.FIX, 1, isForCommentsOnly = true, listOf(anchorOf("#issuecomment-8")))
+                recordOf(line.toLine().replace("issuecomment-8", it)).shouldBeNull()
+            }
         }
     }
 

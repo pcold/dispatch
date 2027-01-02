@@ -7,7 +7,7 @@ private val statusFormat = Regex("^\\*\\*Review (running|incomplete)\\*\\* at ")
 private val traces = listOf("<!-- claude-review-", "**Verdict: ")
 
 internal data class CiSummary(
-    val anchor: String,
+    val anchor: CommentAnchor,
     val head: String,
     val number: Int,
     val defects: Int,
@@ -15,7 +15,7 @@ internal data class CiSummary(
 )
 
 internal data class DefectComment(val place: String?, val url: String, val body: String) {
-    val anchor: String get() = url.anchor
+    val anchor: CommentAnchor get() = anchorOf(url)
 }
 
 internal val PullRequest.ciSummary: Answer<CiSummary?>
@@ -35,16 +35,14 @@ internal val PullRequest.ciSummary: Answer<CiSummary?>
         if (head == null || number == null || defects == null) {
             return Answer.Missing("the summary of the review cannot be read: ${comment.url}")
         }
-        val isMarkedRepeated = history?.endsWith(" repeated-defect -->") == true
-        return Answer.Known(CiSummary(comment.url.anchor, head, number, defects, isMarkedRepeated = isMarkedRepeated))
+        val isMarked = history?.endsWith(" repeated-defect -->") == true
+        return Answer.Known(CiSummary(anchorOf(comment.url), head, number, defects, isMarkedRepeated = isMarked))
     }
 
 internal val PullRequest.defectComments: List<DefectComment>
     get() =
         threads.nodes.flatMap { thread -> thread.first.nodes.mapNotNull { defectIn(it, thread.place) } } +
             comments.nodes.mapNotNull { defectIn(it, place = null) }
-
-private val String.anchor: String get() = substringAfterLast('#')
 
 private fun defectsIn(lines: List<String>): Int? {
     val count = lines.mapNotNull(defectsFormat::matchEntire).lastOrNull()

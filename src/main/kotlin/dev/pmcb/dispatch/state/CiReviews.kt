@@ -48,9 +48,9 @@ private fun reviewOf(summary: CiSummary, content: PullRequest, last: Review?, st
     )
 }
 
-private fun CiNumber.isOf(other: CiSummary): Boolean = summary == other.anchor && numberInSummary == other.number
+private fun CiNumber.isOf(other: CiSummary): Boolean = summary == other.anchor && summaryNumber == other.number
 
 private fun CiSummary.numberAfter(last: CiNumber?): Long {
-    val seen = last?.takeIf { it.summary == anchor && it.numberInSummary < number }?.numberInSummary ?: 0
+    val seen = last?.takeIf { it.summary == anchor && it.summaryNumber < number }?.summaryNumber ?: 0
     return (last?.number ?: 0L) + number - seen
 }

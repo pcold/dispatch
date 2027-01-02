@@ -74,8 +74,7 @@ internal class PrePush(
         val required = listOf(Setting.BASE_BRANCH, Setting.GH_REPO).associateWith { valueOf("DISPATCH_${it.name}") }
         val caps = listOf(Setting.CI_CAP, Setting.REVIEW_CAP)
         val optional = caps.associateWith { variables["DISPATCH_${it.name}"].orEmpty() }
-        val key = variables["LINEAR_API_KEY"].orEmpty()
-        return Settings(required + optional + (Setting.LINEAR_API_KEY to key)).apply {
+        return Settings(required + optional + (Setting.LINEAR_API_KEY to variables["LINEAR_API_KEY"].orEmpty())).apply {
             (required.keys + caps).forEach(::validate)
         }
     }

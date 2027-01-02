@@ -4,6 +4,7 @@ import dev.pmcb.dispatch.FakeLinear
 import dev.pmcb.dispatch.Linear
 import dev.pmcb.dispatch.Secret
 import dev.pmcb.dispatch.github.Answer
+import dev.pmcb.dispatch.github.CommentAnchor
 import dev.pmcb.dispatch.github.EARLY
 import dev.pmcb.dispatch.github.FIX
 import dev.pmcb.dispatch.github.FakeGitHub
@@ -133,7 +134,7 @@ class CiReviewsSpec : FunSpec({
             renameRepository()
             val second = update().known().reviews.last()
             second.ci?.number shouldBe 4
-            second.found.single().comment shouldBe "discussion_r2"
+            second.found.single().comment shouldBe CommentAnchor("discussion_r2")
         }
     }
 
@@ -188,10 +189,10 @@ class CiReviewsSpec : FunSpec({
             reviewTest {
                 updated(summaryOf(HEAD, number = 3, defects = 1))
                 val first = updated(summaryOf(head, number = 1, defects = 0), startsAgain = true)
-                first.map { it.ci?.number to it.ci?.numberInSummary }.shouldContainExactly(3L to 3, 4L to 1)
+                first.map { it.ci?.number to it.ci?.summaryNumber }.shouldContainExactly(3L to 3, 4L to 1)
                 updated(summaryOf(head, number = 1, defects = 0)) shouldBe first
                 val second = updated(summaryOf(head, number = 2, defects = 1))
-                second.last().run { Triple(ci?.number, ci?.numberInSummary, defects) } shouldBe Triple(5L, 2, 1)
+                second.last().run { Triple(ci?.number, ci?.summaryNumber, defects) } shouldBe Triple(5L, 2, 1)
                 update().known().count shouldBe 5
             }
         }
@@ -228,11 +229,11 @@ class CiReviewsSpec : FunSpec({
             val ids = List(8) { "discussion_r$it" }
             pull.threads += ids.map { thread(review("**DEFECT** ${"x".repeat(1_000)}", it)) }
             val first = updated(summaryOf(HEAD, number = 1, defects = 8)).single()
-            first.found.map { it.comment } shouldBe ids
+            first.found.map { it.comment?.text } shouldBe ids
             update().known().reviews.single().text.length shouldBe 5_000
             pull.threads += thread(review("**DEFECT** New.", "discussion_r9"))
             val second = updated(summaryOf(FIX, number = 2, defects = 9)).last()
-            second.found shouldBe listOf(Defect("a.sh:5", "discussion_r9"))
+            second.found shouldBe listOf(Defect("a.sh:5", CommentAnchor("discussion_r9")))
             second.text shouldBe "- a.sh:5: **DEFECT** New."
             updated(summaryOf(EARLY, number = 3, defects = 0)).last().text shouldBe ""
         }

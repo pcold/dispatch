@@ -43,11 +43,10 @@ private data class Commented(val comments: List<Comment>)
 
 internal class GitHubReader(private val runner: ProcessRunner, private val settings: Settings) {
     private val answered = mutableMapOf<List<String>, Outcome>()
-    private val repositoryFields: List<String>
-        get() {
-            val (owner, name) = settings[Setting.GH_REPO].split('/')
-            return listOf("-f", "owner=$owner", "-f", "repo=$name")
-        }
+    private val repositoryFields by lazy {
+        val (owner, name) = settings[Setting.GH_REPO].split('/')
+        listOf("-f", "owner=$owner", "-f", "repo=$name")
+    }
 
     fun pullRequest(number: Int): Answer<PullRequest> {
         val variables = repositoryFields + listOf("-F", "pr=$number", "-f", "query=$PULL_REQUEST_QUERY")
