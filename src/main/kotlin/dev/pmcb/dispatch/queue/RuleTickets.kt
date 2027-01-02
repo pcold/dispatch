@@ -196,7 +196,7 @@ private data class RuleIssue(
 
     fun categories(marker: String): Set<CategoryTag> {
         val lines = description.orEmpty().lines().map { it.trimEnd() }
-        return lines.filter { it.startsWith("`$marker") && it.endsWith("`") }
+        return lines.filter { it.startsWith("`$marker") && it.indexOf('`', startIndex = 1) == it.lastIndex }
             .map { Category.parse(it.removeSurrounding("`").removePrefix(marker)) }
             .toSet()
     }

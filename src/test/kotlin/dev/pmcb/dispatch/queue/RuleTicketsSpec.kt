@@ -198,6 +198,17 @@ class RuleTicketsSpec : FunSpec({
         }
     }
 
+    test("a line that only starts and ends like a marker line is not logged") {
+        ruleTest {
+            val lines = listOf("`${MARKER}naming` is checked by `lint.sh`", "`$MARKER` or `${MARKER}docs`")
+            server.filed += FiledIssue("a", "ABC-1", "Follow-up", lines.joinToString("\n"))
+
+            file().shouldBeEmpty()
+
+            log.shouldBeEmpty()
+        }
+    }
+
     test("pull requests without findings file nothing") {
         ruleTest {
             filed().shouldBeEmpty()
