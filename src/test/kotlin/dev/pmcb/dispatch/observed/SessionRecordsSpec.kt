@@ -116,6 +116,19 @@ class SessionRecordsSpec : FunSpec({
         }
     }
 
+    test("a resumed session is the same after it is saved and read, and an older record is not one") {
+        folders {
+            engine().save(record().copy(isResumed = true))
+            engine().own().getValue("ABC-1").known().record.isResumed shouldBe true
+            val older =
+                """{"ticket":"ABC-1","pid":42,"processStart":"900","bootId":"boot-2","attempt":2,"session":"s-1",""" +
+                    """"log":"/logs/ABC-1.log","startedAt":"2026-01-02T03:04:05Z"}"""
+            root.resolve("d/sessions/ABC-1.json").writeText(older)
+
+            engine().own().getValue("ABC-1").known().record shouldBe record()
+        }
+    }
+
     test("files that are not records are ignored") {
         folders {
             engine().save(record())

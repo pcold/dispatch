@@ -1054,8 +1054,21 @@ differs from `dispatch.sh`:
   whose name starts with `ANTHROPIC_`, `CLAUDE_CODE_USE_` or `CLAUDE_CODE_API_KEY` is kept out of the session.
 - A session also does not start if `GIT_CONFIG_COUNT` or `DISPATCH_GIT_CONFIG_COUNT` is not a number, if its prompt is
   missing while `MODE` is empty, or if its job comes from a newer version of the engine.
-- `build-lock.sh` and `kill-tree.sh` stay bash, because sessions call the first one by its path. The installation has a
-  copy of both, so `"$DISPATCH_ENGINE/build-lock.sh"` works there too.
+- `build-lock.sh` and `self-review.sh` stay bash, because sessions call them by their path. The installation has a copy of
+  both, and of `kill-tree.sh` and `subscription-only.sh`, which they use. So `"$DISPATCH_ENGINE/build-lock.sh"` and
+  `"$DISPATCH_ENGINE/self-review.sh"` work there too.
+
+It can also launch a session as a detached job, but no command uses this yet. It writes the prompt of the attempt,
+installs the push guard, records the session and starts the job wrapper. It resumes the session of the last record if that
+began. A new session moves its issue to In Progress in Linear. This differs from `dispatch.sh`:
+
+- The caller gives the last record of the ticket, and records the attempt on the pull request.
+- Whether the last session began is read from its log and its `.stderr` file at the next launch. Its record says whether
+  it was a resume, so the session also survives attempts that fail before Claude opens it.
+- The record is saved without a process before the start, and with it afterwards. If the start fails, the next pass
+  decides it as a session that has ended.
+- A job also gets `DISPATCH_BRANCH_PREFIX`, which the [local review](#local-review) of a push needs. It does not get
+  `DISPATCH_REVIEWS`, because there is no file of reviews.
 
 It can also check that `claude` has the skill of [`MODE`](#mode) and install it from the project settings, but no command
 uses this yet. It keeps out every billing variable that the job wrapper keeps out. `dispatch.log` also says if
