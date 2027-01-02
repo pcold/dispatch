@@ -123,3 +123,21 @@ fun thread(
 ): String =
     """{"id":"$id","isResolved":$resolved,"path":"a.sh","line":$line,"originalLine":$original,""" +
         """"first":${nodes(*listOfNotNull(first).toTypedArray())},"last":${nodes(*last)}}"""
+
+fun history(vararg pulls: String): String = """{"data":{"search":{"nodes":[${pulls.joinToString(",")}]}}}"""
+
+fun reviewed(
+    number: Int,
+    threads: List<String> = emptyList(),
+    comments: List<String> = emptyList(),
+    branch: String = "dispatch/abc-$number-x",
+    fork: Boolean = false,
+): String {
+    val reviewThreads = nodes(*threads.map { """{"comments":${nodes(it)}}""" }.toTypedArray())
+    return """{"number":$number,"headRefName":"$branch","isCrossRepository":$fork,""" +
+        """"reviewThreads":$reviewThreads,"comments":${nodes(*comments.toTypedArray())}}"""
+}
+
+fun finding(pull: Int, category: String, severity: String = "DEFECT", at: String = REVIEWED_AT): String =
+    review("**$severity** ${if (category.isEmpty()) "" else "[$category] "}It is wrong.", "r$pull")
+        .replace(REVIEWED_AT, at)

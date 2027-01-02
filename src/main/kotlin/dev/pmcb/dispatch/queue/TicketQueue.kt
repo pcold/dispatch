@@ -18,7 +18,7 @@ import java.io.IOException
 
 private val mark = Regex("@@(TITLE|DESCRIPTION|TICKET)@@")
 
-private val File.hasText: Boolean get() = isFile && length() > 0
+internal val File.hasText: Boolean get() = isFile && length() > 0
 
 internal class TicketQueue(
     private val linear: Linear,

@@ -5096,8 +5096,9 @@ test_loop_of_an_interrupted_suite_is_stopped() {
   local suite signal pid
   suite="$(suite_with 'test_copy() {
     local loop
-    start_loop; eventually test -s "$T/d/dispatch.pid"; touch "$STARTED"
-    sleep 2
+    start_loop; eventually test -s "$T/d/dispatch.pid"
+    # One process, because a command that bash has forked but not yet executed can lose the signal and outlive the suite.
+    perl -e "open my \$file, q(>), \$ENV{STARTED} or die; sleep 2"
   }
   test_copy_2() { touch "$STARTED.next"; }')"
   # The signal goes to the whole process group, as from Ctrl-C, or only to the process that runs the tests.

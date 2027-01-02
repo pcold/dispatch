@@ -25,7 +25,9 @@ type CommentPayload {
   success: Boolean!
 }
 type Issue {
+  archivedAt: DateTime
   comments(after: String, first: Int): CommentConnection!
+  completedAt: DateTime
   createdAt: DateTime!
   description: String
   identifier: String!
@@ -89,6 +91,7 @@ input IssueUpdateInput {
   stateId: String
 }
 input IssueFilter {
+  description: NullableStringComparator
   id: IssueIDComparator
   labels: IssueLabelCollectionFilter
   state: WorkflowStateFilter
@@ -109,6 +112,9 @@ input WorkflowStateFilter {
 }
 input IssueIDComparator {
   eq: ID
+}
+input NullableStringComparator {
+  contains: String
 }
 input StringComparator {
   eq: String

@@ -77,7 +77,7 @@ private fun plainName(text: String): String {
 }
 
 @Serializable
-private data class PageInfo(val hasNextPage: Boolean, val endCursor: String? = null)
+internal data class PageInfo(val hasNextPage: Boolean, val endCursor: String? = null)
 
 @Serializable
 private data class ReadyData(val issues: Page) {
