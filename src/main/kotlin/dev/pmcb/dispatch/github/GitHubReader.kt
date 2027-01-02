@@ -12,6 +12,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.DecodeSequenceMode
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeToSequence
+import kotlin.time.Instant
 
 private const val LISTED_FIELDS =
     "number,title,state,headRefName,baseRefName,headRefOid,isDraft,isCrossRepository"
@@ -41,6 +42,9 @@ private data class Commented(val comments: List<Written>) {
     @Serializable
     data class Written(val viewerDidAuthor: Boolean, val url: String, val body: String)
 }
+
+@Serializable
+private data class Activity(val timestamp: Instant)
 
 internal class GitHubReader(private val runner: ProcessRunner, private val settings: Settings) {
     private val answered = mutableMapOf<List<String>, Outcome>()
@@ -74,6 +78,12 @@ internal class GitHubReader(private val runner: ProcessRunner, private val setti
             listOf(PullRequestState.OPEN, PullRequestState.MERGED, PullRequestState.CLOSED)
                 .firstNotNullOfOrNull { state -> listed.find { it.state == state && !it.isFork } }
         }
+
+    fun lastPush(branch: String): Answer<Instant?> {
+        val path = "repos/${settings[Setting.GH_REPO]}/activity"
+        val words = listOf("api", "-X", "GET", path, "-f", "ref=refs/heads/$branch", "-F", "per_page=1")
+        return answerOf(words) { gitHubJson.decodeFromString<List<Activity>>(it).firstOrNull()?.timestamp }
+    }
 
     fun numbersOf(ticket: String): Answer<List<Int>> {
         val branch = branchStartOf(ticket)

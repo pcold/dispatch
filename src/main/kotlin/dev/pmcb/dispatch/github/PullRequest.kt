@@ -18,7 +18,7 @@ internal const val PULL_REQUEST_QUERY =
       repository(owner: $owner, name: $repo) { pullRequest(number: $pr) {
         state isDraft headRefName headRefOid isCrossRepository mergeStateStatus mergeable body bodyHTML
         labels(first: 100) { totalCount nodes { name } }
-        timelineItems(last: 1, itemTypes: [READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT]) { nodes { __typename
+        timelineItems(last: 20, itemTypes: [READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT]) { nodes { __typename
           ... on ReadyForReviewEvent { createdAt actor { login __typename } }
           ... on ConvertToDraftEvent { createdAt actor { login __typename } }
         } }
@@ -78,6 +78,7 @@ internal data class PullRequest(
     @SerialName("fixes") val commits: Connection<CommitNode<Commit>>,
     @SerialName("commits") private val checked: Connection<CommitNode<CheckedCommit>>,
 ) {
+    val readyMarks: List<Mark> get() = marks.nodes.filter { it.isReady }
     val lastMark: Mark? get() = marks.nodes.lastOrNull()
     val checks: Checks get() = Checks(checked.nodes.lastOrNull()?.commit)
 }

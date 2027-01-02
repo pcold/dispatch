@@ -16,6 +16,7 @@ import dev.pmcb.dispatch.observed.RecordedState
 import dev.pmcb.dispatch.observed.SessionRecords
 import dev.pmcb.dispatch.process.ProcessRunner
 import dev.pmcb.dispatch.process.Processes
+import dev.pmcb.dispatch.state.ReportStage
 import dev.pmcb.dispatch.state.StateStore
 import dev.pmcb.dispatch.state.TicketState
 import dev.pmcb.dispatch.state.note
@@ -62,9 +63,9 @@ private fun TicketState.toRecordedState(): Answer<RecordedState> {
     return Answer.Known(
         RecordedState(
             attempts = attempt?.number ?: 0,
-            reportedHead = readyMark?.head,
-            isReportChecked = readyMark != null,
-            confirmedHead = readyMark?.takeUnless { it.isByPerson }?.head,
+            reportedHead = reported?.head,
+            isReportChecked = reported != null && reported.stage != ReportStage.DONE,
+            confirmedHead = reported?.takeIf { it.stage == ReportStage.READY_TO_MERGE }?.head,
             parked = parked?.note,
             isHeld = isHeld,
             defects = reviews.map { it.defects },

@@ -8,6 +8,8 @@ import dev.pmcb.dispatch.state.CleanedUp
 import dev.pmcb.dispatch.state.Hold
 import dev.pmcb.dispatch.state.Parked
 import dev.pmcb.dispatch.state.ReadyMark
+import dev.pmcb.dispatch.state.ReportStage
+import dev.pmcb.dispatch.state.Reported
 import dev.pmcb.dispatch.state.StateRecord
 import dev.pmcb.dispatch.state.localReview
 import io.kotest.core.spec.style.FunSpec
@@ -15,6 +17,7 @@ import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.string.shouldStartWith
 import java.nio.file.Files
 import java.nio.file.attribute.FileTime
@@ -23,11 +26,9 @@ import kotlin.io.path.createSymbolicLinkPointingTo
 import kotlin.io.path.deleteExisting
 import kotlin.io.path.writeBytes
 import kotlin.io.path.writeText
-import kotlin.time.Instant
 import java.time.Instant as JavaInstant
 
-private val marked = Instant.parse("2026-01-02T00:00:00Z")
-private val confirmed = ReadyMark(HEAD, marked, isByPerson = false)
+private val confirmed = Reported(HEAD, 7, ReportStage.READY_TO_MERGE)
 private val held = Hold(head = null, isHeld = true)
 
 private fun attempt(number: Int) = Attempt(HEAD, number, isAskedForEdgeCases = false)
@@ -96,7 +97,8 @@ class StatusSpec : FunSpec({
     }
 
     listOf(
-        "in_review" to ReadyMark(HEAD, marked, isByPerson = true),
+        "done" to Reported(HEAD, 7, ReportStage.DONE),
+        "in_review" to Reported(HEAD, 7, ReportStage.IN_REVIEW),
         "ready_to_merge" to confirmed,
     ).forEach { (status, mark) ->
         test("status shows a pull request as $status") {
@@ -107,6 +109,15 @@ class StatusSpec : FunSpec({
 
                 statusOf() shouldBe "ABC-1 $status attempt=3 pid= branch=$BRANCH reviews=0 defects= "
             }
+        }
+    }
+
+    test("the mark of the engine alone is no report") {
+        commandSandbox {
+            pulls += FakePull()
+            recorded(attempt(3), ReadyMark(HEAD, 7, previous = null))
+
+            statusOf() shouldNotContain "ready_to_merge"
         }
     }
 
