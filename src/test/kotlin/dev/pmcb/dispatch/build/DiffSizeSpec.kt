@@ -39,7 +39,7 @@ class DiffSizeSpec : FunSpec({
         root.resolve("settings.gradle").writeText(projects.keys.joinToString("") { "include '$it'\n" })
         root.resolve("build.gradle").writeText(
             "buildscript { dependencies { classpath files('$plugins') } }\n" +
-                "subprojects { apply plugin: conventions.DiffSizePlugin }\n",
+                "subprojects { apply plugin: dev.pmcb.conventions.DiffSizePlugin }\n",
         )
         val home = root.resolve("project-cache").createDirectories()
         val kept = System.getenv().filterKeys { it in setOf("PATH", "HOME", "GRADLE_USER_HOME") }

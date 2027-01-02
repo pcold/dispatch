@@ -29,6 +29,6 @@ pluginManagement {
     includeBuild(checkout.path)
 }
 
-plugins { id("conventions.settings") }
+plugins { id("dev.pmcb.conventions.settings") }
 
 rootProject.name = "dispatch"

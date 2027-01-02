@@ -1,7 +1,7 @@
-diff --git a/src/main/kotlin/conventions/DiffSizeTask.kt b/src/main/kotlin/conventions/DiffSizeTask.kt
-index 1bd6fb5..aa65624 100644
---- a/src/main/kotlin/conventions/DiffSizeTask.kt
-+++ b/src/main/kotlin/conventions/DiffSizeTask.kt
+diff --git a/src/main/kotlin/dev/pmcb/conventions/DiffSizeTask.kt b/src/main/kotlin/dev/pmcb/conventions/DiffSizeTask.kt
+index 380e87f..ae56d9d 100644
+--- a/src/main/kotlin/dev/pmcb/conventions/DiffSizeTask.kt
++++ b/src/main/kotlin/dev/pmcb/conventions/DiffSizeTask.kt
 @@ -61,7 +61,7 @@ abstract class DiffSizeTask : DefaultTask() {
  
      private fun count(root: Path, mergeBase: String): Int {

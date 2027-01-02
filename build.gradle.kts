@@ -4,11 +4,11 @@ plugins {
     alias(conventions.plugins.detekt)
     alias(conventions.plugins.ktlint)
     application
-    id("conventions.kotlin-jvm")
-    id("conventions.kotlin-lint")
-    id("conventions.no-comments")
-    id("conventions.testing")
-    id("conventions.diff-size")
+    id("dev.pmcb.conventions.kotlin-jvm")
+    id("dev.pmcb.conventions.kotlin-lint")
+    id("dev.pmcb.conventions.no-comments")
+    id("dev.pmcb.conventions.testing")
+    id("dev.pmcb.conventions.diff-size")
 }
 
 group = "dev.pmcb"
