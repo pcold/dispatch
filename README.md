@@ -997,6 +997,8 @@ of `dispatch.sh` to the records on the pull request, with two differences. If th
 still BLOCK after `REVIEW_CAP` reviews, the ticket gets one more fix round and one more review, unless a DEFECT is back or
 the count did not drop. And a damaged record of any kind parks the ticket, because nobody can tell whether it was a
 review. The caller says when a new comment or another input starts the count again.
+It can also decide the [ready check](#ready-check) and the next action of a pull request, but no command uses this yet.
+A test compares its table of actions with the one in this file. The caller says whether a local review has started.
 
 It can also decide two questions of a session by rule, which `dispatch.sh` parks as `awaiting-human`. No command uses this
 yet. The session reports `DISPATCH_RESULT: parked <code>` and is resumed with the answer. As with the other

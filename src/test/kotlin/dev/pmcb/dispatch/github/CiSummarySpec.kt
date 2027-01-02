@@ -88,26 +88,26 @@ class CiSummarySpec : FunSpec({
             pullRequest(
                 "reviewThreads" to
                     nodes(
-                        thread(review("**DEFECT** One.", "r1"), resolved = true),
-                        thread(review("`b c.sh:9` **DEFECT** [naming] Two.", "r2")),
-                        thread(review("**DEFECT** Three.", "r3"), line = null, original = null),
-                        thread(review("**NIT** No.", "r4")),
-                        thread(comment("**DEFECT** By a person.", "r5")),
+                        thread(review("**DEFECT** One.", "discussion_r1"), resolved = true),
+                        thread(review("`b c.sh:9` **DEFECT** [naming] Two.", "discussion_r2")),
+                        thread(review("**DEFECT** Three.", "discussion_r3"), line = null, original = null),
+                        thread(review("**NIT** No.", "discussion_r4")),
+                        thread(comment("**DEFECT** By a person.", "discussion_r5")),
                         thread(first = null),
                     ),
                 "comments" to
                     nodes(
-                        review("**DEFECT** Four.", "c1"),
-                        review("A **DEFECT** in a text.", "c2"),
-                        review("`d.sh:3` **DEFECT** Five.", "c3"),
+                        review("**DEFECT** Four.", "issuecomment-1"),
+                        review("A **DEFECT** in a text.", "issuecomment-2"),
+                        review("`d.sh:3` **DEFECT** Five.", "issuecomment-3"),
                     ),
             )
         pull.defectComments.shouldContainExactly(
-            DefectComment("a.sh:5", link("r1"), "**DEFECT** One."),
-            DefectComment("a.sh:5", link("r2"), "`b c.sh:9` **DEFECT** [naming] Two."),
-            DefectComment("a.sh", link("r3"), "**DEFECT** Three."),
-            DefectComment(null, link("c1"), "**DEFECT** Four."),
-            DefectComment("d.sh:3", link("c3"), "`d.sh:3` **DEFECT** Five."),
+            DefectComment("a.sh:5", link("discussion_r1"), "**DEFECT** One."),
+            DefectComment("a.sh:5", link("discussion_r2"), "`b c.sh:9` **DEFECT** [naming] Two."),
+            DefectComment("a.sh", link("discussion_r3"), "**DEFECT** Three."),
+            DefectComment(null, link("issuecomment-1"), "**DEFECT** Four."),
+            DefectComment("d.sh:3", link("issuecomment-3"), "`d.sh:3` **DEFECT** Five."),
         )
     }
 })
