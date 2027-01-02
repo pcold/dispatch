@@ -1118,6 +1118,16 @@ The hook runs the [local review](#local-review) with the `local-review.mjs` of t
   review, and not only the six names in `subscription-only.sh`.
 - While reviews keep finding a DEFECT, only `CI_CAP` limits the pushes, and nothing limits the reviews.
 
+It can also run [self-reviews](#self-reviews). `build/install/dispatch/self-review.sh` is a short script that starts the
+Kotlin code, and a session calls it as `"$DISPATCH_ENGINE/self-review.sh"`, as before. The `self-review.sh` of this
+folder still belongs to `dispatch.sh` and has not changed. No command of the Kotlin version starts a session yet, so
+nothing uses the new script. It reads and writes the same `self-reviews`, but its lock does not stop a self-review of
+the other engine, so do not run both for one ticket. This differs from the bash version:
+
+- It refuses to run if any setting that it needs from the engine is missing, and not only `REVIEW_CONTRACT`.
+- As in the local review, every billing variable is kept out of it.
+- A self-review that starts another one waits for itself until the time limit, because the lock is held.
+
 Unlike `dispatch.sh`, its Linear client and the webhook ignore proxy variables such as `HTTPS_PROXY`. The Kotlin tests
 check each request to Linear against `tests/linear.graphql`.
 
