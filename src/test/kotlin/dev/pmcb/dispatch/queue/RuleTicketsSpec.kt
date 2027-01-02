@@ -12,6 +12,7 @@ import dev.pmcb.dispatch.process.Outcome
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.engine.spec.tempdir
 import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.string.shouldStartWith
@@ -144,9 +145,21 @@ class RuleTicketsSpec : FunSpec({
 
     test("a category that is no class of problem files nothing") {
         ruleTest {
-            listOf("", "other", "Naming", "two words", "logic-error", "../naming").forEach { found(it, 1, 2, 3) }
+            listOf("", "other", "Naming", "two words", "../naming").forEach { found(it, 1, 2, 3) }
 
             filed().shouldBeEmpty()
+        }
+    }
+
+    test("a category with a hyphen files a ticket and is found again by its marker") {
+        ruleTest {
+            found("logic-error", 1, 2)
+
+            file() shouldBe listOf("ABC-101")
+            file() shouldBe listOf("ABC-101")
+
+            server.filed.single().title shouldBe "${TITLE}logic-error"
+            fileOf("ABC-101").readText().lines() shouldContain "`${MARKER}logic-error`"
         }
     }
 
