@@ -63,6 +63,7 @@
                 "nodes": [
                   {
                     "state": "SUBMITTED",
+                    "sentAt": "2026-01-02T00:00:00Z",
                     "author": {
                       "login": "github-actions",
                       "__typename": "Bot"
@@ -76,6 +77,7 @@
                   },
                   {
                     "state": "SUBMITTED",
+                    "sentAt": "2026-01-02T00:10:00Z",
                     "author": {
                       "login": "owner",
                       "__typename": "User"
@@ -114,6 +116,7 @@
           "nodes": [
             {
               "state": "COMMENTED",
+              "sentAt": "2026-01-02T00:10:00Z",
               "author": {
                 "login": "owner",
                 "__typename": "User"

@@ -2,7 +2,7 @@ package dev.pmcb.dispatch.decide
 
 import dev.pmcb.dispatch.events.TicketEvent
 import dev.pmcb.dispatch.state.ReadyMark
-import dev.pmcb.dispatch.state.RoundKind
+import dev.pmcb.dispatch.state.Round
 import dev.pmcb.dispatch.state.StateRecord
 
 internal sealed interface PullRequestStep {
@@ -18,5 +18,7 @@ internal sealed interface PullRequestStep {
         override val mustSucceed: Boolean get() = false
     }
 
-    data class StartRound(val kind: RoundKind, val head: String, val reason: String) : PullRequestStep
+    data object ResetPushes : PullRequestStep
+
+    data class StartRound(val round: Round, val reason: String, val tasks: List<String>) : PullRequestStep
 }

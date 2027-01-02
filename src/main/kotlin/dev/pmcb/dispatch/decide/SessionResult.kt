@@ -6,6 +6,7 @@ import dev.pmcb.dispatch.observed.ticketId
 internal const val REVIEW_CAP = "review-cap"
 internal const val AWAITING_HUMAN = "awaiting-human"
 internal const val BLOCKED_BY = "blocked-by:"
+internal const val BLOCKER_CANCELED = "blocker-canceled:"
 private const val SEPARATORS = "(?:[\\s:,;]|\\.(?=\\s|\\z))*+"
 private val codes = RoutineQuestion.entries.joinToString("|") { it.code }
 private val resultLine = Regex("^\\s*DISPATCH_RESULT:\\s*")
