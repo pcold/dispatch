@@ -48,7 +48,7 @@ private class EarlierReview(line: String) {
     private val fields = line.trim().split(blanks)
     val push = fields.firstOrNull()
     val diff = fields.getOrNull(1)
-    val isBlocking = fields.getOrNull(2) == BLOCKING
+    val isBlocking = fields.drop(2) == listOf(BLOCKING)
 }
 
 private class SelfReviewFailure(override val message: String) : Exception(message)

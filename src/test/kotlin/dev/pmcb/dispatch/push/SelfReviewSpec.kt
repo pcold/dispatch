@@ -289,7 +289,8 @@ class SelfReviewSpec : FunSpec({
 
     test("a damaged record never allows more reviews") {
         selfReviewSandbox {
-            listOf("none", "none abc", "none abc block\n", "\nother abc blocking\nnone abc clean").forEach {
+            val damaged = listOf("none", "none abc", "none abc block\n", "none abc blocking clean\n")
+            (damaged + "\nother abc blocking\nnone abc clean").forEach {
                 record(it)
                 refusal() shouldBe NOTHING_BLOCKS
             }
