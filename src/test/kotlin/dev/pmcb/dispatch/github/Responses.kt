@@ -94,11 +94,12 @@ fun comment(
     mine: Boolean = false,
     minimized: String? = null,
     state: String? = null,
+    sentAt: String? = null,
 ): String {
     val author = login?.let { """{"login":"$it","__typename":"$type"}""" }
     return """{"author":$author,"authorAssociation":${json(association)},"viewerDidAuthor":$mine,""" +
         """"createdAt":"$REVIEWED_AT","url":"${link(id)}","minimizedReason":${json(minimized)},""" +
-        """"state":${json(state)},"body":${json(body)}}"""
+        """"state":${json(state)},"sentAt":${json(sentAt)},"body":${json(body)}}"""
 }
 
 fun link(id: String) = "https://github.com/o/r/pull/7#$id"

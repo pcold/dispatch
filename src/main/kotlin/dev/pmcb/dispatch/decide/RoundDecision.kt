@@ -23,7 +23,7 @@ private val mergeTask =
       - Resolve each conflict only with what <base> and the branch already have, if that is enough. Commit the merge
         without any other change. Fixes for findings and failed checks go into commits of their own after it.
       - Then run this, and push once when it passes: <gates>
-      - Wait for the checks at the new head. Ask for a new review only if the last verdict was not carried to it.
+      - Wait for the checks at the new head. Ask for a new review only if the last verdict was not carried to that head.
     """.trimIndent()
 
 internal fun nextRound(kind: RoundKind, head: String, findings: Findings, state: TicketState): Round {

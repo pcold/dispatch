@@ -28,11 +28,14 @@ import dev.pmcb.dispatch.observed.Sessions
 import dev.pmcb.dispatch.observed.record
 import dev.pmcb.dispatch.state.Attempt
 import dev.pmcb.dispatch.state.Hold
+import dev.pmcb.dispatch.state.ParkInput
+import dev.pmcb.dispatch.state.Parked
 import dev.pmcb.dispatch.state.ReportStage
 import dev.pmcb.dispatch.state.ReviewReset
 import dev.pmcb.dispatch.state.Round
 import dev.pmcb.dispatch.state.RoundKind
 import dev.pmcb.dispatch.state.StateRecord
+import dev.pmcb.dispatch.state.Unparked
 import dev.pmcb.dispatch.state.ciReview
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.FunSpec
@@ -118,6 +121,15 @@ class RoundSpec : FunSpec({
         plan(defect, records = listOf(attempt, fixRound), head = FIX).started()?.round shouldBe
             fixRound.copy(head = FIX)
         plan(records = listOf(attempt, fixRound)).started() shouldBe null
+    }
+
+    test("a round that did not start never uses up its head") {
+        plan(defect, records = listOf(attempt, fixRound, conflictRound)).started()?.round shouldBe fixRound
+        plan(defect, records = listOf(attempt, fixRound, conflictRound, attempt)).started()?.round shouldBe
+            fixRound
+        val parked = Parked(HEAD, "blocker-canceled:ABC-2", detail = "", inputs = null)
+        val resumed = listOf(attempt, fixRound, parked, Unparked(HEAD, ParkInput.COMMENTS), attempt.copy(number = 2))
+        plan(defect, records = resumed).started()?.round shouldBe fixRound
     }
 
     test("a head has one round of each kind") {

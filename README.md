@@ -1012,9 +1012,12 @@ It can also decide the [fix and conflict rounds](#fix-rounds) and whether a comm
 but no command uses this yet. The caller says which sessions run and which blocker is open or canceled, and only a round
 asks for this.
 
-- A round that must wait makes the pull request a draft and records nothing. Otherwise the round is recorded before its
-  session starts. It counts as started only when a new attempt is recorded after it, so a round whose start failed is
-  decided again. The same is true for the resume of a ticket that is no longer parked.
+- A round that must wait is not recorded, and the caps do not start again for it yet. The pull request becomes a draft
+  as for any round. Otherwise the round is recorded before its session starts.
+- A round counts as started only when a new attempt is recorded after it, so a round whose start failed is decided
+  again. The same is true for the resume of a ticket that is no longer parked.
+- A session that reports ready keeps its job until its end is decided. So if that is the only job, a round for a refused
+  ready starts in the next pass.
 - If a comment of a person starts the caps again, the pushes of the ticket are forgotten before the round is recorded.
 - Unlike in `dispatch.sh`, a hidden or empty comment does not resume a parked ticket, and it looks only at the pull
   request that the caller read. It does not look at the other [inputs of a parked ticket](#parked-tickets) yet. The

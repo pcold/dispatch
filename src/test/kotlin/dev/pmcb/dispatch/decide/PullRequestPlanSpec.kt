@@ -77,7 +77,7 @@ internal val MERGE_TASK =
       - Resolve each conflict only with what main and the branch already have, if that is enough. Commit the merge
         without any other change. Fixes for findings and failed checks go into commits of their own after it.
       - Then run this, and push once when it passes: make test
-      - Wait for the checks at the new head. Ask for a new review only if the last verdict was not carried to it.
+      - Wait for the checks at the new head. Ask for a new review only if the last verdict was not carried to that head.
     """.trimIndent()
 internal val inReview = reported(ReportStage.IN_REVIEW)
 internal val toInReview = Save(listOf(inReview))

@@ -25,10 +25,10 @@ internal const val PULL_REQUEST_QUERY =
         reviewThreads(first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes {
           id isResolved path line originalLine
           first: comments(first: 1) { nodes { $${COMMENT_FIELDS} } }
-          last: comments(last: 20) { nodes { state $${COMMENT_FIELDS} } }
+          last: comments(last: 20) { nodes { state sentAt: publishedAt $${COMMENT_FIELDS} } }
         } }
         comments(last: 100) { totalCount nodes { $${COMMENT_FIELDS} } }
-        reviews(last: 100) { totalCount nodes { state $${COMMENT_FIELDS} } }
+        reviews(last: 100) { totalCount nodes { state sentAt: submittedAt $${COMMENT_FIELDS} } }
         fixes: commits(last: 100) { nodes { commit { oid committedDate parents { totalCount } } } }
         commits(last: 1) { nodes { commit { oid
           status { context(name: "$${OWN_STATUS}") { context state createdAt description } }
@@ -83,7 +83,7 @@ internal data class PullRequest(
     val lastPersonComment: Instant?
         get() =
             (comments.nodes + reviews.nodes + threads.nodes.flatMap { it.last.nodes })
-                .filter { it.isByPerson }.maxOfOrNull { it.createdAt }
+                .filter { it.isByPerson }.maxOfOrNull { it.sentAt ?: it.createdAt }
     val checks: Checks get() = Checks(checked.nodes.lastOrNull()?.commit)
 }
 
@@ -143,6 +143,7 @@ internal data class Comment(
     val minimizedReason: String?,
     val body: String,
     val state: String? = null,
+    val sentAt: Instant? = null,
 ) {
     val isByReview: Boolean get() = author?.login == "github-actions"
     val isCiSummary: Boolean get() = isByReview && body.startsWith("<!-- claude-review -->")

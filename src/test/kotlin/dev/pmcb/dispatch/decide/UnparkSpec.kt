@@ -65,6 +65,19 @@ class UnparkSpec : FunSpec({
         unpark(commented, records = listOf(parked().copy(inputs = null))).shouldBeEmpty()
     }
 
+    test("a review or a comment of it counts from the time it was submitted") {
+        val late = at(2).toString()
+        listOf(
+            "reviews" to nodes(comment("Go on.", "pullrequestreview-5", state = "COMMENTED", sentAt = late)),
+            "reviewThreads" to nodes(thread(null, comment("Go on.", "discussion_r3", sentAt = late))),
+        ).forEach { field ->
+            withClue(field) {
+                unpark(field, records = listOf(parked(comment = at(1)))) shouldBe resumed(unparked)
+                unpark(field, records = listOf(parked(comment = at(2)))).shouldBeEmpty()
+            }
+        }
+    }
+
     test("a comment that is not one of a person does not unpark") {
         listOf(
             "comments" to nodes(),

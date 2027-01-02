@@ -45,12 +45,14 @@ internal data class TicketState(
             is ReviewReset -> copy(reviews = emptyList(), pastReviews = pastReviews + reviews)
             is Round ->
                 copy(
-                    rounds = rounds.with(record) { it.of to it.number },
+                    rounds = withoutQueuedRound().rounds.with(record) { it.of to it.number },
                     queuedRound = record.takeIf { attempt != null },
                 )
             is Resumes -> copy(resumes = record)
             is Attempt -> copy(attempt = record, queuedRound = null, queuedUnpark = null)
-            is Parked -> copy(lastPark = record, unpark = null, queuedUnpark = null)
+            is Parked ->
+                withoutQueuedRound()
+                    .copy(queuedRound = null, lastPark = record, unpark = null, queuedUnpark = null)
             is Unparked -> copy(unpark = record, queuedUnpark = record)
             is Hold -> copy(hold = record)
             is CleanedUp -> cleanedUp()
