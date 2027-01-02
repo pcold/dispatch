@@ -52,11 +52,13 @@ internal class RuleTickets(
         val filed = issues.nodes.flatMap { issue -> issue.categories(marker).map { it to issue } }
         val known = filed.groupBy({ it.first }, { it.second })
         val recurring = pastFindings().groupBy { it.category }.filterKeys(className::matches).filterValues(::recurs)
-        return (known.keys + recurring.keys).sorted().mapNotNull { category ->
+        return (known.keys + recurring.keys).sorted().flatMap { category ->
             val earlier = known[category].orEmpty()
-            val issue =
-                earlier.find { it.isWaiting } ?: recurring[category]?.let { create(category, it, earlier, teamId) }
-            issue?.identifier?.takeIf { isTicket(it, team) && hasFile(issue, category) }
+            val waiting =
+                earlier.filter { it.isWaiting }.ifEmpty {
+                    listOfNotNull(recurring[category]?.let { create(category, it, earlier, teamId) })
+                }
+            waiting.filter { isTicket(it.identifier, team) && hasFile(it, category) }.map { it.identifier }
         }.distinct()
     }
 
@@ -119,7 +121,7 @@ internal class RuleTickets(
         if (file.toFile().hasText) return true
         return try {
             file.replaceText("${issue.title.replace(controlCharacter, " ")}\n\n${issue.description.orEmpty()}\n")
-            logLine("${issue.identifier}: filed and queued, because review findings of the category $category recur")
+            logLine("${issue.identifier}: queued, because its rule issue for the category $category waits")
             true
         } catch (failed: IOException) {
             logLine("rules: could not write the file of ${issue.identifier}: $failed")

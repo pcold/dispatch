@@ -1039,7 +1039,8 @@ therefore give it instructions, so only use this in a workspace that you trust.
 The id of an issue follows from the category and the last completion, so Linear refuses a second one. To decline a rule,
 cancel its issue and do not delete it. Then delete its file in `$DISPATCH_HOME/tickets`, because the engine keeps the
 file and the ticket stays queued until it is gone. An issue in the archive or the trash that is not Done also declines
-its category. But Linear keeps a deleted issue for only 30 days, and after that the engine asks for the same id again.
+its category, and its file must be deleted too. But Linear keeps a deleted issue for only 30 days, and after that the
+engine asks for the same id again.
 
 It can also record, withdraw and send [webhook](#webhook) events, but no command uses this yet. An event waits as a
 record on the pull request of its ticket, or on the Linear issue if there is none, so its `note` can be read there.

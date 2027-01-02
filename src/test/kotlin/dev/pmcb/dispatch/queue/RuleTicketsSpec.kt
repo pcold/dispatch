@@ -25,7 +25,7 @@ import kotlin.io.path.readText
 import kotlin.io.path.writeText
 
 private const val TITLE = "Make the build fail on recurring review findings: "
-private const val FILED = "filed and queued, because review findings of the category naming recur"
+private const val FILED = "queued, because its rule issue for the category naming waits"
 private const val MARKER = "dispatch-rule:example-owner/example-repo:"
 private const val TEXT =
     """Make the build fail on recurring review findings: naming
@@ -262,6 +262,21 @@ class RuleTicketsSpec : FunSpec({
 
             close("started")
             file().shouldBeEmpty()
+        }
+    }
+
+    test("every waiting issue of a category is listed and gets its ticket file") {
+        ruleTest {
+            found("naming", 1, 2)
+            val first = FiledIssue("a", "ABC-1", TITLE, "`${MARKER}naming`")
+            server.filed += first
+            server.filed += first.copy(id = "b", identifier = "ABC-2", state = "started")
+            server.filed += first.copy(id = "c", identifier = "ABC-3")
+
+            file() shouldBe listOf("ABC-1", "ABC-3")
+
+            listOf("ABC-1", "ABC-2", "ABC-3").filter { fileOf(it).exists() } shouldBe listOf("ABC-1", "ABC-3")
+            server.filed.size shouldBe 3
         }
     }
 
