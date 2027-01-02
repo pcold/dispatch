@@ -9,7 +9,7 @@ internal const val RECORD_HEADER = "$WORKER_MARK Record of the engine. Do not ed
 private val writers = setOf("OWNER", "MEMBER", "COLLABORATOR")
 private val silentStates = setOf("PENDING", "APPROVED", "DISMISSED")
 private val anchorFormat = Regex("(issuecomment-|discussion_r|pullrequestreview-)[0-9]+")
-private const val COMMENT_FIELDS =
+internal const val COMMENT_FIELDS =
     "author { login __typename } authorAssociation viewerDidAuthor createdAt url minimizedReason body"
 
 internal const val PULL_REQUEST_QUERY =

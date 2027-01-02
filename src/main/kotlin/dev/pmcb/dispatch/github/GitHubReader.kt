@@ -99,6 +99,17 @@ internal class GitHubReader(private val runner: ProcessRunner, private val setti
         return if (older == Answer.Known(false)) recent else older
     }
 
+    fun reviewHistory(): Answer<List<PastFinding>> {
+        val start = "${settings[Setting.BRANCH_PREFIX]}/"
+        val search = "repo:${settings[Setting.GH_REPO]} is:pr head:$start sort:created-desc"
+        val words = listOf("api", "graphql", "-f", "search=$search", "-f", "query=$REVIEW_HISTORY_QUERY")
+        return answerOf(words) { output ->
+            gitHubJson.decodeFromString<HistoryPage>(output).data.search.nodes
+                .filter { !it.isFork && it.branch.startsWith(start) }
+                .flatMap { it.findings(settings[Setting.FINDING_LABELS]) }
+        }
+    }
+
     private fun branchStartOf(ticket: String) = "${settings[Setting.BRANCH_PREFIX]}/${ticket.lowercase()}-"
 
     private fun isMerged(ticket: String, search: String, limit: Int): Answer<Boolean> {
