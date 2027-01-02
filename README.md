@@ -1054,9 +1054,8 @@ differs from `dispatch.sh`:
   whose name starts with `ANTHROPIC_`, `CLAUDE_CODE_USE_` or `CLAUDE_CODE_API_KEY` is kept out of the session.
 - A session also does not start if `GIT_CONFIG_COUNT` or `DISPATCH_GIT_CONFIG_COUNT` is not a number, if its prompt is
   missing while `MODE` is empty, or if its job comes from a newer version of the engine.
-- `build-lock.sh` and `self-review.sh` stay bash, because sessions call them by their path. The installation has a copy of
-  both, and of `kill-tree.sh` and `subscription-only.sh`, which they use. So `"$DISPATCH_ENGINE/build-lock.sh"` and
-  `"$DISPATCH_ENGINE/self-review.sh"` work there too.
+- `build-lock.sh` and `kill-tree.sh` stay bash, because sessions call the first one by its path. The installation has a
+  copy of both, so `"$DISPATCH_ENGINE/build-lock.sh"` works there too.
 
 It can also launch a session as a detached job, but no command uses this yet. It writes the prompt of the attempt,
 installs the push guard, records the session and starts the job wrapper. It resumes the session of the last record if that
@@ -1149,6 +1148,16 @@ The hook runs the [local review](#local-review) with the `local-review.mjs` of t
 - Every variable whose name starts with `ANTHROPIC_`, `CLAUDE_CODE_USE_` or `CLAUDE_CODE_API_KEY` is kept out of the
   review, and not only the six names in `subscription-only.sh`.
 - While reviews keep finding a DEFECT, only `CI_CAP` limits the pushes, and nothing limits the reviews.
+
+It can also run [self-reviews](#self-reviews). `build/install/dispatch/self-review.sh` is a short script that starts the
+Kotlin code, and a session calls it as `"$DISPATCH_ENGINE/self-review.sh"`, as before. The `self-review.sh` of this
+folder still belongs to `dispatch.sh` and has not changed. No command of the Kotlin version starts a session yet, so
+nothing uses the new script. It reads and writes the same `self-reviews`, but its lock does not stop a self-review of
+the other engine, so do not run both for one ticket. This differs from the bash version:
+
+- It refuses to run if any setting that it needs from the engine is missing, and not only `REVIEW_CONTRACT`.
+- As in the local review, every billing variable is kept out of it.
+- A self-review that starts another one waits for itself until the time limit, because the lock is held.
 
 Unlike `dispatch.sh`, its Linear client and the webhook ignore proxy variables such as `HTTPS_PROXY`. The Kotlin tests
 check each request to Linear against `tests/linear.graphql`.
