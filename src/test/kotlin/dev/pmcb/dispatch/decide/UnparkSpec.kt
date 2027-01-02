@@ -1,9 +1,13 @@
 package dev.pmcb.dispatch.decide
 
+import dev.pmcb.dispatch.decide.PullRequestDecision.Read
+import dev.pmcb.dispatch.decide.PullRequestPlan.Steps
 import dev.pmcb.dispatch.decide.PullRequestStep.ResetPushes
 import dev.pmcb.dispatch.decide.PullRequestStep.Save
 import dev.pmcb.dispatch.decide.SessionAction.MakeDraft
 import dev.pmcb.dispatch.decide.SessionAction.Resume
+import dev.pmcb.dispatch.github.Answer
+import dev.pmcb.dispatch.github.Answer.Known
 import dev.pmcb.dispatch.github.HEAD
 import dev.pmcb.dispatch.github.comment
 import dev.pmcb.dispatch.github.engine
@@ -17,6 +21,7 @@ import dev.pmcb.dispatch.state.Hold
 import dev.pmcb.dispatch.state.ParkInput
 import dev.pmcb.dispatch.state.ParkInputs
 import dev.pmcb.dispatch.state.Parked
+import dev.pmcb.dispatch.state.ReadyMark
 import dev.pmcb.dispatch.state.ReviewReset
 import dev.pmcb.dispatch.state.StateRecord
 import dev.pmcb.dispatch.state.Unparked
@@ -25,6 +30,7 @@ import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
 import kotlin.time.Instant
 
 private val unparked = Unparked(HEAD, ParkInput.COMMENTS)
@@ -34,8 +40,14 @@ private val attempt = Attempt(HEAD, 1, isAskedForEdgeCases = false)
 private fun parked(rule: String = "awaiting-human", comment: Instant? = before) =
     Parked(HEAD, rule, detail = "", ParkInputs(HEAD, null, comment, null, null, resolvedThreads = 0))
 
+private fun plan(
+    vararg fields: Pair<String, String>,
+    records: List<StateRecord> = listOf(parked()),
+    lastPush: Answer<Instant?>? = null,
+) = decideUnpark(observed(open, *fields), stateOf(*records.toTypedArray()), lastPush)
+
 private fun unpark(vararg fields: Pair<String, String>, records: List<StateRecord> = listOf(parked())) =
-    decideUnpark(observed(*fields), stateOf(*records.toTypedArray()))
+    plan(*fields, records = records).steps()
 
 private fun resumed(vararg records: StateRecord) =
     listOf(
@@ -43,6 +55,10 @@ private fun resumed(vararg records: StateRecord) =
         Save(records.toList()),
         Resume(0, "no longer parked, because of a change: comments"),
     )
+
+private val kept = resumed(unparked).drop(1)
+
+private fun PullRequestPlan.steps() = shouldBeInstanceOf<Steps>().steps
 
 class UnparkSpec : FunSpec({
     test("a new comment of a person unparks a ticket") {
@@ -95,6 +111,48 @@ class UnparkSpec : FunSpec({
     test("a comment on a fork or on a merged pull request does not unpark") {
         unpark(commented, "isCrossRepository" to "true").shouldBeEmpty()
         unpark(commented, "state" to json("MERGED")).shouldBeEmpty()
+    }
+
+    test("a comment on a closed pull request does nothing") {
+        val closed = "state" to json("CLOSED")
+        listOf(listOf(parked()), listOf(parked("review-cap")), listOf(parked(), unparked)).forEach { records ->
+            withClue(records) {
+                plan(commented, closed, records = records) shouldBe Steps(emptyList(), "")
+                plan(commented, closed, markedByPerson, records = records) shouldBe Steps(emptyList(), "")
+            }
+        }
+    }
+
+    test("a ticket whose pull request is a draft resumes without another draft") {
+        unpark(commented, "isDraft" to "true") shouldBe kept
+        unpark(commented, "isDraft" to "true", markedByPerson) shouldBe kept
+    }
+
+    test("a resume keeps the ready mark of a person until a later push") {
+        plan(commented, markedByPerson) shouldBe Read.LAST_PUSH
+        listOf(at(1), at(2), null).forEach { push ->
+            withClue("$push") { plan(commented, markedByPerson, lastPush = Known(push)).steps() shouldBe kept }
+        }
+        plan(commented, markedByPerson, lastPush = Known(at(3))).steps() shouldBe resumed(unparked)
+        val ready = listOf(parked(), Unparked(HEAD, ParkInput.READY))
+        plan(markedByPerson, records = ready, lastPush = Known(at(1))).steps() shouldBe
+            listOf(Resume(0, "no longer parked, because of a change: ready"))
+    }
+
+    test("a resume does not keep the ready mark of a bot or of the engine") {
+        unpark(commented, marks(ready(2, "Bot"))) shouldBe resumed(unparked)
+        unpark(commented, markedByPerson, records = listOf(ReadyMark(HEAD, 7, previous = null), parked())) shouldBe
+            resumed(unparked)
+    }
+
+    test("an unknown last push keeps the ticket parked") {
+        val capped = listOf(ciReview(7, 1, HEAD, 1), parked("review-cap"))
+        plan(commented, markedByPerson, records = capped, lastPush = Answer.Missing("HTTP 502")) shouldBe
+            Steps(
+                emptyList(),
+                "a resume is queued: a change: comments",
+                "could not read when the branch of PR #7 was last pushed: HTTP 502",
+            )
     }
 
     test("a ticket that is not parked is not unparked") {

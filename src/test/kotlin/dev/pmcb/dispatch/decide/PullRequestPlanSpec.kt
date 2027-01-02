@@ -91,7 +91,7 @@ private fun event(type: String, hour: Int, actor: String?) =
         """{"login":"x","__typename":"$it"}"""
     }}}"""
 
-private fun ready(hour: Int, actor: String? = "User") = event("ReadyForReviewEvent", hour, actor)
+internal fun ready(hour: Int, actor: String? = "User") = event("ReadyForReviewEvent", hour, actor)
 
 private fun draft(hour: Int) = event("ConvertToDraftEvent", hour, "User")
 

@@ -1025,6 +1025,9 @@ asks for this.
 - Unlike in `dispatch.sh`, a hidden or empty comment does not resume a parked ticket, and it looks only at the pull
   request that the caller read. It does not look at the other [inputs of a parked ticket](#parked-tickets) yet. The
   caller must wait for a free slot before this resume.
+- The resume of a parked ticket makes its pull request a draft by the same rule as above, so the ready mark of a person
+  stays until a later push. Unlike in `dispatch.sh`, a ticket stays parked while the time of that push cannot be read,
+  and a comment on a closed pull request does not resume it.
 
 It can also decide two questions of a session by rule, which `dispatch.sh` parks as `awaiting-human`. No command uses this
 yet. The session reports `DISPATCH_RESULT: parked <code>` and is resumed with the answer. As with the other

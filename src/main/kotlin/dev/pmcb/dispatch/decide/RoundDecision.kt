@@ -4,8 +4,8 @@ import dev.pmcb.dispatch.Setting
 import dev.pmcb.dispatch.Settings
 import dev.pmcb.dispatch.decide.PullRequestStep.ResetPushes
 import dev.pmcb.dispatch.decide.PullRequestStep.Save
-import dev.pmcb.dispatch.decide.SessionAction.MakeDraft
 import dev.pmcb.dispatch.decide.SessionAction.Resume
+import dev.pmcb.dispatch.github.Answer
 import dev.pmcb.dispatch.github.Findings
 import dev.pmcb.dispatch.github.PullRequestState
 import dev.pmcb.dispatch.observed.ObservedPullRequest
@@ -14,6 +14,7 @@ import dev.pmcb.dispatch.state.Round
 import dev.pmcb.dispatch.state.RoundKind
 import dev.pmcb.dispatch.state.TicketState
 import dev.pmcb.dispatch.state.Unparked
+import kotlin.time.Instant
 
 private val mergeTask =
     """
@@ -49,18 +50,24 @@ internal fun roundTasks(kind: RoundKind, findings: Findings, settings: Settings)
     return listOf(merge).filter { kind == RoundKind.CONFLICT } + open.map { it.replace(controlCharacter, " ") }
 }
 
-internal fun decideUnpark(pull: ObservedPullRequest, state: TicketState): List<PullRequestStep> {
+internal fun decideUnpark(
+    pull: ObservedPullRequest,
+    state: TicketState,
+    lastPush: Answer<Instant?>? = null,
+): PullRequestPlan {
     val inputs = state.parked?.inputs
     val newest = pull.content.lastPersonComment
     val isNew = inputs != null && newest != null && (inputs.comment == null || newest > inputs.comment)
     val input = state.queuedUnpark?.input ?: ParkInput.COMMENTS.takeIf { isNew }
-    if (input == null || pull.content.isFork || pull.content.state == PullRequestState.MERGED) return emptyList()
+    if (input == null || pull.content.isFork || pull.content.state != PullRequestState.OPEN) {
+        return PullRequestPlan.Steps(emptyList(), "")
+    }
     val change = "a change: ${input.text}"
+    val reason = "no longer parked, because of $change"
     val reset = reviewsAfterInput(pull, state)
-    return listOfNotNull(
-        ResetPushes.takeIf { isNew && reset.isNotEmpty() },
-        MakeDraft("a resume is queued: $change"),
-        Save(reset + Unparked(pull.content.head, input)).takeIf { isNew },
-        Resume(0, "no longer parked, because of $change").takeIf { !state.isHeld },
-    )
+    return planDraft(pull, state, lastPush, "a resume is queued: $change") { drafted ->
+        val before = listOfNotNull(ResetPushes.takeIf { isNew && reset.isNotEmpty() }) + drafted
+        val save = Save(reset + Unparked(pull.content.head, input)).takeIf { isNew }
+        PullRequestPlan.Steps(before + listOfNotNull(save, Resume(0, reason).takeIf { !state.isHeld }), reason)
+    }
 }

@@ -24,6 +24,7 @@ import dev.pmcb.dispatch.state.ReportStage
 import dev.pmcb.dispatch.state.Reported
 import dev.pmcb.dispatch.state.RoundKind
 import dev.pmcb.dispatch.state.TicketState
+import kotlin.time.Instant
 import dev.pmcb.dispatch.decide.PullRequestAction as Action
 
 internal sealed interface PullRequestPlan {
@@ -63,6 +64,33 @@ internal fun planReported(input: PullRequestReading, state: TicketState, setting
     }
 }
 
+internal fun planDraft(
+    observed: ObservedPullRequest,
+    state: TicketState,
+    lastPush: Answer<Instant?>?,
+    reason: String,
+    next: (List<PullRequestStep>) -> PullRequestPlan,
+): PullRequestPlan {
+    val (number, pull) = observed
+    val mark = pull.readyMarks.lastOrNull()?.takeIf { !pull.isDraft && isByPerson(it, observed, state) }
+    val isPushed = mark == null || lastPush?.orNull()?.let { it > mark.at } == true
+    val unread = (lastPush as? Answer.Missing)?.takeIf { mark != null }
+    return when {
+        mark != null && lastPush == null -> PullRequestDecision.Read.LAST_PUSH
+        unread != null -> {
+            val problem = "could not read when the branch of PR #$number was last pushed: ${unread.reason}"
+            PullRequestPlan.Steps(emptyList(), reason, problem)
+        }
+        else -> next(listOfNotNull(MakeDraft(reason).takeIf { !pull.isDraft && isPushed }))
+    }
+}
+
+private fun isByPerson(mark: Mark, observed: ObservedPullRequest, state: TicketState): Boolean {
+    val own = state.readyMark?.takeIf { it.pullRequest == observed.number }
+    val isOwn = own != null && observed.content.readyMarks.count { own.previous == null || it.at > own.previous } == 1
+    return mark.actor?.isPerson == true && !isOwn
+}
+
 private class Planner(
     private val input: PullRequestReading,
     private val pull: PullRequest,
@@ -97,25 +125,18 @@ private class Planner(
     }
 
     fun draft(first: List<PullRequestStep>): PullRequestPlan {
-        val push = input.lastPush
-        val mark = pull.readyMarks.lastOrNull()?.takeIf { !pull.isDraft && it.isByPerson() }
-        val isPushed = mark == null || push?.orNull()?.let { it > mark.at } == true
-        val unread = (push as? Answer.Missing)?.takeIf { mark != null }
-        val drafted = first + listOfNotNull(MakeDraft(act.reason).takeIf { !pull.isDraft && isPushed })
-        return when {
-            mark != null && push == null -> PullRequestDecision.Read.LAST_PUSH
-            unread != null -> {
-                val problem = "could not read when the branch of PR #$number was last pushed: ${unread.reason}"
-                PullRequestPlan.Steps(first, act.reason, problem)
+        val plan =
+            planDraft(ObservedPullRequest(number, pull), state, input.lastPush, act.reason) { drafted ->
+                when {
+                    act.action == Action.ROUND -> round(RoundKind.FIX, drafted)
+                    act.action == Action.CONFLICT -> round(RoundKind.CONFLICT, drafted)
+                    else -> {
+                        val park = Park(REVIEW_CAP, act.reason).takeIf { act.action == Action.PARK }
+                        PullRequestPlan.Steps(drafted + listOfNotNull(park), act.reason)
+                    }
+                }
             }
-            act.action == Action.ROUND -> round(RoundKind.FIX, drafted)
-            act.action == Action.CONFLICT -> round(RoundKind.CONFLICT, drafted)
-            else ->
-                PullRequestPlan.Steps(
-                    drafted + listOfNotNull(Park(REVIEW_CAP, act.reason).takeIf { act.action == Action.PARK }),
-                    act.reason,
-                )
-        }
+        return if (plan is PullRequestPlan.Steps) plan.copy(steps = first + plan.steps) else plan
     }
 
     fun save(report: Reported? = null): Save? {
@@ -149,12 +170,6 @@ private class Planner(
                 PullRequestPlan.Steps(first + (if (isSaved) emptyList() else save) + begin, name)
             }
         }
-    }
-
-    private fun Mark.isByPerson(): Boolean {
-        val own = state.readyMark?.takeIf { it.pullRequest == number }
-        val isOwn = own != null && pull.readyMarks.count { own.previous == null || it.at > own.previous } == 1
-        return actor?.isPerson == true && !isOwn
     }
 
     private fun reportOf(stage: ReportStage) = Reported(input.head, number, stage)
