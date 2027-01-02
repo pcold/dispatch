@@ -410,16 +410,18 @@ class SelfReviewSpec : FunSpec({
 
     test("a self-review ends with its job") {
         selfReviewSandbox {
-            val slow = script("slow", "echo \$\$ > '${git.root}/git-pid'\nsleep 60\nexit 1")
+            val late = "trap \"sleep 60 & echo \\$! > '${git.root}/late-pid'; wait\" TERM"
+            val slow = script("slow", "$late\necho \$\$ > '${git.root}/git-pid'\nsleep 60 & wait\nexit 1")
             git.inWorktree("config", "core.fsmonitor", "$slow")
             val script = "echo \$\$ > '${git.root}/job-pid'; until [ -s '${git.root}/git-pid' ]; do sleep 0.1; done"
             val job = thread { git.repository.runner.run(Command(listOf("sh", "-c", script))) }
             eventually { textOf("job-pid").isNotEmpty() }
 
-            installed(changes = mapOf("DISPATCH_JOB_PID" to textOf("job-pid")), limit = 50.seconds) shouldBe
-                Outcome(1, errors = JOB_ENDED)
+            val outcome = installed(changes = mapOf("DISPATCH_JOB_PID" to textOf("job-pid")), limit = 50.seconds)
 
-            eventually { isGone(textOf("git-pid")) }
+            outcome.exitCode shouldBe 1
+            outcome.errors shouldStartWith JOB_ENDED
+            listOf("git-pid", "late-pid").map { isGone(textOf(it)) } shouldBe listOf(true, true)
             job.join()
         }
     }

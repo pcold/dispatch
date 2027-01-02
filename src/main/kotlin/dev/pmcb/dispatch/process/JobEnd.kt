@@ -3,7 +3,7 @@ package dev.pmcb.dispatch.process
 import kotlin.system.exitProcess
 
 internal fun endWithJob(pid: String, report: () -> Unit) {
-    val killDescendants = Thread { ProcessHandle.current().descendants().forEach { it.destroyForcibly() } }
+    val killDescendants = Thread { endWithDescendants { ProcessHandle.current().children().toList() } }
     Runtime.getRuntime().addShutdownHook(killDescendants)
     if (pid.isEmpty()) return
     val end = {

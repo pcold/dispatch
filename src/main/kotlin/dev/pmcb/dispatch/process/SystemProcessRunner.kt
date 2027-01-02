@@ -50,9 +50,8 @@ class SystemProcessRunner(environment: Map<String, String>) : ProcessRunner {
     private fun exitCodeOf(process: Process, command: Command): Int? {
         val limit = command.timeout ?: return process.waitFor()
         if (process.waitFor(limit.inWholeMilliseconds, TimeUnit.MILLISECONDS)) return process.exitValue()
-        val descendants = process.descendants().toList()
-        process.destroyForcibly().waitFor()
-        descendants.forEach { it.destroyForcibly() }
+        endWithDescendants { listOf(process.toHandle()) }
+        process.waitFor()
         return null
     }
 }

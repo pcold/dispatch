@@ -4,6 +4,7 @@ import dev.pmcb.dispatch.sandbox
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.longs.shouldBeLessThan
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
 import java.time.Duration
 import java.time.Instant
 import kotlin.io.path.exists
@@ -71,6 +72,30 @@ class SystemProcessRunnerSpec : FunSpec({
             val descendant = ProcessHandle.of(pid.readText().trim().toLong()).getOrNull()
             descendant?.onExit()?.get()
             (descendant?.isAlive ?: false) shouldBe false
+        }
+    }
+
+    test("a timeout also stops a process that starts while the others end") {
+        sandbox {
+            val pid = root.resolve("pid")
+            val script = "trap \"sleep 60 & echo \\$! > '$pid'; wait\" TERM; sleep 60 & wait"
+
+            SystemProcessRunner(mapOf(path)).run(Command(shell(script), timeout = 1_000.milliseconds)).exitCode shouldBe
+                null
+
+            ProcessHandle.of(pid.readText().trim().toLong()).getOrNull()?.isAlive shouldNotBe true
+        }
+    }
+
+    test("a timeout kills a process that ignores the request to end") {
+        sandbox {
+            val pid = root.resolve("pid")
+            val script = "trap '' TERM; sleep 60 & echo \$! > '$pid'; wait"
+
+            SystemProcessRunner(mapOf(path)).run(Command(shell(script), timeout = 1_000.milliseconds)).exitCode shouldBe
+                null
+
+            ProcessHandle.of(pid.readText().trim().toLong()).getOrNull()?.isAlive shouldNotBe true
         }
     }
 
