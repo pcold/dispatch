@@ -17,6 +17,11 @@ import dev.pmcb.dispatch.github.checkRun
 import dev.pmcb.dispatch.github.checks
 import dev.pmcb.dispatch.github.json
 import dev.pmcb.dispatch.github.nodes
+import dev.pmcb.dispatch.observed.ObservedSession
+import dev.pmcb.dispatch.observed.Sessions
+import dev.pmcb.dispatch.observed.record
+import dev.pmcb.dispatch.state.Attempt
+import dev.pmcb.dispatch.state.Hold
 import dev.pmcb.dispatch.state.ReviewReset
 import dev.pmcb.dispatch.state.Round
 import dev.pmcb.dispatch.state.RoundKind
@@ -43,9 +48,11 @@ private fun end(
     head: String = HEAD,
     pushes: Int = 0,
     lastPush: Answer<Instant?>? = null,
+    start: RoundStart? = RoundStart(Known(Sessions(emptyMap(), emptyList()))),
     settings: Array<Pair<Setting<*>, String>> = emptyArray(),
 ) = planReported(
-    reading(*fields, head = head, pushes = pushes, lastPush = lastPush).copy(ticket = TicketColumn.RESUME_QUEUED),
+    reading(*fields, head = head, pushes = pushes, lastPush = lastPush, start = start)
+        .copy(ticket = TicketColumn.RESUME_QUEUED),
     stateOf(*records.toTypedArray()),
     settings(*settings),
 )
@@ -89,7 +96,41 @@ class RefusedReadySpec : FunSpec({
 
     test("the verdict at the head counts although the session reported an older commit") {
         end(blocked, head = FIX) shouldBe
-            Steps(listOf(MarkDone(7, FIX), *begin(round(RoundKind.FIX), UNADDRESSED, VERDICT_TASK)), NAMED)
+            refused(*begin(round(RoundKind.FIX), UNADDRESSED, VERDICT_TASK), reason = NAMED)
+    }
+
+    test("a refused ready keeps its round although the session reported an older commit") {
+        val running = Known(ObservedSession(record(), isRunning = true))
+        val sessions = Known(Sessions(mapOf("ABC-1" to running), emptyList()))
+        val free = Known(Sessions(emptyMap(), emptyList()))
+        val slot = arrayOf<Pair<Setting<*>, String>>(Setting.SLOT_DIR to "/slots", Setting.MACHINE_MAX_JOBS to "1")
+        val other = Known(Sessions(emptyMap(), listOf(running)))
+        val attempt = Attempt(FIX, 1, isAskedForEdgeCases = false)
+        listOf(blocked, commented, conflict).forEach { field ->
+            val fields = if (field == conflict) arrayOf(blocked, conflict) else arrayOf(field)
+            val atHead = end(*fields).let { it as Steps }.steps.last() as StartRound
+            listOf(
+                end(*fields, head = FIX, start = RoundStart(sessions)),
+                end(*fields, head = FIX, start = RoundStart(other), settings = slot),
+                end(*fields, head = FIX, start = RoundStart(free, openBlocker = "ABC-2")),
+                end(*fields, head = FIX, records = listOf(known, Hold(FIX, isHeld = true))),
+                end(*fields, head = FIX, records = listOf(known, attempt)),
+            ).forEach { refusal ->
+                withClue("$field $refusal") {
+                    val steps = (refusal as Steps).steps
+                    val saved = steps.filterIsInstance<Save>().flatMap { it.records }
+                    val kept = steps.filterIsInstance<MarkDone>().single().head
+                    val next =
+                        planPullRequest(
+                            "ABC-1",
+                            reading(*fields, head = kept),
+                            stateOf(known, attempt, *saved.toTypedArray()),
+                            settings(),
+                        )
+                    (next as Steps).steps.last() shouldBe atHead
+                }
+            }
+        }
     }
 
     test("a verdict counts at a head without checks or a local review") {

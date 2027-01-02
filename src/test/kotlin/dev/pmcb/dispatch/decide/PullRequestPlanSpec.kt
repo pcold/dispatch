@@ -214,11 +214,18 @@ class PullRequestPlanSpec : FunSpec({
                             ?: if (isDraft) PullRequestAction.READY else PullRequestAction.CONFIRM
                     )
                     val last =
-                        mapOf(
-                            PullRequestAction.ROUND to steps.last().takeIf { it is StartRound },
-                            PullRequestAction.PARK to Park("review-cap", act.reason),
-                            PullRequestAction.READY to MarkReady(ReadyMark(HEAD, 7, previous = null)),
-                        )[act.action]
+                        when (act.action) {
+                            PullRequestAction.ROUND -> steps.last().shouldBeInstanceOf<StartRound>()
+                            PullRequestAction.PARK -> Park("review-cap", act.reason)
+                            PullRequestAction.READY -> MarkReady(ReadyMark(HEAD, 7, previous = null))
+                            PullRequestAction.CONFLICT,
+                            PullRequestAction.CONFIRM,
+                            PullRequestAction.DRAFT,
+                            PullRequestAction.WAIT,
+                            PullRequestAction.MERGE,
+                            PullRequestAction.LEAVE,
+                            -> null
+                        }
                     val keeps = setOf(PullRequestAction.WAIT, PullRequestAction.READY)
                     val makesDraft = !isDraft && act.action !in keeps
                     steps shouldBe

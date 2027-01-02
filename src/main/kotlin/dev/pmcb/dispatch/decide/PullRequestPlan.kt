@@ -51,15 +51,15 @@ internal fun planPullRequest(
 }
 
 internal fun planReported(input: PullRequestReading, state: TicketState, settings: Settings): PullRequestPlan {
-    val done = MarkDone(input.number, input.head)
     val pull = input.pull.orNull()
     val started = state.withoutQueuedRound()
     val refusal = pull?.let { decideRefusal(input, it, started, settings) }
     return if (pull == null || refusal == null) {
-        PullRequestPlan.Steps(listOf(done), "")
+        PullRequestPlan.Steps(listOf(MarkDone(input.number, input.head)), "")
     } else {
-        val planner = Planner(input.copy(head = pull.head), pull, started, refusal, settings)
-        planner.draft(listOfNotNull(done, planner.save()))
+        val refused = input.copy(head = pull.head)
+        val planner = Planner(refused, pull, started, refusal, settings)
+        planner.draft(listOfNotNull(MarkDone(refused.number, refused.head), planner.save()))
     }
 }
 

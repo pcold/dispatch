@@ -1017,7 +1017,10 @@ asks for this.
 - A round counts as started only when a new attempt is recorded after it, so a round whose start failed is decided
   again. The same is true for the resume of a ticket that is no longer parked.
 - A session that reports ready keeps its job until its end is decided. So if that is the only job, a round for a refused
-  ready starts in the next pass.
+  ready starts in the next pass. The engine keeps the head that it refused, even if the session reported an older
+  commit.
+- Unlike in `dispatch.sh`, a push by somebody else while a round waits ends the wait without a round. The new head is
+  not the reported one, so the pull request stays a draft.
 - If a comment of a person starts the caps again, the pushes of the ticket are forgotten before the round is recorded.
 - Unlike in `dispatch.sh`, a hidden or empty comment does not resume a parked ticket, and it looks only at the pull
   request that the caller read. It does not look at the other [inputs of a parked ticket](#parked-tickets) yet. The

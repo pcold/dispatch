@@ -203,6 +203,15 @@ class RoundSpec : FunSpec({
         plan(open, commented, start = full, pushes = 2).steps() shouldBe listOf(WithdrawReady, MakeDraft(ASKED))
     }
 
+    test("a push to another head ends the wait without a round") {
+        listOf(defect, commented, conflict).forEach { field ->
+            withClue(field) {
+                plan(field, open, "headRefOid" to json(FIX)).steps() shouldBe
+                    listOf(WithdrawReady, MakeDraft("the head is $FIX, not the reported $HEAD"))
+            }
+        }
+    }
+
     test("the tasks list every open item in order") {
         val nit = thread(review("**NIT** Name it.", "discussion_r2"), review("**NIT** Name it.", "discussion_r2"))
         val told = thread(null, comment("Why?", "discussion_r3"), line = null)
