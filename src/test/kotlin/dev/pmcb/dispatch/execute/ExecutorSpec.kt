@@ -50,11 +50,14 @@ import java.io.IOException
 import java.net.URI
 import java.nio.file.Path
 import java.time.Instant
+import kotlin.io.path.createDirectory
+import kotlin.io.path.deleteExisting
 import kotlin.io.path.exists
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 
 private const val TICKET = "ABC-1"
+private const val COMMAND = "/bin/sh"
 private val confirmed = Reported(HEAD, 7, ReportStage.READY_TO_MERGE)
 private val readyEvent = TicketEvent(EventType.READY, TICKET, "7-$HEAD", 7, HEAD)
 private val parked = Parked(HEAD, "size-limit", "", inputs = null)
@@ -62,7 +65,7 @@ private val parkedEvent = TicketEvent(EventType.PARKED, TICKET, "1", note = "siz
 private val park = listOf(Queue(parkedEvent), Save(listOf(parked)), ShowState, Notify(parkedEvent))
 
 private class ExecutorTest(
-    private val notifyCommand: String? = "/notify",
+    private val notifyCommand: String? = COMMAND,
     system: ProcessRunner? = null,
     private val home: Path = Path.of("/dispatch"),
 ) : HttpTransport {
@@ -133,7 +136,7 @@ class ExecutorSpec : FunSpec({
             records.recordsOf(7) shouldBe 4
             shown() shouldBe listOf("size-limit")
             sent shouldBe listOf("ABC-1-parked-1")
-            notified shouldBe listOf(listOf("/notify", "parked", TICKET, "size-limit"))
+            notified shouldBe listOf(listOf(COMMAND, "parked", TICKET, "size-limit"))
             log shouldBe listOf("webhook: sent ABC-1-parked-1")
         }
     }
@@ -179,6 +182,24 @@ class ExecutorSpec : FunSpec({
             repeat(2) { tick(listOf(Queue(readyEvent), WithdrawReady)) }
 
             sent.shouldBeEmpty()
+        }
+    }
+
+    test("no event is sent while the withdrawal before it is not done") {
+        val save = Save(listOf(Resumes(null, 1)))
+        listOf(listOf(save, WithdrawReady), listOf(WithdrawReady)).forEach { steps ->
+            ExecutorTest().run {
+                events.queue(readyEvent, listOf(7))
+                var writes = 0
+                failCalls { ("POST" in it || "PATCH" in it) && writes++ == 0 }
+                tick(steps)
+                sent.shouldBeEmpty()
+
+                repeat(2) { tick(steps) }
+
+                sent.shouldBeEmpty()
+                records.read(7).events.none { it.isWaiting } shouldBe true
+            }
         }
     }
 
@@ -341,6 +362,30 @@ class ExecutorSpec : FunSpec({
             start = { Outcome(0, "123\n") }
             repeat(2) { tick(listOf(Notify(parkedEvent))) }
             notified.size shouldBe 2
+        }
+    }
+
+    test("a NOTIFY_CMD that cannot run is tried again when it can") {
+        sandbox {
+            val script = root.resolve("notify")
+            ExecutorTest("$script").run {
+                tick(listOf(Notify(parkedEvent)))
+                script.writeText("#!/bin/sh\n")
+                tick(listOf(Notify(parkedEvent)))
+                script.deleteExisting()
+                script.createDirectory()
+                tick(listOf(Notify(parkedEvent)))
+                script.deleteExisting()
+
+                log.distinct() shouldBe listOf("ABC-1: could not run NOTIFY_CMD: it is not an executable file")
+                log.size shouldBe 3
+                records.onPulls.keys.shouldBeEmpty()
+
+                script.writeText("#!/bin/sh\n")
+                script.toFile().setExecutable(true)
+                repeat(2) { tick(listOf(Notify(parkedEvent))) }
+                notified.size shouldBe 1
+            }
         }
     }
 

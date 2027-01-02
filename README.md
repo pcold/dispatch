@@ -1154,13 +1154,15 @@ other action, such as a draft, a round or a park that is not split into its step
 - An action that is done already changes nothing, so a pass can be repeated. An action that fails is logged. It also
   ends the actions of its ticket until the next pass, but not those of another ticket. Only the withdrawal of a ready
   event, the draft right before a park, the commit status, the Linear issue and `NOTIFY_CMD` can fail without this end.
-- After the actions of all tickets, the waiting events of each ticket of the pass are sent.
+- After the actions of all tickets, the waiting events of each ticket of the pass are sent. If the withdrawal of a ready
+  event was decided but not done, all events of that ticket wait for the next pass.
 - While a record is damaged, the failed commit status of a ticket does not end, because the record of its park can be
   the damaged one.
 - Before `NOTIFY_CMD` runs, a record marks the notification as done, so a repeated pass does not run it again. Unlike in
   `dispatch.sh`, it does not run while that record cannot be written, for example without a pull request and
-  `LINEAR_API_KEY`. If it could not be started, the mark is taken back. A notification is lost if the engine is killed
-  right after the mark, or if the mark cannot be taken back.
+  `LINEAR_API_KEY`, or while it is not an executable file. A later pass tries this again. If the background shell does
+  not start, the mark is taken back. Once it has started, the notification counts as done, even if the command fails. A
+  notification is lost if the engine is killed right after the mark, or if the mark cannot be taken back.
 
 It can also install the [push guard](#files-in-dispatch_home), with its own hook files, and run as its `pre-push` hook.
 No command uses this yet, and `dispatch.sh` does not accept these hooks. Do not use them for a session yet, because they

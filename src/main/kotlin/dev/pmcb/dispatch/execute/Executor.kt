@@ -27,6 +27,9 @@ import dev.pmcb.dispatch.state.SentEvent
 import dev.pmcb.dispatch.state.StateRecord
 import dev.pmcb.dispatch.state.StateStore
 import java.io.IOException
+import java.nio.file.Path
+import kotlin.io.path.isExecutable
+import kotlin.io.path.isRegularFile
 
 internal data class TicketActions(
     val ticket: String,
@@ -44,11 +47,21 @@ internal class Executor(
     private val log: (String) -> Unit,
 ) {
     fun run(tickets: List<TicketActions>) {
-        tickets.forEach { ticket -> ticket.actions.all { ticket.perform(it) || !it.mustSucceed } }
+        val sendable = tickets.filter { it.performAll() }
         finish("could not send the events") {
-            events.send(tickets.associate { it.ticket to it.pulls })
+            events.send(sendable.associate { it.ticket to it.pulls })
             true
         }
+    }
+
+    private fun TicketActions.performAll(): Boolean {
+        val done = mutableSetOf<Action>()
+        actions.all { action ->
+            val isDone = perform(action)
+            if (isDone) done += action
+            isDone || !action.mustSucceed
+        }
+        return WithdrawReady !in actions || WithdrawReady in done
     }
 
     private fun TicketActions.perform(action: Action): Boolean =
@@ -92,13 +105,14 @@ internal class Executor(
         val mark = SentEvent(event.head, "${event.id}-notified", isSent = true)
         val answer =
             store.read(ticket, pulls).flatMap { state ->
-                if (state.wasSent(mark.id)) Answer.Known(Unit) else startOnce("$command", event, mark)
+                if (state.wasSent(mark.id)) Answer.Known(Unit) else startOnce(command, event, mark)
             }
         return isDone("run NOTIFY_CMD", answer)
     }
 
-    private fun TicketActions.startOnce(command: String, event: TicketEvent, mark: SentEvent): Answer<Unit> {
-        val answer = store.write(ticket, pulls, listOf(mark)).flatMap { start(command, event) }
+    private fun TicketActions.startOnce(command: Path, event: TicketEvent, mark: SentEvent): Answer<Unit> {
+        if (!command.isRegularFile() || !command.isExecutable()) return Answer.Missing("it is not an executable file")
+        val answer = store.write(ticket, pulls, listOf(mark)).flatMap { start("$command", event) }
         if (answer is Answer.Missing) store.write(ticket, pulls, listOf(mark.copy(isSent = false)))
         return answer
     }
