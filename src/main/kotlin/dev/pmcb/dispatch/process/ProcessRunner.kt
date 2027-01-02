@@ -7,11 +7,9 @@ interface ProcessRunner {
     fun run(command: Command): Outcome
 }
 
-internal val billingVariables =
-    setOf(
-        "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
-        "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
-    )
+private val billingPrefixes = listOf("ANTHROPIC_", "CLAUDE_CODE_USE_", "CLAUDE_CODE_API_KEY")
+
+internal fun isBillingVariable(name: String): Boolean = billingPrefixes.any { name.startsWith(it) }
 
 data class Command(
     val words: List<String>,

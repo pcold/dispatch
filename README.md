@@ -1102,6 +1102,8 @@ The hook runs the [local review](#local-review) with the `local-review.mjs` of t
   The push that ran the review prints them in full.
 - Without a pull request and `LINEAR_API_KEY`, there is no place for the records. The review then still decides the push,
   but the hook says that it is not recorded, and another push of the same commit repeats it.
+- Every variable whose name starts with `ANTHROPIC_`, `CLAUDE_CODE_USE_` or `CLAUDE_CODE_API_KEY` is kept out of the
+  review, and not only the six names in `subscription-only.sh`.
 - While reviews keep finding a DEFECT, only `CI_CAP` limits the pushes, and nothing limits the reviews.
 
 Unlike `dispatch.sh`, its Linear client and the webhook ignore proxy variables such as `HTTPS_PROXY`. The Kotlin tests

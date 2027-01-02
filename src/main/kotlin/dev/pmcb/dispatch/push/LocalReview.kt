@@ -4,7 +4,7 @@ import dev.pmcb.dispatch.Setting
 import dev.pmcb.dispatch.Settings
 import dev.pmcb.dispatch.process.Command
 import dev.pmcb.dispatch.process.ProcessRunner
-import dev.pmcb.dispatch.process.billingVariables
+import dev.pmcb.dispatch.process.isBillingVariable
 import dev.pmcb.dispatch.refuse
 import dev.pmcb.dispatch.state.Defect
 import dev.pmcb.dispatch.state.Review
@@ -131,7 +131,8 @@ internal class LocalReview(
     }
 
     private fun reviewIn(folder: Path, before: TicketState): String {
-        val removed = billingVariables + git("rev-parse", "--local-env-vars").lines()
+        val billing = variables.keys.filter(::isBillingVariable)
+        val removed = git("rev-parse", "--local-env-vars").lines().toSet() + billing
         val base = git("rev-parse", "-q", "--verify", "refs/remotes/origin/${settings[Setting.BASE_BRANCH]}").trim()
         val tree = folder.resolve("tree").createDirectory()
         plainGit(tree, "init", "-q")

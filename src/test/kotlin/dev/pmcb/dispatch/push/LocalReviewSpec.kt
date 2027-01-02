@@ -19,7 +19,6 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldEndWith
-import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.string.shouldStartWith
 import java.nio.file.Path
 import kotlin.io.path.exists
@@ -383,9 +382,14 @@ class LocalReviewSpec : FunSpec({
             val cleared =
                 listOf(
                     "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK",
-                    "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "GIT_DIR", "GIT_CONFIG_COUNT",
+                    "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+                    "CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "CLAUDE_CODE_USE_LATER",
+                    "ANTHROPIC_PROFILE", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_FEDERATION_RULE_ID",
+                    "ANTHROPIC_ORGANIZATION_ID", "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR", "GIT_DIR", "GIT_CONFIG_COUNT",
                 )
-            val outer = SystemProcessRunner(environment + cleared.associateWith { "x" })
+            val kept = listOf("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "MY_ANTHROPIC_NOTE")
+            environment += (cleared + kept).associateWith { "x" }
+            val outer = SystemProcessRunner(environment)
             var inner = ""
             review = { command ->
                 inner = outer.run(command.copy(words = listOf("env"))).output
@@ -396,7 +400,9 @@ class LocalReviewSpec : FunSpec({
 
             inner shouldContain "PATH="
             inner shouldContain "GIT_CONFIG_GLOBAL=/dev/null\n"
-            cleared.forEach { inner shouldNotContain "$it=" }
+            val names = inner.lines().map { it.substringBefore('=') }
+            cleared.filter { it in names }.shouldBeEmpty()
+            kept.filterNot { it in names }.shouldBeEmpty()
         }
     }
 
