@@ -2,6 +2,7 @@ package dev.pmcb.dispatch.github
 
 import dev.pmcb.dispatch.Setting
 import dev.pmcb.dispatch.process.Outcome
+import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainInOrder
@@ -9,6 +10,7 @@ import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
+import kotlin.time.Instant
 
 private val unreadable = listOf("", " \n", "null", "{}", "[{}]", "[", "<html>")
 
@@ -194,5 +196,25 @@ class GitHubReaderSpec : FunSpec({
         val reason = answering("[${listed(state = "QUEUED")}]").reader().openPullRequests().missing()
         reason shouldContain "QUEUED"
         reason shouldNotContain "headRefName"
+    }
+
+    test("the last push of a branch is the newest activity") {
+        val gitHub = answering("""[{"timestamp":"2026-01-02T03:00:00Z","activity_type":"push"}]""")
+        gitHub.reader().lastPush("dispatch/abc-1-x").known() shouldBe Instant.parse("2026-01-02T03:00:00Z")
+        gitHub.calls.single().shouldContainInOrder(
+            "gh", "api", "-X", "GET", "repos/example-owner/example-repo/activity",
+            "-f", "ref=refs/heads/dispatch/abc-1-x", "-F", "per_page=1",
+        )
+    }
+
+    test("a branch without activity has no last push") {
+        answering("[]").reader().lastPush("b").known() shouldBe null
+    }
+
+    test("an unreadable activity is no answer about the last push") {
+        (unreadable + """[{"timestamp":"yesterday"}]""").forEach {
+            withClue(it) { answering(it).reader().lastPush("b").missing() }
+        }
+        failing().reader().lastPush("b").missing() shouldBe "HTTP 502: Bad Gateway"
     }
 })

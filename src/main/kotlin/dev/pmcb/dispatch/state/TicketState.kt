@@ -21,6 +21,7 @@ internal data class TicketState(
     val lastPark: Parked? = null,
     val unpark: Unparked? = null,
     val hold: Hold? = null,
+    val reported: Reported? = null,
     val readyMark: ReadyMark? = null,
     val events: List<SentEvent> = emptyList(),
     val damaged: List<String> = emptyList(),
@@ -48,7 +49,7 @@ internal data class TicketState(
             is Unparked -> copy(unpark = record)
             is Hold -> copy(hold = record)
             is CleanedUp -> cleanedUp()
-            is ReadyMark -> copy(readyMark = record)
+            is PullRequestMark -> withMark(record)
             is SentEvent -> copy(events = events.with(record) { it.id })
         }.copy(sinceDamage = sinceDamage + record)
 
@@ -60,6 +61,12 @@ internal data class TicketState(
             damaged = damaged,
             sinceDamage = sinceDamage,
         )
+
+    private fun withMark(mark: PullRequestMark): TicketState =
+        when (mark) {
+            is Reported -> copy(reported = mark)
+            is ReadyMark -> copy(readyMark = mark)
+        }
 
     private fun withReview(review: Review): TicketState {
         val last = review.ci?.let { lastOfCi(it.pullRequest, pastReviews)?.ci?.number }

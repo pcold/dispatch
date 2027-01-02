@@ -15,9 +15,11 @@ import dev.pmcb.dispatch.state.ReviewReset
 import dev.pmcb.dispatch.state.RoundKind
 import dev.pmcb.dispatch.state.StateRecord
 import dev.pmcb.dispatch.state.TicketState
+import kotlin.time.Instant
 import dev.pmcb.dispatch.decide.PullRequestCheck as Check
 
 private val beforeLocalReview = setOf(Check.OTHER_HEAD, Check.BLOCKED, Check.COMMENTED)
+private val refusing = setOf(Check.BLOCKED, Check.COMMENTED)
 private val afterFixRound = mapOf(Check.UNADDRESSED to Check.STILL_UNADDRESSED, Check.BLOCKED to Check.STILL_BLOCKED)
 private val gateResults = mapOf(0 to Check.PASS, 1 to Check.FINDINGS)
 
@@ -32,6 +34,7 @@ internal data class PullRequestReading(
     val hasReviewStarted: Boolean,
     val added: Answer<String>? = null,
     val gate: Outcome? = null,
+    val lastPush: Answer<Instant?>? = null,
 )
 
 internal sealed interface PullRequestDecision {
@@ -42,7 +45,7 @@ internal sealed interface PullRequestDecision {
         val undeclared: String? = null,
     ) : PullRequestDecision
 
-    enum class Read : PullRequestDecision { DIFF, FINDINGS_GATE }
+    enum class Read : PullRequestDecision, PullRequestPlan { DIFF, FINDINGS_GATE, LAST_PUSH }
 }
 
 internal fun decidePullRequest(input: PullRequestReading, state: TicketState, settings: Settings): PullRequestDecision {
@@ -50,6 +53,17 @@ internal fun decidePullRequest(input: PullRequestReading, state: TicketState, se
     val column = columnOf(pull, input.branch)
     return pull?.takeIf { column in openPulls }?.let { OpenPullRequest(input, it, state, settings).decide(column) }
         ?: actFor(PullRequestKey(input.ticket, column), input.number, input.head)
+}
+
+internal fun decideRefusal(
+    input: PullRequestReading,
+    pull: PullRequest,
+    state: TicketState,
+    settings: Settings,
+): PullRequestDecision.Act? {
+    val atHead = input.copy(ticket = TicketColumn.DONE, head = pull.head)
+    val open = pull.takeIf { columnOf(it, input.branch) in openPulls }
+    return open?.let { OpenPullRequest(atHead, it, state, settings).refusal() }
 }
 
 private fun columnOf(pull: PullRequest?, branch: String) =
@@ -94,6 +108,9 @@ private class OpenPullRequest(
         val key = PullRequestKey(input.ticket, column, check, "${pull.mergeState}/${pull.mergeable}$round")
         return actFor(key, input.number, input.head, detail).copy(capReset = capReset)
     }
+
+    fun refusal(): PullRequestDecision.Act? =
+        if (checked.check in refusing) decide(PullRequestColumn.DRAFT) as? PullRequestDecision.Act else null
 
     private fun isUnreviewed(): Boolean {
         val local = (state.pastReviews + state.reviews).filter { it.ci == null }

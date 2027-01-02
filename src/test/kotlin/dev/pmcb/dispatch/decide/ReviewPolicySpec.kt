@@ -62,8 +62,6 @@ private fun afterInput(pull: ObservedPullRequest, parked: TicketState) =
 private fun decideReviews(state: TicketState, pull: ObservedPullRequest?, cap: Long) =
     decideReviews(ReviewHistory(state.withNewReviewOf(pull)), pull, cap)
 
-private fun stateOf(vararg records: StateRecord) = records.fold(TicketState(), TicketState::plus)
-
 private fun decide(vararg records: StateRecord, pull: ObservedPullRequest? = null, cap: Long = CAP) =
     decideReviews(stateOf(*records), pull, cap)
 

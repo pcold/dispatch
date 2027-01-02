@@ -107,9 +107,17 @@ internal data class Hold(override val head: String?, val isHeld: Boolean) : Stat
 @SerialName("cleaned-up")
 internal data class CleanedUp(override val head: String?) : StateRecord
 
+internal sealed interface PullRequestMark : StateRecord
+
 @Serializable
 @SerialName("ready")
-internal data class ReadyMark(override val head: String, val at: Instant, val isByPerson: Boolean) : StateRecord
+internal data class ReadyMark(override val head: String, val pullRequest: Int, val previous: Instant?) : PullRequestMark
+
+internal enum class ReportStage { DONE, IN_REVIEW, READY_TO_MERGE }
+
+@Serializable
+@SerialName("reported")
+internal data class Reported(override val head: String, val pullRequest: Int, val stage: ReportStage) : PullRequestMark
 
 @Serializable
 internal enum class EventType {

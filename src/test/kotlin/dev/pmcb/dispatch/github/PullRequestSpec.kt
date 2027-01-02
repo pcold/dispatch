@@ -8,6 +8,7 @@ import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldContainInOrder
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import kotlin.time.Instant
 
 private const val RECORDED_FINDING = "https://github.com/example-owner/example-repo/pull/7#discussion_r1"
@@ -115,6 +116,20 @@ class PullRequestSpec : FunSpec({
     test("an empty description is empty") {
         val pull = pullRequest("body" to json(""), "bodyHTML" to json(""))
         pull.description + pull.descriptionHtml shouldBe ""
+    }
+
+    test("the ready marks are the newest 20 marks without those of a draft") {
+        val gitHub = answering(page())
+        gitHub.reader().pullRequest(7)
+        gitHub.calls.single().joinToString(" ") shouldContain "timelineItems(last: 20,"
+
+        fun event(type: String, hour: Int) =
+            """{"__typename":"$type","createdAt":"2026-01-02T0$hour:00:00Z","actor":null}"""
+        val marks =
+            nodes(event("ReadyForReviewEvent", 1), event("ConvertToDraftEvent", 2), event("ReadyForReviewEvent", 3))
+        pullRequest("timelineItems" to marks).readyMarks.map { it.at.toString() }
+            .shouldContainExactly("2026-01-02T01:00:00Z", "2026-01-02T03:00:00Z")
+        pullRequest("timelineItems" to nodes()).readyMarks.shouldBeEmpty()
     }
 
     test("the last mark names its kind and its actor") {

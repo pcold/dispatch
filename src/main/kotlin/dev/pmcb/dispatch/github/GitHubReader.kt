@@ -12,6 +12,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.DecodeSequenceMode
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeToSequence
+import kotlin.time.Instant
 
 private const val LISTED_FIELDS =
     "number,title,state,headRefName,baseRefName,headRefOid,isDraft,isCrossRepository"
@@ -40,6 +41,9 @@ internal fun isBranchOf(ticket: String, branch: String): Boolean = branch.contai
 
 @Serializable
 private data class Commented(val comments: List<Comment>)
+
+@Serializable
+private data class Activity(val timestamp: Instant)
 
 internal class GitHubReader(private val runner: ProcessRunner, private val settings: Settings) {
     private val answered = mutableMapOf<List<String>, Outcome>()
@@ -81,6 +85,12 @@ internal class GitHubReader(private val runner: ProcessRunner, private val setti
             listOf(PullRequestState.OPEN, PullRequestState.MERGED, PullRequestState.CLOSED)
                 .firstNotNullOfOrNull { state -> listed.find { it.state == state && !it.isFork } }
         }
+
+    fun lastPush(branch: String): Answer<Instant?> {
+        val path = "repos/${settings[Setting.GH_REPO]}/activity"
+        val words = listOf("api", "-X", "GET", path, "-f", "ref=refs/heads/$branch", "-F", "per_page=1")
+        return answerOf(words) { gitHubJson.decodeFromString<List<Activity>>(it).firstOrNull()?.timestamp }
+    }
 
     fun numbersOf(ticket: String): Answer<List<Int>> {
         val branch = branchStartOf(ticket)
@@ -125,13 +135,13 @@ internal class GitHubReader(private val runner: ProcessRunner, private val setti
 
 internal val Outcome.refusal: String get() = errors.trim().ifEmpty { "gh gave no reason" }
 
+@OptIn(ExperimentalSerializationApi::class)
+private inline fun <reified T> pagesOf(output: String): List<T> =
+    gitHubJson.decodeToSequence<T>(output.byteInputStream(), DecodeSequenceMode.WHITESPACE_SEPARATED).toList()
+
 private fun pullRequestOf(output: String): PullRequest {
     val pages = pagesOf<Page>(output).map { it.data.repository.pullRequest }
     val last = requireNotNull(pages.lastOrNull()) { "no page" }
     val threads = pages.flatMap { it.threads.nodes }
     return last.copy(threads = Connection(threads, maxOf(threads.size, last.threads.totalCount)))
 }
-
-@OptIn(ExperimentalSerializationApi::class)
-private inline fun <reified T> pagesOf(output: String): List<T> =
-    gitHubJson.decodeToSequence<T>(output.byteInputStream(), DecodeSequenceMode.WHITESPACE_SEPARATED).toList()
